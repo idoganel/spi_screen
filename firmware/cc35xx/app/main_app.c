@@ -36,7 +36,7 @@ static void cc35_app(void *arg)
     if (lvport_start() != 0) { cc35_console_write("LV START ERROR\r\n"); }
 #if CC35_WIFI
     if (asset_service_init() || wifi_init()) { cc35_console_write("WIFI INIT ERROR\r\n"); }
-    cc35_console_write("WIFI JOIN <ssid> <password> | STATUS | STATS | LEAVE (input not echoed)\r\n");
+    cc35_console_write("WIFI JOIN <ssid> <password> | STATUS | STATS | LEAVE (SSID/password echo as *)\r\n");
 #endif
     cc35_memory_report();
     lcd_console_help();
@@ -82,7 +82,15 @@ static void cc35_app(void *arg)
             if (used && !overflow) { line[--used] = 0; }
         } else if (byte >= 32 && byte < 127 && !overflow) {
             if (used + 1 < sizeof(line)) {
+                /* Echo for humans, but never the SSID/password: everything
+                 * after a "WIFI JOIN " prefix echoes as '*'. */
+                static const char join_prefix[] = "WIFI JOIN ";
+                size_t k = 0;
+                while (k < used && k < sizeof(join_prefix) - 1 &&
+                       toupper((unsigned char)line[k]) == join_prefix[k]) { ++k; }
+                char echo[2] = {(used >= sizeof(join_prefix) - 1 && k == sizeof(join_prefix) - 1) ? '*' : (char)byte, 0};
                 line[used++] = (char)byte;
+                cc35_console_write(echo);
             } else { overflow = 1; }
         }
     }
