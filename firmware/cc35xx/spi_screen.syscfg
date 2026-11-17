@@ -71,3 +71,5 @@ action.full_open_vendors_all_ns_debug = true;
 
 var rtos = scripting.addModule("/freertos/FreeRTOS");
 rtos.heapSize = 16384;
+var idle_hooks = scripting.addModule("/freertos/idleHooks");
+idle_hooks.addInstance().idleHookFunctionName = "cc35_idle_hook";

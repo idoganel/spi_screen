@@ -5,6 +5,8 @@
 #include <string.h>
 #include "lvgl.h"
 #include "ui_bench.h"
+#include "ui_demo.h"
+#include "draw_prof.h"
 
 #define SIM_WIDTH 240U
 #define SIM_HEIGHT 240U
@@ -14,6 +16,8 @@ typedef struct {
     bool dump;
     bool bench;
     bool swapped;
+    bool prof;
+    ui_demo_profile_t demo;
     uint32_t count;
     uint32_t band_rows;
     const char *output;
@@ -27,6 +31,21 @@ static uint64_t sim_bytes;
 static bool sim_flush_failed;
 static bool sim_perf = true;
 static ui_bench_kind_t sim_window_scene;
+#if LV_PROF
+static draw_prof_state_t sim_profile;
+static draw_prof_state_t sim_worker_profile;
+static DWORD sim_profile_owner;
+static draw_prof_state_t *sim_prof_context(void)
+{
+    return GetCurrentThreadId() == sim_profile_owner ? &sim_profile : &sim_worker_profile;
+}
+static uint32_t sim_prof_clock(void)
+{
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    return (uint32_t)now.QuadPart;
+}
+#endif
 
 static uint32_t sim_get_tick(void)
 {
@@ -57,8 +76,9 @@ static bool sim_parse(int argc, char **argv, sim_options_t *options)
         options->output = argv[3];
         index = 4;
     }
-    else if(strcmp(argv[1], "--bench") == 0 && argc >= 3) {
+    else if((strcmp(argv[1], "--bench") == 0 || strcmp(argv[1], "--prof") == 0) && argc >= 3) {
         options->bench = true;
+        options->prof = strcmp(argv[1], "--prof") == 0;
         if(!sim_parse_number(argv[2], 1000000U, &options->count) || options->count == 0) return false;
         index = 3;
     }
@@ -70,6 +90,11 @@ static bool sim_parse(int argc, char **argv, sim_options_t *options)
         if(strcmp(key, "--scene") == 0) {
             if(strcmp(value, "fan") == 0) options->scene = UI_BENCH_FAN;
             else if(strcmp(value, "full") == 0) options->scene = UI_BENCH_FULL;
+            else return false;
+        }
+        else if(strcmp(key, "--demo") == 0) {
+            if(strcmp(value, "sweep") == 0) options->demo = UI_DEMO_SWEEP;
+            else if(strcmp(value, "realistic") == 0) options->demo = UI_DEMO_REALISTIC;
             else return false;
         }
         else if(strcmp(key, "--format") == 0) {
@@ -158,6 +183,9 @@ static void sim_render(lv_display_t *disp, uint32_t now_ms)
 
 static int sim_headless(const sim_options_t *options)
 {
+#if !LV_PROF
+    if(options->prof) { fprintf(stderr, "Profiler disabled; configure -DLV_PROF=ON\n"); return 2; }
+#endif
     uint32_t buffer_bytes = SIM_WIDTH * options->band_rows * 2U;
     void *buffer_a = calloc(1, buffer_bytes);
     void *buffer_b = calloc(1, buffer_bytes);
@@ -201,6 +229,14 @@ static int sim_headless(const sim_options_t *options)
             double sum = 0;
             sim_bands = 0;
             sim_bytes = 0;
+#if LV_PROF
+            if(options->prof) {
+                sim_profile_owner = GetCurrentThreadId();
+                draw_prof_start(&sim_worker_profile, sim_prof_clock);
+                draw_prof_start(&sim_profile, sim_prof_clock);
+                draw_prof_set_context(sim_prof_context);
+            }
+#endif
             for(uint32_t frame = 1; frame <= options->count; ++frame) {
                 LARGE_INTEGER start, end;
                 sim_tick = frame * SIM_STEP_MS;
@@ -214,14 +250,29 @@ static int sim_headless(const sim_options_t *options)
                 if(us > maximum) maximum = us;
                 sum += us;
             }
+#if LV_PROF
+            if(options->prof) {
+                draw_prof_stop();
+                draw_prof_merge(&sim_profile, &sim_worker_profile);
+            }
+#endif
             printf("scene=%s format=%s frames=%u band_rows=%u buffers=2 "
                    "render_us min=%.2f avg=%.2f max=%.2f bands=%llu bands_per_frame=%.3f "
-                   "bytes=%llu bytes_per_frame=%.3f\n",
+                   "bytes=%llu bytes_per_frame=%.3f demo=%s profiler_build=%d\n",
                    options->scene == UI_BENCH_FAN ? "fan" : "full",
                    options->swapped ? "rgb565s" : "rgb565", (unsigned)options->count,
                    (unsigned)options->band_rows, minimum, sum / options->count, maximum,
                    (unsigned long long)sim_bands, (double)sim_bands / options->count,
-                   (unsigned long long)sim_bytes, (double)sim_bytes / options->count);
+                   (unsigned long long)sim_bytes, (double)sim_bytes / options->count,
+                   options->demo == UI_DEMO_SWEEP ? "sweep" : "realistic", LV_PROF);
+#if LV_PROF
+            if(options->prof) {
+                char report[2048];
+                draw_prof_report(&sim_profile, (uint32_t)frequency.QuadPart, options->count,
+                    (uint64_t)(sum * (double)frequency.QuadPart / 1000000.0), report, sizeof(report));
+                printf("%s", report);
+            }
+#endif
         }
     }
     if(sim_flush_failed) {
@@ -287,10 +338,11 @@ int main(int argc, char **argv)
 {
     sim_options_t options;
     if(!sim_parse(argc, argv, &options)) {
-        fprintf(stderr, "Usage: spi_sim [--dump time_ms out.bmp | --bench frames] "
-                        "[--scene fan|full] [--format rgb565|rgb565s] [--band-rows 1..240 (bench)]\n");
+        fprintf(stderr, "Usage: spi_sim [--dump time_ms out.bmp | --bench frames | --prof frames] "
+                        "[--scene fan|full] [--demo sweep|realistic] [--format rgb565|rgb565s] [--band-rows 1..240 (bench)]\n");
         return 2;
     }
+    ui_demo_set_profile(options.demo);
     lv_init();
     if(!options.dump && !options.bench) return sim_window();
     /* LVGL's Windows OS backend uses TerminateThread in global draw teardown.

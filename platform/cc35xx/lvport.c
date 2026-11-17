@@ -6,6 +6,9 @@
 #include "bringup.h"
 #include "lvgl.h"
 #include "ui_bench.h"
+#include "ui_demo.h"
+#include "draw_prof.h"
+#include "idle.h"
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -30,11 +33,20 @@ static int lvport_paused, lvport_perf, lvport_recover;
 static int lvport_ready;
 static uint32_t lvport_errors, lvport_window_start, lvport_render_start;
 static uint32_t lvport_window_errors;
+static uint32_t lvport_idle_start;
 static uint64_t lvport_callback_cycles, lvport_render_callbacks;
+#if LV_PROF
+static draw_prof_state_t lvport_profile __attribute__((section(".internalRAM.bss.lvprof")));
+static uint32_t lvport_prof_clock(void)
+{
+    /* Match render timing by removing transport callbacks from every scope. */
+    return prof_cycles() - (uint32_t)lvport_callback_cycles;
+}
+#endif
 static lvport_counts_t lvport_counts;
 static st7789_config_t lvport_panel;
 /* Only the LVGL task writes; the console reads after the reply queue barrier. */
-static char lvport_response[2048] __attribute__((section(".internalRAM.bss.lvresponse")));
+static char lvport_response[4096] __attribute__((section(".internalRAM.bss.lvresponse")));
 
 static uint32_t lvport_tick(void)
 {
@@ -112,13 +124,14 @@ static void lvport_reset_counts(void)
     memset(&lvport_counts, 0, sizeof(lvport_counts));
     lvport_window_start = lvport_tick();
     lvport_window_errors = lvport_errors;
+    lvport_idle_start = cc35_idle_ticks();
 }
 
 uint32_t lvport_idle_percent(void)
 {
-    lvport_summary_t s;
-    lvport_summarize(&lvport_counts, lvport_tick() - lvport_window_start, prof_hz(), &s);
-    return 100 - s.busy_permille / 10;
+    uint32_t ticks = pdMS_TO_TICKS(lvport_tick() - lvport_window_start);
+    uint32_t idle = ticks ? (uint32_t)((uint64_t)(cc35_idle_ticks() - lvport_idle_start) * 100 / ticks) : 0;
+    return idle > 100 ? 100 : idle;
 }
 
 static void lvport_set_mode(lvport_mode_t mode)
@@ -167,7 +180,7 @@ static void lvport_report(char *out, size_t capacity)
     lvport_summarize(&lvport_counts, ms, prof_hz(), &s);
     snprintf(out, capacity,
         "LV %s scene=%s window_ms=%lu frames=%lu fps=%lu.%03lu bands/frame=%lu.%03lu bytes/frame=%lu "
-        "render_us=%lu wait_us=%lu swap_us=%lu task_busy_pct=%lu.%01lu "
+        "render_us=%lu wait_us=%lu swap_us=%lu task_busy_pct=%lu.%01lu idle_pct=%lu demo=%s "
         "pool_used=%lu pool_free=%lu pool_high=%lu stack_free_min=%lu/%u errors=%lu\r\n",
         lvport_modes[lvport_mode].name, lvport_scene == UI_BENCH_FAN ? "fan" : "full",
         (unsigned long)ms, (unsigned long)lvport_counts.frames,
@@ -176,6 +189,7 @@ static void lvport_report(char *out, size_t capacity)
         (unsigned long)s.bytes, (unsigned long)s.render_us, (unsigned long)s.wait_us,
         (unsigned long)s.swap_us, (unsigned long)(s.busy_permille / 10),
         (unsigned long)(s.busy_permille % 10),
+        (unsigned long)lvport_idle_percent(), ui_demo_get_profile() == UI_DEMO_SWEEP ? "sweep" : "realistic",
         (unsigned long)(memory.total_size - memory.free_size), (unsigned long)memory.free_size,
         (unsigned long)memory.max_used,
         (unsigned long)(task_status.usStackHighWaterMark * sizeof(StackType_t)),
@@ -196,29 +210,34 @@ static void lvport_frame_paced(uint32_t origin)
 static void lvport_bench(unsigned seconds)
 {
     lvport_mode_t saved_mode = lvport_mode;
+    ui_demo_profile_t saved_demo = ui_demo_get_profile();
     if (lvport_paused) {
         strcpy(lvport_response, "ERROR LV RESUME before LV BENCH\r\n"); return;
     }
     lv_sysmon_hide_performance(lvport_display);
     lv_sysmon_performance_pause(lvport_display);
-    strcpy(lvport_response, "LV BENCH band_rows=34 buffers=2 warmup_ms=256 CPU=LVGL-task-share\r\n");
-    for (unsigned mode = 0; mode < LVPORT_MODE_COUNT; ++mode) {
-        lvport_set_mode((lvport_mode_t)mode);
-        ui_bench_create(lvport_display, lvport_scene);
-        uint32_t origin = lvport_tick();
-        while (lvport_tick() - origin < 256) {
-            lvport_frame_paced(origin);
+    strcpy(lvport_response, "LV BENCH band_rows=34 buffers=2 warmup_ms=256 CPU=LVGL-task-share idle=RTOS-idle-task\r\n");
+    for(unsigned demo = 0; demo < (lvport_scene == UI_BENCH_FAN ? 2U : 1U); ++demo) {
+        ui_demo_set_profile(lvport_scene == UI_BENCH_FAN ? (ui_demo_profile_t)demo : saved_demo);
+        for (unsigned mode = 0; mode < LVPORT_MODE_COUNT; ++mode) {
+            lvport_set_mode((lvport_mode_t)mode);
+            ui_bench_create(lvport_display, lvport_scene);
+            uint32_t origin = lvport_tick();
+            while (lvport_tick() - origin < 256) {
+                lvport_frame_paced(origin);
+            }
+            lvport_reset_counts();
+            while (lvport_tick() - lvport_window_start < seconds * 1000) {
+                lvport_frame_paced(origin);
+            }
+            size_t used = strlen(lvport_response);
+            lvport_report(lvport_response + used, sizeof(lvport_response) - used);
         }
-        lvport_reset_counts();
-        while (lvport_tick() - lvport_window_start < seconds * 1000) {
-            lvport_frame_paced(origin);
-        }
-        size_t used = strlen(lvport_response);
-        lvport_report(lvport_response + used, sizeof(lvport_response) - used);
     }
     if (lvport_scene == UI_BENCH_FAN) {
         strcat(lvport_response, "Full comparison: LV SCENE full then LV BENCH\r\n");
     }
+    ui_demo_set_profile(saved_demo);
     lvport_set_mode(saved_mode);
     if (lvport_perf) {
         lv_sysmon_performance_resume(lvport_display);
@@ -256,6 +275,35 @@ static void lvport_execute(const lvport_request_t *r)
         }
         lvport_reset_counts(); break;
     case LVPORT_BENCH: lvport_bench(r->value); break;
+    case LVPORT_DEMO:
+        ui_demo_set_profile((ui_demo_profile_t)r->value);
+        ui_bench_create(lvport_display, lvport_scene); lvport_reset_counts(); break;
+    case LVPORT_PROF:
+#if LV_PROF
+        if(lvport_paused) { strcpy(lvport_response, "ERROR LV RESUME before LV PROF\r\n"); break; }
+        lv_sysmon_hide_performance(lvport_display);
+        lv_sysmon_performance_pause(lvport_display);
+        ui_bench_create(lvport_display, lvport_scene);
+        {
+            uint32_t origin = lvport_tick();
+            while(lvport_tick() - origin < 256) lvport_frame_paced(origin);
+            lvport_reset_counts();
+            draw_prof_start(&lvport_profile, lvport_prof_clock);
+            while(lvport_tick() - lvport_window_start < r->value * 1000) lvport_frame_paced(origin);
+            draw_prof_stop();
+            lvport_report(lvport_response, sizeof(lvport_response));
+            size_t used = strlen(lvport_response);
+            draw_prof_report(&lvport_profile, prof_hz(), lvport_counts.frames, lvport_counts.render,
+                lvport_response + used, sizeof(lvport_response) - used);
+        }
+        if(lvport_perf) {
+            lv_sysmon_performance_resume(lvport_display); lv_sysmon_show_performance(lvport_display);
+        }
+        lvport_reset_counts();
+#else
+        strcpy(lvport_response, "ERROR profiler disabled; rebuild LV_PROF=1\r\n");
+#endif
+        break;
     }
 }
 
@@ -350,5 +398,6 @@ int lvport_console_command(const char *line)
 void lvport_help(void)
 {
     cc35_console_write("LV STATS | LV MODE dtcm8s|dtcm8c|dmem16 | LV SCENE fan|full\r\n"
-        "LV PERF 0|1 | LV PAUSE | LV RESUME | LV BENCH [seconds=5,1..60]\r\n");
+        "LV PERF 0|1 | LV PAUSE | LV RESUME | LV BENCH [seconds=5,1..60]\r\n"
+        "LV PROF [seconds=5,1..60] | LV DEMO sweep|realistic\r\n");
 }

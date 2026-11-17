@@ -1,4 +1,5 @@
 #include "ui_fan.h"
+#include "ui_fan_atlas.h"
 
 static lv_obj_t *ui_fan_arc;
 static lv_obj_t *ui_fan_speed;
@@ -23,21 +24,25 @@ static void ui_fan_draw(lv_event_t *event)
 {
     lv_obj_t *obj = lv_event_get_target_obj(event);
     lv_area_t area;
-    lv_draw_line_dsc_t line;
     lv_obj_get_coords(obj, &area);
-    lv_draw_line_dsc_init(&line);
-    line.color = lv_color_hex(0x50dcca);
-    line.width = 7;
-    line.round_start = 1;
-    line.round_end = 1;
-    for(int32_t blade = 0; blade < 3; ++blade) {
-        int16_t angle = (int16_t)(((int32_t)ui_fan_phase + blade * 120) % 360);
-        line.p1.x = area.x1 + 20;
-        line.p1.y = area.y1 + 20;
-        line.p2.x = line.p1.x + (lv_trigo_cos(angle) * 13) / 32768;
-        line.p2.y = line.p1.y + (lv_trigo_sin(angle) * 13) / 32768;
-        lv_draw_line(lv_event_get_layer(event), &line);
-    }
+    static lv_image_dsc_t image = {
+        .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8,
+                   .w = 36, .h = 36, .stride = 36},
+        .data_size = 36 * 36
+    };
+    /* Alpha keeps the arc visible where the icon overlaps its top edge.
+     * The CPU reads flash; DMA still reads only the existing draw bands. */
+    image.data = ui_fan_atlas[ui_fan_phase];
+    lv_draw_image_dsc_t draw;
+    lv_draw_image_dsc_init(&draw);
+    draw.src = &image;
+    draw.recolor = lv_color_hex(0x50dcca);
+    draw.recolor_opa = LV_OPA_COVER;
+    area.x1 += 2;
+    area.y1 += 2;
+    area.x2 = area.x1 + 35;
+    area.y2 = area.y1 + 35;
+    lv_draw_image(lv_event_get_layer(event), &draw, &area);
 }
 
 void ui_fan_create(lv_display_t *disp)
@@ -61,19 +66,29 @@ void ui_fan_create(lv_display_t *disp)
     lv_obj_set_style_arc_color(ui_fan_arc, lv_color_hex(0x50dcca), LV_PART_INDICATOR);
     lv_obj_set_clickable(ui_fan_arc, false);
 
-    lv_label_set_text(ui_fan_label(screen, 53, &lv_font_montserrat_14), "DRYER / FAN");
-    ui_fan_speed = ui_fan_label(screen, 72, &lv_font_montserrat_48);
-    lv_label_set_text(ui_fan_label(screen, 124, &lv_font_montserrat_14), "FAN SPEED %");
-    ui_fan_temp = ui_fan_label(screen, 150, &lv_font_montserrat_20);
+    /* This opaque island lets LVGL stop its cover search before the arc when
+     * only text changes. Its corners stay inside the ring (or its bottom gap). */
+    lv_obj_t *content = lv_obj_create(screen);
+    lv_obj_remove_style_all(content);
+    lv_obj_set_pos(content, 60, 51);
+    lv_obj_set_size(content, 120, 164);
+    lv_obj_set_style_bg_color(content, lv_color_hex(0x101b27), 0);
+    lv_obj_set_style_bg_opa(content, LV_OPA_COVER, 0);
+    lv_obj_set_scrollable(content, false);
+
+    lv_label_set_text(ui_fan_label(content, 2, &lv_font_montserrat_14), "DRYER / FAN");
+    ui_fan_speed = ui_fan_label(content, 21, &lv_font_montserrat_48);
+    lv_label_set_text(ui_fan_label(content, 73, &lv_font_montserrat_14), "FAN SPEED %");
+    ui_fan_temp = ui_fan_label(content, 99, &lv_font_montserrat_20);
     for(int32_t i = 0; i < 3; ++i) {
-        ui_fan_heat[i] = lv_obj_create(screen);
+        ui_fan_heat[i] = lv_obj_create(content);
         lv_obj_remove_style_all(ui_fan_heat[i]);
-        lv_obj_set_pos(ui_fan_heat[i], 93 + i * 19, 180);
+        lv_obj_set_pos(ui_fan_heat[i], 33 + i * 19, 129);
         lv_obj_set_size(ui_fan_heat[i], 16, 5);
         lv_obj_set_style_bg_opa(ui_fan_heat[i], LV_OPA_COVER, 0);
         lv_obj_set_style_radius(ui_fan_heat[i], 2, 0);
     }
-    ui_fan_mode = ui_fan_label(screen, 196, &lv_font_montserrat_14);
+    ui_fan_mode = ui_fan_label(content, 145, &lv_font_montserrat_14);
     ui_fan_icon = lv_obj_create(screen);
     lv_obj_remove_style_all(ui_fan_icon);
     lv_obj_set_size(ui_fan_icon, 40, 40);

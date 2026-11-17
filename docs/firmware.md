@@ -1,4 +1,4 @@
-# F2 firmware: LVGL built, board test pending
+# F2/F2b firmware: built, host-measured; board confirmation pending
 
 This application boots the shared LVGL 9.6 fan UI and contains a UART line
 console, ST7789 driver, LVGL comparison bench and F1 transport benchmark.
@@ -75,13 +75,72 @@ The audit checks the signed image against SysConfig's physical app slot:
 The generated linker FLASH_SIZE includes an additional 8 KiB reserved prefix;
 that prefix is not application payload space.
 
+## F2b drawing profiler and demo
+
+Normal builds use **LV_PROF=0**: LVGL's hooks compile out and the accumulator
+is not linked into the firmware. Enable it explicitly for diagnosis:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -Clean -MakeVariables LV_PROF=1
+powershell -ExecutionPolicy Bypass -File scripts/check.ps1 -Profile
+build/host/Debug/spi_sim.exe --prof 4000 --scene fan --format rgb565s --demo sweep
+build/host/Debug/spi_sim.exe --prof 4000 --scene fan --format rgb565s --demo realistic
+```
+
+The CMake option is `-DLV_PROF=ON`; `check.ps1` explicitly selects OFF unless
+`-Profile` is supplied. `--prof` and `LV PROF` report an explicit disabled error
+in normal builds. Profiling does no output or allocation in frame paths.
+The common accumulator uses 96 pointer-keyed static tags and a 32-scope stack,
+64-bit totals and unsigned 32-bit clock differences. It reports overflow and
+unbalanced scopes; discard captures with either nonzero. Begin/end pairing is
+LIFO because separate LVGL string literals need not have identical addresses.
+Hooks are `LV_PROFILER_BEGIN/END` and `BEGIN_TAG/END_TAG` via
+`LV_PROFILER_INCLUDE`; DRAW and REFR are enabled, other categories off. Label
+hooks are part of DRAW in 9.6. The built-in trace recorder is disabled.
+
+The target timer is F1's `prof_cycles`, subtracting accumulated flush/wait
+callback cycles so SPI blocking does not masquerade as drawing. The target's
+state lives in DMEM. The Windows renderer has a separate worker even with one
+draw unit: the simulator supplies two independent states through a context
+callback, measures both with QueryPerformanceCounter and merges only after
+refresh completion. No OS dependencies enter `common/` or `ui/`.
+
+The top 15 rows are sorted by inclusive cycles, converted to microseconds per
+frame, calls per frame, self microseconds per frame and self time as a percentage
+of measured render time. Inclusive nested rows overlap. Host main/worker times
+also overlap, and worker wait/preemption is wall time, so percentages across
+owners are not additive CPU utilization. The capture includes refresh setup
+and draw hooks during scene updates; target render-event timing is narrower.
+Use draw tags and call counts for ranking, and uninstrumented `LV BENCH` for
+performance. `LV PROF` uses a fresh relative scene origin, a 256 ms warm-up,
+hides the overlay during capture, then restores it. No output occurs until
+capture ends. Memory/overhead/results are in `docs/benchmarks.md`.
+
+`sweep` retains the original eight-second triangle and is the boot/test default.
+`realistic` samples that triangle's values once per second, with speeds
+0/25/50/75/100/75/50/25%. Icon angle analytically integrates those held speeds,
+so it continues moving between value updates without depending on call cadence.
+At 0% it stops. Headless `--dump`, `--bench` and `--prof` accept
+`--demo sweep|realistic`; `LV DEMO` selects the board's live profile. Fan
+`LV BENCH` always measures both profiles and restores the selection afterwards.
+
+F2b keeps an opaque central content object to avoid redrawing the underlying
+arc for text-only invalidations. The icon uses 120 A8 frames at the same integer
+angles as before. Regenerate `ui/ui_fan_atlas.c` from the worktree root with
+`build/host/Debug/spi_icon_atlas.exe`; its reference renderer is
+`ui/ui_fan_blades.c`. The atlas is generated with LVGL's rounded-line renderer,
+using white on black and six-bit green as alpha (small edge quantization).
+Transparent pixels preserve the ring behind the icon. The CPU reads this
+constant atlas from flash; SPI DMA still reads the original DTCM/DMEM bands.
+
 ## LVGL port
 
 One priority-1 FreeRTOS task owns every LVGL call with `LV_OS_NONE`. The
 console owns UART output, posting commands through a static one-element
 request queue and waiting on a separate reply queue before printing the
-response. Neither console nor SPI ISR calls LVGL. A three-mode bench blocks
-console command processing for about 3*N + 0.8 seconds.
+response. Neither console nor SPI ISR calls LVGL. Fan bench measures sweep
+then realistic in all three modes (about 6*N + 1.6 seconds); full bench still
+takes about 3*N + 0.8 seconds. Results are staged in a 4096-byte DMEM response.
 
 `lcd_buffers.c` owns F1's original arrays: a **32,640-byte DTCM pair** and a
 **32,640-byte DMEM pair**, each buffer 240x34 pixels / 16,320 bytes. Both LVGL
@@ -125,16 +184,21 @@ and restored afterward. For the full comparison send `LV SCENE full` then
 `LV BENCH`; fan bench prints that reminder.
 
 `LV STATS` reports/reset the window since the previous stats query, mode,
-scene, perf or resume change, or bench reset. Render cycles bracket LVGL's
+scene, demo, perf or resume change, or bench/profile reset. Render cycles bracket LVGL's
 RENDER_START/READY events minus **all** flush/wait callbacks, including swap.
 Wait includes the final DMA drain; swap only times the in-place conversion.
 Frames count actual render events. Bands/bytes count attempted rectangle
 payloads; errors are per window. No formatting/output occurs per frame.
 
-CPU is **LVGL active interval share**, scene update + timer/render/submit
+`task_busy_pct` is **LVGL active interval share**, scene update + timer/render/submit
 minus DMA waits, divided by wall time. ISR/preemption costs inside those
-brackets may be included; it is not whole-system idle load. Sysmon uses the
-same idle callback. Its stock millisecond-based FPS/render values can differ
+brackets may be included. `idle_pct` independently measures the whole system's
+FreeRTOS idle-task share: a SysConfig idle hook identifies the idle task and
+`traceTASK_SWITCHED_IN` accounts its scheduled intervals in scheduler ticks.
+Other priority-zero tasks are not mistaken for idle. This has 1 ms granularity;
+ISR time while idle is scheduled is charged to idle, as with conventional RTOS
+task runtime statistics. Power policy remains disabled. Sysmon now uses this
+idle-task callback too. Its stock millisecond-based FPS/render values can differ
 from cycle-based console measurements.
 
 Target config retains S1's 64 KiB TLSF pool, fonts 14/20/48, software RGB565
@@ -161,9 +225,11 @@ Commands are case-insensitive and reject extra/invalid arguments.
 | `LV MODE dtcm8s\|dtcm8c\|dmem16` | Drain/switch buffers and format; invalidate; reset stats |
 | `LV SCENE fan\|full` | Recreate shared scene; reset stats |
 | `LV PERF 0\|1` | Hide/pause or show/resume sysmon; reset stats |
+| `LV DEMO sweep\|realistic` | Select deterministic demo profile; recreate scene/reset stats |
+| `LV PROF [seconds]` | Default 5, range 1..60; warm up/reset/capture current scene/profile and print top 15 tags; requires `LV_PROF=1` |
 | `LV PAUSE` | Drain and release LCD/buffers |
 | `LV RESUME` | Reclaim LCD/buffers; redraw in selected mode |
-| `LV BENCH [seconds]` | Default 5, range 1..60, three rows with STATS fields; restores original mode/perf |
+| `LV BENCH [seconds]` | Default 5, range 1..60; fan: six STATS rows, sweep then realistic, each dtcm8s/dtcm8c/dmem16; full: three rows; restores mode/demo/perf |
 
 `LV MODE`/`LV BENCH` while paused print ERROR; scene/perf changes are allowed.
 `LV OK` acknowledges configuration commands. Boot prints `SPI SCREEN F2`,
@@ -219,7 +285,8 @@ No hardware was accessed during implementation. Run these steps on board #2X:
    `LV PERF 1` shows FPS/CPU overlay; 0 removes it and pauses its timer.
 
    Bench prints a header and three table rows, in dtcm8s/dtcm8c/dmem16 order,
-   after about 16 seconds for N=5. Each row has this shape:
+   for each demo profile, after about 32 seconds for fan N=5 (16 seconds for
+   full). Each row also includes `idle_pct` and `demo`. The F2 row shape was:
 
    ```text
    LV dtcm8s scene=full window_ms=50xx frames=... fps=... bands/frame=8.000 bytes/frame=115200 render_us=... wait_us=... swap_us=0 task_busy_pct=... pool_used=... pool_free=... pool_high=... stack_free_min=.../12288 errors=0
@@ -459,7 +526,7 @@ The large 48-point font is deliberately unchanged from the simulator.
 | Shared F1/LVGL DMEM bands | DMEM `.internalRAM.bss.bands`, 0x28018e60 | 32,640 |
 | Driver TX/RX staging + async state | DMEM `.internalRAM.bss.lcd`, 0x28010dc0 | 32,928 |
 | Static LVGL task stack | DMEM `.internalRAM.bss.lvstack`, 0x28020de0 | 12,288 |
-| Console reply staging | DMEM `.internalRAM.bss.lvresponse` | 2,048 |
+| Console reply staging (historical F2) | DMEM `.internalRAM.bss.lvresponse` | 2,048 |
 | Startup/ISR stack | DMEM `.stack` | 2,048 |
 | Other SDK/UART data/alignment | DMEM | 5,360 |
 | SDK ramfuncs, REV16 helper and RAM vectors | CRAM | 2,208 |

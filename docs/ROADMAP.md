@@ -6,7 +6,7 @@
 | F1 | Firmware skeleton for board #2X, 240x240 ST7789 bring-up, DTCM 8-bit DMA path, transport bench | done on board #2X (no panel; visuals pending) |
 | F2 | LVGL on the board: port, three transport modes, sysmon stats, same UI as the simulator | done on board #2X (no panel; visuals pending), see `docs/benchmarks.md` |
 | V1 | Visual check on a board with the panel: `LCD TEST`, `LCD SRC *`, fan UI in all three `LV MODE`s | waiting for hardware |
-| F2b | Profile the fan scene's ~12 ms render (which draw tasks dominate) and cut it | planned |
+| F2b | Profile the fan scene's ~12 ms render (which draw tasks dominate) and cut it | built, host-measured; awaiting board confirmation |
 | F3 | Rotary encoder input (optional) | planned |
 
 S1 config follow-up for F2: measure the 64 KiB LVGL pool, Montserrat 14/20/48,

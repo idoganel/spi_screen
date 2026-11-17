@@ -2,7 +2,8 @@
 param(
     [ValidateSet('Debug', 'Release')]
     [string]$Config = 'Debug',
-    [switch]$Clean
+    [switch]$Clean,
+    [switch]$Profile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -99,11 +100,10 @@ try {
 </Project>
 '@ | Set-Content -LiteralPath $tracking_props -Encoding UTF8
 
-    if (-not (Test-Path -LiteralPath (Join-Path $host_build 'CMakeCache.txt'))) {
-        Invoke-CheckCommand 'cmake' @('-S', '.', '-B', 'build/host', '-A', 'Win32',
+    Invoke-CheckCommand 'cmake' @('-S', '.', '-B', 'build/host', '-A', 'Win32',
+            "-DLV_PROF=$([int]$Profile.IsPresent)",
             "-DCMAKE_SYSTEM_VERSION=$sdk_version",
             '-DCMAKE_VS_GLOBALS=TrackFileAccess=false;MinimalRebuildFromTracking=false') (Join-Path $host_build 'check-configure.log')
-    }
     Invoke-CheckCommand 'cmake' @('--build', 'build/host', '--config', $Config, '--',
         '/nologo', '/clp:NoSummary', '/p:DisableRegistryUse=true',
         "/p:WindowsTargetPlatformVersion=$sdk_version", '/p:TrackFileAccess=false',
