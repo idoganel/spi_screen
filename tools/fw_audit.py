@@ -34,9 +34,12 @@ def audit():
     for match in re.finditer(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+.*\(\.internalRAM(?:\.[^)]*)?\)', allocation, re.M):
         address, size = int(match[1], 16), int(match[2], 16)
         assert dmem['origin'] <= address and address + size <= dmem['origin'] + dmem['size'], 'DMEM input escaped to DTCM'
+    placements = {}
     for obj, section, expected, region in (
-            ('lcd_test', '.dtcm_dma', 32640, dtcm),
-            ('lcd_test', '.internalRAM.bss.bands', 32640, dmem),
+            ('lcd_buffers', '.dtcm_dma', 32640, dtcm),
+            ('lcd_buffers', '.internalRAM.bss.bands', 32640, dmem),
+            ('lvgl_stdlib_builtin_lv_mem_core_builtin', '.internalRAM.bss.lvgl', 65536, dmem),
+            ('lvport', '.internalRAM.bss.lvstack', 12288, dmem),
             ('st7789', '.internalRAM.bss.lcd', None, dmem)):
         # Static C symbols are omitted by the linker map; audit their dedicated
         # object input section, which includes the complete arrays/state.
@@ -46,6 +49,7 @@ def audit():
         address, size = int(match[1], 16), int(match[2], 16)
         assert region['origin'] <= address and address + size <= region['origin'] + region['size'], f'{obj}:{section} misplaced'
         assert expected is None or size == expected, f'{obj}:{section} size changed'
+        placements[f'{obj}:{section}'] = {'address': address, 'bytes': size}
     generated = (build / 'syscfg/ti_drivers_config.c').read_text()
     channels = [int(value) for value in re.findall(r'\.(?:tx|rx)DmaChannel\s*=\s*(\d+)', generated)]
     assert sorted(channels) == [0, 1, 2, 3], f'Unexpected DMA channels {channels}'
@@ -59,11 +63,34 @@ def audit():
     assert heap and int(heap[1], 0) == 16384, 'Unexpected FreeRTOS heap reservation'
     swap = re.search(r'\b([0-9a-f]{8})\s+st7789_swap_inplace\b', text)
     assert swap and int(swap[1], 16) < 0x8000, 'Swap loop must run from CRAM'
+    # Generated linker slot is authoritative for the fixed, OTA-disabled layout.
+    linker = (build / 'syscfg/ti_build_linker.cmd.toolbox').read_text()
+    slot_match = re.search(r'#define\s+build_linker_toolbox_FLASH_SIZE\s+(0x[0-9a-fA-F]+|\d+)', linker)
+    assert slot_match, 'Missing generated app slot size'
+    # FLASH_SIZE includes the 8 KiB prefix reserved ahead of the MCUboot image.
+    slot = external['inputs']['vendor_app_slot1_size'] * 1024
+    assert int(slot_match[1], 0) == slot + 8192, 'Linker/physical app slot disagree'
+    image_size = (build / 'toolbox/primary_vendor_image.sign.bin').stat().st_size
+    assert image_size <= slot, f'SIGNED IMAGE DOES NOT FIT: {image_size} > {slot}'
+    modules = {}
+    summary = text.split('MODULE SUMMARY', 1)[1].split('GLOBAL SYMBOLS', 1)[0]
+    for match in re.finditer(r'^\s+((?:lvgl_|ui_)\w+\.obj)\s+(\d+)\s+(\d+)\s+(\d+)\s*$', summary, re.M):
+        modules[match[1]] = tuple(int(match[i]) for i in (2, 3, 4))
+    assert modules, 'Missing LVGL module size evidence'
+    fonts = {name: code + ro for name, (code, ro, rw) in modules.items()
+             if re.fullmatch(r'lvgl_font_lv_font_montserrat_(14|20|48)\.obj', name)}
+    assert len(fonts) == 3, 'Unexpected linked font set'
     report = {'regions': regions, 'dma_sections': sections, 'dma_channels': channels,
+              'placements': placements,
+              'app_slot_bytes': slot,
               'signed_image_bytes': (build / 'toolbox/primary_vendor_image.sign.bin').stat().st_size,
+              'lvgl_flash_bytes': sum(code + ro for name, (code, ro, rw) in modules.items() if name.startswith('lvgl_')),
+              'font_flash_bytes': fonts,
+              'ui_flash_bytes': sum(code + ro for name, (code, ro, rw) in modules.items() if name.startswith('ui_')),
+              'lvgl_pool_bytes': 65536, 'lvgl_stack_bytes': 12288, 'console_stack_bytes': 4096,
               'freertos_heap_bytes': int(heap[1], 0)}
     (build / 'memory.json').write_text(json.dumps(report, indent=2) + '\n')
-    print('F1 audit passed: DMA placement, CRAM swap, board image, no unwanted objects')
+    print('F2 audit passed: shared DMA pairs, DMEM pool/stack, CRAM swap, image fits, board image')
     print(json.dumps(report, indent=2))
 
 

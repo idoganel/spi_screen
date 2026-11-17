@@ -170,9 +170,18 @@
 #else
 #define LV_USE_WINDOWS 0
 #define LV_USE_LOG 0
-/* F2: validate fast-code/pool placement before defining LV_ATTRIBUTE_FAST_MEM.
- * F2: install lv_tick_set_cb() in the port; no guessed clock/RTOS hooks here.
- * F2: measure font, sysmon, complex SW renderer and 64 KiB pool costs. */
+#define LV_SYSMON_GET_IDLE lvport_idle_percent
+/* The built-in TLSF pool must leave the 64 KiB DTCM for hot state/bands. */
+#define LV_ATTRIBUTE_LARGE_RAM_ARRAY __attribute__((section(".internalRAM.bss.lvgl"), aligned(8)))
+#if LVGL_FAST_MEM
+#define LV_ATTRIBUTE_FAST_MEM __attribute__((section(".TI.ramfunc")))
+#endif
+#define LV_USE_ASSERT_NULL 1
+#define LV_USE_ASSERT_MALLOC 1
+#define LV_USE_ASSERT_STYLE 0
+#define LV_USE_ASSERT_MEM_INTEGRITY 0
+#define LV_USE_ASSERT_OBJ 0
+/* lvport installs the scheduler's monotonic millisecond callback. */
 #endif
 
 #endif

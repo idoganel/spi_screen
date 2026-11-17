@@ -47,7 +47,7 @@ static bool sim_parse_number(const char *text, uint32_t maximum, uint32_t *value
 static bool sim_parse(int argc, char **argv, sim_options_t *options)
 {
     memset(options, 0, sizeof(*options));
-    options->band_rows = 20;
+    options->band_rows = 34;
     if(argc == 1) return true;
     int index;
     if(strcmp(argv[1], "--dump") == 0 && argc >= 4) {

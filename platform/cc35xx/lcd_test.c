@@ -3,15 +3,12 @@
 #include "st7789.h"
 #include "bringup.h"
 #include "prof.h"
+#include "lcd_buffers.h"
 #include <stdio.h>
 #include <ti/drivers/Power.h>
 
 #define LCD_TEST_ROWS ST7789_BAND_ROWS
 #define LCD_TEST_PIXELS ST7789_BAND_PIXELS
-static uint16_t lcd_test_dmem[2][LCD_TEST_PIXELS]
-    __attribute__((section(".internalRAM.bss.bands"), aligned(32)));
-static uint16_t lcd_test_dtcm[2][LCD_TEST_PIXELS]
-    __attribute__((section(".dtcm_dma"), aligned(32)));
 
 const char *lcd_test_source_name(lcd_test_source_t source)
 {
@@ -26,7 +23,7 @@ static int lcd_test_frame(lcd_test_source_t source, int gradient,
     if (st7789_set_window(0, 0, ST7789_WIDTH, ST7789_HEIGHT) != 0) { return -1; }
     for (unsigned y0 = 0; y0 < ST7789_HEIGHT; y0 += LCD_TEST_ROWS, ++band) {
         unsigned rows = ST7789_HEIGHT - y0;
-        uint16_t *out = source == LCD_TEST_DMEM16 ? lcd_test_dmem[band & 1u] : lcd_test_dtcm[band & 1u];
+        uint16_t *out = lcd_buffers_get(LCD_BUFFERS_BENCH, source == LCD_TEST_DMEM16, band & 1u);
         uint32_t start;
         if (rows > LCD_TEST_ROWS) { rows = LCD_TEST_ROWS; }
         start = prof_cycles();
@@ -59,7 +56,11 @@ static int lcd_test_frame(lcd_test_source_t source, int gradient,
 int lcd_test_draw(lcd_test_source_t source)
 {
     uint64_t render = 0, swap = 0;
-    return lcd_test_frame(source, 0, &render, &swap);
+    int status;
+    if (lcd_buffers_claim(LCD_BUFFERS_BENCH) != 0) { return -1; }
+    status = lcd_test_frame(source, 0, &render, &swap);
+    lcd_buffers_release(LCD_BUFFERS_BENCH);
+    return status;
 }
 
 int lcd_test_bench(unsigned frames)
@@ -68,6 +69,7 @@ int lcd_test_bench(unsigned frames)
     bool policy;
     int status = 0;
     if (frames == 0 || frames > 1000 || prof_hz() == 0) { return -1; }
+    if (lcd_buffers_claim(LCD_BUFFERS_BENCH) != 0) { return -1; }
     /* Tickless idle/power sleep would invalidate SysTick/DWT while waiting
      * for DMA. Restore the original policy on both success and failure. */
     policy = Power_disablePolicy();
@@ -95,5 +97,6 @@ int lcd_test_bench(unsigned frames)
         }
     }
     if (policy) { Power_enablePolicy(); }
+    lcd_buffers_release(LCD_BUFFERS_BENCH);
     return status;
 }

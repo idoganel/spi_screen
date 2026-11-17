@@ -2,7 +2,10 @@
 #include "prof.h"
 #include "st7789.h"
 #include "lcd_console.h"
+#include "lvport.h"
 #include <stdio.h>
+#include <ctype.h>
+#include <string.h>
 
 static void cc35_app(void *arg)
 {
@@ -13,11 +16,7 @@ static void cc35_app(void *arg)
     (void)arg;
     cc35_console_init();
     snprintf(banner, sizeof(banner),
-        "\r\nSPI SCREEN F1 build=%s %s %s board=#2X PSRAM=1 (unused) flash=IS25WJ032F UART1=115200\r\n",
-        CC35_BUILD_ID, __DATE__, __TIME__);
-    cc35_console_write(banner);
-    snprintf(banner, sizeof(banner),
-        "\r\nSPI SCREEN F1 build=%s %s %s board=#2X ET PSRAM=1 (unused) flash=IS25WJ032F UART1=115200\r\n",
+        "\r\nSPI SCREEN F2 build=%s %s %s board=#2X ET PSRAM=1 (unused) flash=IS25WJ032F UART1=115200\r\n",
         CC35_BUILD_ID, __DATE__, __TIME__);
     cc35_console_write(banner);
     cc35_memory_report();
@@ -26,8 +25,10 @@ static void cc35_app(void *arg)
         (unsigned long)prof_source(), (unsigned long)prof_hz());
     cc35_console_write(banner);
     cc35_console_write(st7789_init(&st7789_panel_240x240) == 0 ? "LCD INIT OK\r\n" : "LCD INIT ERROR\r\n");
+    if (lvport_start() != 0) { cc35_console_write("LV START ERROR\r\n"); }
     cc35_memory_report();
     lcd_console_help();
+    lvport_help();
     cc35_console_write("> ");
     for (;;) {
         if (!cc35_console_read(&byte)) { cc35_delay_ms(1); continue; }
@@ -36,7 +37,12 @@ static void cc35_app(void *arg)
                 cc35_console_write("\r\n");
                 line[used] = '\0';
                 if (overflow) { cc35_console_write("ERROR line too long\r\n"); }
-                else { lcd_console_command(line); }
+                else if (!lvport_console_command(line)) {
+                    for (char *p = line; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
+                    int help = strstr(line, "HELP") != NULL;
+                    lcd_console_command(line);
+                    if (help) { lvport_help(); }
+                }
                 used = 0;
                 overflow = 0;
                 cc35_console_write("> ");
