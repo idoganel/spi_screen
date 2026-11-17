@@ -5,6 +5,7 @@
 #include <string.h>
 #include "lvgl.h"
 #include "ui_bench.h"
+#include "sim_assets.h"
 
 #define SIM_WIDTH 240U
 #define SIM_HEIGHT 240U
@@ -285,6 +286,8 @@ static int sim_window(void)
 
 int main(int argc, char **argv)
 {
+    int asset_result = sim_assets_main(argc, argv);
+    if(asset_result >= 0) return asset_result;
     sim_options_t options;
     if(!sim_parse(argc, argv, &options)) {
         fprintf(stderr, "Usage: spi_sim [--dump time_ms out.bmp | --bench frames] "
