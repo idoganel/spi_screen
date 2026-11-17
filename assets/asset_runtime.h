@@ -2,11 +2,16 @@
 #define ASSET_RUNTIME_H
 #include "asset_pack.h"
 
-#define ASSET_PSRAM_BASE 0x60001000U
+/* First 4 KiB of PSRAM is rewritten by the boot chain on every reset (chip-limits
+ * #13). The 64-byte retained-pack header (asset_retain.h) opens the usable region
+ * and the pack bytes follow it, both 32-byte aligned. */
+#define ASSET_PSRAM_HEADER 0x60001000U
+#define ASSET_PSRAM_HEADER_BYTES 64U
+#define ASSET_PSRAM_BASE (ASSET_PSRAM_HEADER + ASSET_PSRAM_HEADER_BYTES)
 #if defined(CC35_WIFI) && CC35_WIFI
-#define ASSET_PSRAM_CAPACITY (8U * 1024U * 1024U - 4096U - 327680U)
+#define ASSET_PSRAM_CAPACITY (8U * 1024U * 1024U - 4096U - ASSET_PSRAM_HEADER_BYTES - 327680U)
 #else
-#define ASSET_PSRAM_CAPACITY (8U * 1024U * 1024U - 4096U)
+#define ASSET_PSRAM_CAPACITY (8U * 1024U * 1024U - 4096U - ASSET_PSRAM_HEADER_BYTES)
 #endif
 #define ASSET_UPLOAD_CHUNK 4096U
 

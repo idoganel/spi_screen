@@ -28,7 +28,7 @@ Dynamic task stacks below are included in the RTOS arena, not added to it.
 | LVGL pool / static stack | 65,536 / 12,288 | DMEM, unchanged |
 | Asset animation / still | 43,200 each | DMEM, unchanged |
 | Display ping-pong | 32,640 each pair | DTCM 8-bit / DMEM 16-bit |
-| Pack reservation | 8,056,832 | PSRAM 0x60001000..0x607b0000 |
+| Retained-pack header + pack reservation (P1) | 64 + 8,056,768 | PSRAM 0x60001000..0x607b0000 |
 | Boot scratch | 4,096 | PSRAM page zero, never used |
 
 Runtime allocator/stack minima and radio throughput require review on board
@@ -49,8 +49,9 @@ that script is merged), on the 1,464,598-byte standard test pack. Bytes.
 | CRAM (ramfunc) | 32,768 | 14,072 / 18,696 | 14,072 / 18,696 |
 
 PSRAM is fully allocated by the linker in both builds, but the split differs:
-Wi-Fi off = 4,096 B boot scratch + 8,384,512 B pack; Wi-Fi on = 4,096 B boot
-scratch + 8,056,832 B pack + 327,680 B RTOS/malloc heap. Wi-Fi on moves the
+Wi-Fi off = 4,096 B boot scratch + 64 B retained header + 8,384,448 B pack; Wi-Fi on = 4,096 B boot
+scratch + 64 B header + 8,056,768 B pack + 327,680 B RTOS/malloc heap (before P1 the
+pack was 64 B larger and there was no header). Wi-Fi on moves the
 FreeRTOS heap (16,384 B) out of DTCM into PSRAM, which is why DTCM free *grows*
 by 3.9 KB. The signed image is 1,939,004 B (off) and 3,086,196 B (on) in a
 3,117,056 B generated slot, leaving 30,860 B of signed-slot headroom.
@@ -137,8 +138,8 @@ could ARP/reach the board. JOIN/DHCP success alone does not prove HTTP reachabil
 
 | Endpoint | Request / response |
 |---|---|
-| `POST /pack` | Raw pack body with one decimal Content-Length, 32..8,056,832 bytes; 200 after CRC/validation, 413 above capacity, 411 without length, 422 invalid pack/CRC, 400 short body/timeout/invalid request |
-| `GET /status` | 200 JSON: `wifi`, `pack` (`source`, `psram_valid`, `bytes`, `capacity`, `entries`), `uploading`, `last_upload` |
+| `POST /pack` | Raw pack body with one decimal Content-Length, 32..8,056,768 bytes; 200 after CRC/validation (the pack is then also committed to the retained PSRAM header, so it survives `RESET`), 413 above capacity, 411 without length, 422 invalid pack/CRC, 400 short body/timeout/invalid request |
+| `GET /status` | 200 JSON: `wifi`, `pack` (`source`, `psram_valid`, `restored` and `seq` (P1: pack came back after a soft reset, upload sequence), `bytes`, `capacity`, `entries`), `uploading`, `last_upload` |
 | `POST /play?id=<id>[&loops=n]` | VIDEO queued to console/player, or ANIM selected and `LV SCENE assets` queued; 202 immediately, 404 unknown/unsupported entry, 409 busy/full queue; loops 1..1000, default 1 |
 
 Entry metadata is `id`, numeric `type` (VIDEO=1, ANIM=2, IMAGE=3), `frames`,

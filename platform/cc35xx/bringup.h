@@ -10,4 +10,9 @@ size_t cc35_console_read_bytes(void *bytes, size_t capacity);
 int cc35_console_reopen(uint32_t baud);
 void cc35_delay_ms(uint32_t ms);
 void cc35_memory_report(void);
+/* Write the whole D-cache back to memory. PSRAM is write-back cached and the chip
+ * has no range flush; call before anything that must be visible after a reset. */
+void cc35_cache_flush(void);
+/* Soft reset of the whole SoC with PSRAM powered (never returns). */
+void cc35_system_reset(void);
 #endif

@@ -1,4 +1,5 @@
 #include "bringup.h"
+#include "asset_player.h"
 #include "prof.h"
 #include "st7789.h"
 #include "lcd_console.h"
@@ -13,6 +14,18 @@
 #include <string.h>
 #include <FreeRTOS.h>
 #include <task.h>
+
+static int cc35_app_is_reset(const char *line)
+{
+    static const char word[] = "RESET";
+    while (*line == ' ' || *line == '\t') { ++line; }
+    for (size_t i = 0; i < sizeof(word) - 1; ++i) {
+        if (toupper((unsigned char)line[i]) != word[i]) { return 0; }
+    }
+    line += sizeof(word) - 1;
+    while (*line == ' ' || *line == '\t') { ++line; }
+    return *line == '\0';
+}
 
 static void cc35_app(void *arg)
 {
@@ -32,6 +45,9 @@ static void cc35_app(void *arg)
     snprintf(banner, sizeof(banner), "TIMEBASE source=%lu hz=%lu\r\n",
         (unsigned long)prof_source(), (unsigned long)prof_hz());
     cc35_console_write(banner);
+    /* After the timebase (the validation time is measured) and before LVGL or the
+     * asset service can touch a pack. */
+    asset_player_restore();
     cc35_console_write(st7789_init(&st7789_panel_240x240) == 0 ? "LCD INIT OK\r\n" : "LCD INIT ERROR\r\n");
     if (lvport_start() != 0) { cc35_console_write("LV START ERROR\r\n"); }
 #if CC35_WIFI
@@ -58,6 +74,8 @@ static void cc35_app(void *arg)
                 cc35_console_write("\r\n");
                 line[used] = '\0';
                 if (overflow) { cc35_console_write("ERROR line too long\r\n"); }
+                /* Before the busy check: RESET must also work mid-upload. */
+                else if (cc35_app_is_reset(line)) { cc35_system_reset(); }
                 else if (
 #if CC35_WIFI
                     asset_service_upload_pending()) { cc35_console_write("ERROR upload busy\r\n"); }

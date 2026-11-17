@@ -388,10 +388,12 @@ failure drain, upload bounds/CRC/sequence validation and rational deadlines.
 
 ### UART upload and detailed-content reviewer test
 
-PSRAM pack storage is `[0x60001000, 0x60800000)`, **8,384,512 bytes**. The first
+PSRAM storage is `[0x60001000, 0x60800000)`: a 64-byte retained-pack header
+(P1) followed by **8,384,448 bytes** of pack. The first
 4 KiB is kept out of use because the reference boot chain overwrites it. The
-whole region is NOLOAD and never a host-DMA source. A pack lives until reset
-or replacement; reset always clears validity (no warm-retention promise).
+whole region is NOINIT and never a host-DMA source. A pack lives until power
+loss, `ASSET FORGET` or replacement; since P1 it also survives a soft reset (see
+"P1 retained pack" below).
 LOAD invalidates the old PSRAM pack before receiving; an interrupted/bad upload
 leaves it explicitly invalid. The immutable flash pack remains available with
 `ASSET SRC flash`. COPY can also restore PSRAM. No flash writing occurs.
@@ -518,9 +520,10 @@ See [wifi.md](wifi.md) for build/join/endpoints, complete memory placement,
 HTTP ownership/failure handling and exact board commands. This task uses PSRAM
 only, with no flash writes or persistent A/B slots. Wi-Fi defaults on; its
 327,680-byte shared RTOS heap reserves the top of PSRAM, reducing pack capacity
-to **8,056,832 B** at the unchanged `0x60001000` base. Both the 1,464,598-byte
-standard pack and the documented 4,385,242-byte `mandel15` fit. WIFI=0 retains
-the A2 8,384,512-byte capacity. UART LOAD/COPY observes the selected build's cap.
+to **8,056,768 B** (8,056,832 B before the P1 header) at the `0x60001040` pack
+base. Both the 1,464,598-byte
+standard pack and the documented 4,385,242-byte `mandel15` fit. WIFI=0 has
+8,384,448 B (A2: 8,384,512 B). UART LOAD/COPY observes the selected build's cap.
 
 ```powershell
 python tools/wifi.py --port COM17 --credentials secrets/wifi.json join
@@ -554,3 +557,77 @@ PSRAM bounce's interrupt blackout; other SDK critical sections remain possible.
 Record upload-during-VIDEO preemption, interrupted upload recovery, HTTP 411/
 413/422 behavior and repeated join/leave/status heap stability as well. No
 radio-time FPS, upload throughput or panel validation is claimed offline.
+
+## P1 retained pack (offline implemented; board confirmation pending)
+
+A pack uploaded into PSRAM (`POST /pack`, `ASSET LOAD`, `ASSET COPY`) is selected
+again after a soft reset. Power loss still discards it; P2 adds flash.
+
+**Layout.** `0x60001000` holds a 64-byte header (`assets/asset_retain.h`, section
+`.asset_psram_hdr`); the pack starts at `0x60001040` (`.asset_psram`), both
+32-byte aligned and both NOINIT. Capacity is 64 bytes smaller (Wi-Fi 8,056,768 B,
+`CC35_WIFI=0` 8,384,448 B). Little-endian words:
+
+| Offset | Field |
+|---:|---|
+| 0 | magic `SPRT` (0x54525053) |
+| 4 | format version = 1 |
+| 8 | state: 1 = UPLOADING, 2 = COMMITTED |
+| 12 | pack bytes |
+| 16 | pack CRC32 (the pack header's own whole-pack CRC, offset 28 of the pack) |
+| 20 | upload sequence, previous valid sequence + 1, never 0 |
+| 24..55 | reserved, zero |
+| 56 | CRC32 of bytes 0..55 |
+| 60 | inverted magic |
+
+**Lifecycle.** Every PSRAM writer calls `asset_player_retain_begin()` before the
+first pack byte is written: it drops the PSRAM source, writes an UPLOADING header
+and flushes the D-cache (PSRAM is write-back cached; the chip only has a
+whole-cache flush). Only after `asset_pack_open` passed (whole-pack CRC, every
+entry CRC, canonical bounds) is the pack flushed, then the COMMITTED header is
+written and flushed again. A reset at any moment therefore finds UPLOADING or
+the older header, never a COMMITTED header over half-written bytes. A failed
+upload leaves UPLOADING in place.
+
+**Boot (`asset_player_restore`, before `LCD INIT`, LVGL and the asset service).**
+
+1. Header check: magic, inverted magic, header CRC, version, state, size in
+   `[32, capacity]`. No header at all (power-cycled or forgotten PSRAM) costs
+   nothing and prints `ASSET RESTORE none reason=no_header`.
+2. Committed header: the pack's own CRC field must equal the header CRC, then
+   `asset_pack_open` re-validates every byte (PSRAM can decay; a header alone
+   proves nothing). The time is measured and printed.
+3. Success selects PSRAM: `ASSET RESTORED bytes=<n> crc=<hex> seq=<n> ms=<t>`.
+   Anything else prints `ASSET RESTORE invalid reason=<magic|version|header_crc|
+   interrupted_upload|state|size|pack_crc|pack_invalid> [detail=<pack error>]
+   ms=<t>` and the flash pack stays selected. A header whose pack no longer
+   validates is cleared so the next boot does not repeat the long check.
+
+`ASSET LIST` shows `restored=0|1 seq=<n>`; `GET /status` has
+`"restored":true,"seq":<n>` in `pack`. Starting a new upload (or `ASSET FORGET`)
+clears `restored`.
+
+| Event | Pack in PSRAM afterwards |
+|---|---|
+| `RESET` console command (`Power_reset`, RSTCTL.SOCAON) | Kept; boot prints `ASSET RESTORED` |
+| Watchdog / fault reset | Expected kept, **not verified**: no watchdog is used here and the boot chain's PSRAM behaviour on those resets is undocumented |
+| Reset during an upload (HTTP or UART) | Invalid: `ASSET RESTORE invalid reason=interrupted_upload` |
+| `ASSET FORGET` then reset | `ASSET RESTORE none` |
+| Power cycle / re-programming that removes power | Gone: `ASSET RESTORE none` (garbage never matches magic, header CRC and pack CRCs) |
+| Different firmware layout (smaller capacity) | Rejected by the size check, or by the pack CRC, never trusted |
+
+**Reset method.** `Power_reset()`, which writes `PRCM_AON.RSTCTL.SOCAON`. It is
+what doom_cc35 used and measured (chip-limits #13: only PSRAM page 0 differed
+after it). CMSIS `NVIC_SystemReset` only requests a core reset; its effect on the
+PSRAM controller is unverified, so it was not used. Before resetting, the console
+prints `RESET soft reset via Power_reset`, waits 20 ms for the UART FIFO (the
+SDK has no TX flush) and flushes the D-cache.
+
+**Validation time.** `asset_pack_open` reads the pack twice (whole-pack CRC and
+each entry's CRC) plus the block tables. The CRC loop was changed from bit-serial
+to a 16-entry nibble table (same values, checked against the old loop in
+`tests/test_asset_retain.c`), cutting 8 inner steps per byte to 2. Expected on the
+board (estimate, not measured): about 0.4 to 0.8 s for the 1,464,598-byte test
+pack and 1.2 to 2.4 s for the 4,385,242-byte `mandel15` pack, i.e. a fraction of
+the 4 MB/s upload rate. The real figure is the `ms=` field of the boot line. The
+check is never skipped.

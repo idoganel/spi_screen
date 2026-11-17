@@ -105,9 +105,14 @@ SECTIONS
         .args : {}
         .stack : {} ALIGN(8)
     } > DRAM, RUN_END(st7789_dmem_alloc_end)
-    /* The boot chain overwrites page zero; the pack is never a DMA source. */
+    /* The boot chain overwrites page zero; the pack is never a DMA source.
+     * The retained-pack header and the pack bytes must survive a soft reset, so both
+     * are NOINIT: no load image, no zero-init or copy record, nothing in the C
+     * runtime touches them (tools/fw_audit.py checks the map). The 64-byte header
+     * comes first, the pack follows it. */
     .psram_boot_scratch : { . += 4096; } > 0x60000000, type = NOLOAD
-    .asset_psram : {} > 0x60001000, type = NOLOAD, ALIGN(4096)
+    .asset_psram_hdr : {} > 0x60001000, type = NOINIT, ALIGN(32)
+    .asset_psram : {} > 0x60001040, type = NOINIT, ALIGN(32)
     .externalRAM : > PSRAM
     .externalRAM.bss : > PSRAM
     .externalRAM.data : > PSRAM

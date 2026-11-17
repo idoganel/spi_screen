@@ -5,6 +5,9 @@
 int asset_player_command(const char *line);
 int asset_player_scene(lv_display_t *display);
 const char *asset_player_source(void);
+/* Early boot, before LVGL or the asset service use a pack: re-validate the PSRAM
+ * pack kept across a soft reset and select it, or report why not (prints one line). */
+void asset_player_restore(void);
 void asset_player_help(void);
 #if CC35_WIFI
 /* Console-task only, with LVGL paused for mutations. */

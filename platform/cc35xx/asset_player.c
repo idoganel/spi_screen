@@ -1,5 +1,6 @@
 #include "asset_player.h"
 #include "asset_runtime.h"
+#include "asset_retain.h"
 #include "asset_video.h"
 #include "asset_anim.h"
 #include "asset_playback.h"
@@ -22,8 +23,15 @@
 
 #define ASSET_FRAME_CAPACITY (120U * 120U * 3U)
 extern const uint8_t asset_flash_begin[], asset_flash_end[];
+/* Both PSRAM objects live in NOINIT linker sections (cc35xx_freertos.cmd): the C
+ * runtime must never clear them or a soft reset would lose the retained pack.
+ * The header sits first, the pack bytes follow it. */
+static uint8_t asset_player_retain[ASSET_RETAIN_HEADER_BYTES]
+    __attribute__((section(".asset_psram_hdr"), aligned(32)));
 static uint8_t asset_player_psram[ASSET_PSRAM_CAPACITY]
-    __attribute__((section(".asset_psram"), aligned(4096)));
+    __attribute__((section(".asset_psram"), aligned(32)));
+_Static_assert(ASSET_RETAIN_HEADER_BYTES == ASSET_PSRAM_HEADER_BYTES,
+    "linker script and fw_audit.py place a 64-byte header ahead of the pack");
 static uint8_t asset_player_pixels[ASSET_FRAME_CAPACITY]
     __attribute__((section(".internalRAM.bss.assets"), aligned(32)));
 static uint8_t asset_player_still[ASSET_FRAME_CAPACITY]
@@ -36,8 +44,52 @@ static asset_anim_t asset_player_decoder;
 static int asset_player_initialized, asset_player_in_ram;
 static char asset_player_id[32];
 static uint32_t asset_player_anim_errors;
+/* sequence: upload number of the pack now valid in PSRAM (0 = none); restored: that
+ * pack came back from the retained header at boot; next: number the running upload
+ * will commit with. */
+static uint32_t asset_player_sequence, asset_player_next_sequence;
+static int asset_player_restored;
 
 const char *asset_player_source(void) { return asset_player_in_ram ? "psram" : "flash"; }
+
+/* Drop the PSRAM pack from use. The retained header is handled separately. */
+static void asset_player_psram_unuse(void)
+{
+    memset(&asset_player_ram, 0, sizeof(asset_player_ram));
+    asset_player_in_ram = 0;
+    asset_player_id[0] = 0;
+    asset_player_restored = 0;
+    asset_player_sequence = 0;
+}
+
+/* Every PSRAM writer (UART load, HTTP upload, flash copy) calls this before the
+ * first pack byte moves. The flush matters: PSRAM is write-back cached and a reset
+ * would otherwise find the old committed header over half-new data. */
+static void asset_player_retain_begin(void)
+{
+    asset_player_psram_unuse();
+    asset_player_next_sequence = asset_retain_next_sequence(asset_player_retain);
+    asset_retain_begin(asset_player_retain, asset_player_next_sequence);
+    cc35_cache_flush();
+}
+
+/* Only after full validation succeeded. Pack bytes reach PSRAM before the header
+ * that vouches for them, and the header is flushed before returning. */
+static void asset_player_retain_commit(const asset_pack_t *pack)
+{
+    cc35_cache_flush();
+    asset_retain_commit(asset_player_retain, pack->size, asset_read_u32(pack->data + 28),
+                        asset_player_next_sequence);
+    cc35_cache_flush();
+    asset_player_sequence = asset_player_next_sequence;
+}
+
+static void asset_player_forget(void)
+{
+    asset_retain_clear(asset_player_retain);
+    cc35_cache_flush();
+    asset_player_psram_unuse();
+}
 static asset_pack_t *asset_player_pack(void)
 {
     if (!asset_player_initialized) {
@@ -55,9 +107,10 @@ static uint32_t asset_player_ms(void) { return (uint32_t)xTaskGetTickCount() * p
 static void asset_player_list(void)
 {
     asset_pack_t *pack = asset_player_pack();
-    char text[256];
-    snprintf(text, sizeof(text), "ASSET LIST src=%s bytes=%lu entries=%lu psram_base=0x%08lx capacity=%u valid=%u anim_errors=%lu\r\n",
-        asset_player_source(), (unsigned long)pack->size, (unsigned long)pack->count,
+    char text[320];
+    snprintf(text, sizeof(text), "ASSET LIST src=%s restored=%u seq=%lu bytes=%lu entries=%lu psram_base=0x%08lx capacity=%u valid=%u anim_errors=%lu\r\n",
+        asset_player_source(), asset_player_restored != 0, (unsigned long)asset_player_sequence,
+        (unsigned long)pack->size, (unsigned long)pack->count,
         (unsigned long)(uintptr_t)asset_player_psram, ASSET_PSRAM_CAPACITY,
         asset_player_ram.count != 0, (unsigned long)asset_player_anim_errors);
     cc35_console_write(text);
@@ -86,11 +139,12 @@ static int asset_player_copy(void)
 {
     (void)asset_player_pack();
     if (!asset_player_flash.count || asset_player_flash.size > sizeof(asset_player_psram)) { return -1; }
-    memset(&asset_player_ram, 0, sizeof(asset_player_ram));
+    asset_player_retain_begin();
     uint32_t start = prof_cycles();
     memcpy(asset_player_psram, asset_player_flash.data, asset_player_flash.size);
     uint32_t elapsed = prof_cycles() - start;
     asset_error_t error = asset_pack_open(&asset_player_ram, asset_player_psram, asset_player_flash.size);
+    if (!error) { asset_player_retain_commit(&asset_player_ram); }
     char text[160];
     uint64_t us = asset_player_us(elapsed);
     snprintf(text, sizeof(text), "ASSET COPY %s bytes=%lu copy_us=%llu MB/s=%lu.%03lu psram_valid=%u\r\n",
@@ -233,8 +287,9 @@ static int asset_player_load(uint32_t size, uint32_t crc, uint32_t baud)
     asset_upload_t upload;
     if (!prof_hz() || !asset_region_fits((uint32_t)(uintptr_t)asset_player_psram, size) ||
         asset_upload_begin(&upload, asset_player_psram, sizeof(asset_player_psram), size, crc)) { return -1; }
-    /* A single region cannot retain an old upload: invalidate before any write. */
-    memset(&asset_player_ram, 0, sizeof(asset_player_ram));
+    /* A single region cannot retain an old upload: invalidate before any write,
+     * including the retained header, so a reset mid-transfer boots as invalid. */
+    asset_player_retain_begin();
     memset(&asset_player_wire, 0, sizeof(asset_player_wire));
     char text[192];
     snprintf(text, sizeof(text), "ASSET BAUD %lu\r\n", (unsigned long)baud);
@@ -259,6 +314,7 @@ static int asset_player_load(uint32_t size, uint32_t crc, uint32_t baud)
     }
     /* Include full transport CRC + pack validation in the reported rate. */
     asset_error_t error = asset_upload_finish(&upload, &asset_player_ram);
+    if (!error) { asset_player_retain_commit(&asset_player_ram); }
     uint32_t now = prof_cycles(); cycles += (uint32_t)(now - previous);
     uint64_t us = asset_player_us(cycles);
     snprintf(text, sizeof(text), "ASSET DONE %u bytes=%lu crc=%08lx elapsed_us=%llu KB/s=%lu naks=%lu psram_valid=%u\r\n",
@@ -291,6 +347,40 @@ static int asset_player_number(const char *s, int base, uint32_t maximum, uint32
     *out = (uint32_t)n; return 0;
 }
 
+void asset_player_restore(void)
+{
+    asset_pack_t pack;
+    asset_retain_info_t info;
+    asset_error_t error;
+    char text[160];
+    /* Full validation of every retained byte: PSRAM can decay while powered, and
+     * the header only proves that an upload once finished. */
+    uint32_t start = prof_cycles();
+    asset_retain_status_t status = asset_retain_restore(asset_player_retain, asset_player_psram,
+        sizeof(asset_player_psram), &pack, &info, &error);
+    unsigned long ms = prof_hz() ? (unsigned long)(asset_player_us(prof_cycles() - start) / 1000U) : 0UL;
+    if (status == ASSET_RETAIN_OK) {
+        asset_player_ram = pack;
+        asset_player_in_ram = 1;
+        asset_player_restored = 1;
+        asset_player_sequence = info.sequence;
+        snprintf(text, sizeof(text), "ASSET RESTORED bytes=%lu crc=%08lx seq=%lu ms=%lu\r\n",
+            (unsigned long)info.size, (unsigned long)info.crc, (unsigned long)info.sequence, ms);
+    } else {
+        snprintf(text, sizeof(text), "ASSET RESTORE %s reason=%s%s%s ms=%lu\r\n",
+            status == ASSET_RETAIN_NONE ? "none" : "invalid", asset_retain_status_string(status),
+            status == ASSET_RETAIN_PACK_INVALID ? " detail=" : "",
+            status == ASSET_RETAIN_PACK_INVALID ? asset_error_string(error) : "", ms);
+        /* A header whose pack no longer validates is dead weight: drop it so the next
+         * boot does not repeat the long validation. Header-only failures are cheap. */
+        if (status == ASSET_RETAIN_PACK_CRC || status == ASSET_RETAIN_PACK_INVALID) {
+            asset_retain_clear(asset_player_retain);
+            cc35_cache_flush();
+        }
+    }
+    cc35_console_write(text);
+}
+
 int asset_player_command(const char *line)
 {
     char command[128], *args[7]; unsigned count = 0;
@@ -309,6 +399,11 @@ int asset_player_command(const char *line)
     uint32_t a = 0, b = 0, baud = 1000000;
     if (count == 2 && !strcmp(args[1], "LIST")) { asset_player_list(); status = 0; }
     else if (count == 2 && !strcmp(args[1], "COPY")) { status = asset_player_copy(); }
+    else if (count == 2 && !strcmp(args[1], "FORGET")) {
+        asset_player_forget();
+        cc35_console_write("ASSET FORGET retained header cleared; src=flash\r\n");
+        status = 0;
+    }
     else if (count == 3 && !strcmp(args[1], "SRC")) {
         for (char *p = args[2]; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
         if (!strcmp(args[2], "FLASH")) { asset_player_in_ram = 0; status = 0; }
@@ -337,7 +432,7 @@ int asset_player_command(const char *line)
 
 void asset_player_help(void)
 {
-    cc35_console_write("ASSET LIST | COPY | SRC flash|psram | PLAY <id> [loops=1] | ANIM <id>\r\n"
+    cc35_console_write("ASSET LIST | COPY | FORGET | SRC flash|psram | PLAY <id> [loops=1] | ANIM <id>\r\n"
         "ASSET LOAD <bytes> <crc32hex> [baud=1000000] (tools/packload.py)\r\n");
 }
 
@@ -345,9 +440,8 @@ void asset_player_help(void)
 void *asset_player_receive_begin(void)
 {
     (void)asset_player_pack();
-    asset_player_in_ram = 0;
-    asset_player_id[0] = 0;
-    memset(&asset_player_ram, 0, sizeof(asset_player_ram));
+    /* Falls back to flash and invalidates the retained header before the first byte. */
+    asset_player_retain_begin();
     return asset_player_psram;
 }
 int asset_player_receive_finish(uint32_t size, uint32_t *crc, uint32_t *entries)
@@ -355,14 +449,16 @@ int asset_player_receive_finish(uint32_t size, uint32_t *crc, uint32_t *entries)
     asset_error_t error = asset_pack_open(&asset_player_ram, asset_player_psram, size);
     *entries = asset_player_ram.count;
     *crc = error ? 0 : asset_read_u32(asset_player_psram + 28);
-    if (!error) { asset_player_in_ram = 1; }
+    if (!error) { asset_player_retain_commit(&asset_player_ram); asset_player_in_ram = 1; }
     return (int)error;
 }
 size_t asset_player_snapshot(char *out, size_t capacity)
 {
     asset_pack_t *pack = asset_player_pack();
-    int n = snprintf(out, capacity, "{\"source\":\"%s\",\"psram_valid\":%s,\"bytes\":%lu,\"capacity\":%u,\"entries\":[",
-        asset_player_source(), asset_player_ram.count ? "true" : "false", (unsigned long)pack->size, ASSET_PSRAM_CAPACITY);
+    int n = snprintf(out, capacity, "{\"source\":\"%s\",\"psram_valid\":%s,\"restored\":%s,\"seq\":%lu,\"bytes\":%lu,\"capacity\":%u,\"entries\":[",
+        asset_player_source(), asset_player_ram.count ? "true" : "false",
+        asset_player_restored ? "true" : "false", (unsigned long)asset_player_sequence,
+        (unsigned long)pack->size, ASSET_PSRAM_CAPACITY);
     if (n < 0 || (size_t)n >= capacity) { return 0; }
     size_t used = (size_t)n;
     for (uint32_t i = 0; i < pack->count; ++i) {

@@ -14,13 +14,31 @@ void asset_write_u32(uint8_t *p, uint32_t value)
     for(unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(value >> (i * 8U));
 }
 
+/* Nibble-wise table: about 4x fewer operations per byte than the bit loop, which
+ * matters because a retained PSRAM pack is fully re-validated on every boot. */
+static const uint32_t asset_crc_nibble[16] = {
+    0x00000000U, 0x1db71064U, 0x3b6e20c8U, 0x26d930acU, 0x76dc4190U, 0x6b6b51f4U, 0x4db26158U, 0x5005713cU,
+    0xedb88320U, 0xf00f9344U, 0xd6d6a3e8U, 0xcb61b38cU, 0x9b64c2b0U, 0x86d3d2d4U, 0xa00ae278U, 0xbdbdf21cU};
+
+static uint32_t asset_crc_update(uint32_t crc, const uint8_t *p, size_t size)
+{
+    for(size_t i = 0; i < size; ++i) {
+        crc ^= p[i];
+        crc = (crc >> 4) ^ asset_crc_nibble[crc & 15U];
+        crc = (crc >> 4) ^ asset_crc_nibble[crc & 15U];
+    }
+    return crc;
+}
+
 static uint32_t asset_crc(const uint8_t *p, size_t size, int pack)
 {
     uint32_t crc = UINT32_MAX;
-    for(size_t i = 0; i < size; ++i) {
-        crc ^= pack && i >= 28 && i < 32 ? 0U : p[i];
-        for(unsigned bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xedb88320U & (0U - (crc & 1U)));
-    }
+    if(!pack || size <= 28) return ~asset_crc_update(crc, p, size);
+    /* Pack mode treats the stored CRC field (bytes 28..31) as zero. */
+    static const uint8_t zeros[4] = {0, 0, 0, 0};
+    crc = asset_crc_update(crc, p, 28);
+    crc = asset_crc_update(crc, zeros, size < 32 ? size - 28 : 4);
+    if(size > 32) crc = asset_crc_update(crc, p + 32, size - 32);
     return ~crc;
 }
 

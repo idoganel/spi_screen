@@ -316,7 +316,9 @@ Console additions:
 
 | Command | Effect |
 |---|---|
-| `ASSET LIST` | Source/validity/capacity and manifest, type/format/version, packed/raw bytes and codec counts |
+| `ASSET FORGET` (P1) | Clear the retained PSRAM header, drop PSRAM validity, fall back to the flash pack; the next boot prints `ASSET RESTORE none` |
+| `RESET` (P1) | Soft reset (`Power_reset()`, i.e. RSTCTL.SOCAON) after printing `RESET soft reset via Power_reset`, a 20 ms UART drain and a D-cache flush. Accepted even during an HTTP upload. The PSRAM pack survives; see "P1 retained pack" in [assets.md](assets.md) |
+| `ASSET LIST` | Source/validity/capacity and manifest, type/format/version, packed/raw bytes and codec counts; P1 adds `restored=0\|1 seq=<n>` right after `src=` |
 | `ASSET COPY` | Invalidate PSRAM, CPU-copy embedded pack, report copy us/MB/s, validate pack before exposing it |
 | `ASSET SRC flash\|psram` | Select validated source; PSRAM selection fails when invalid |
 | `ASSET PLAY <id> [loops=1]` | VIDEO only, loops 1..1000; synchronous end statistics; restores prior pause state |
@@ -324,6 +326,11 @@ Console additions:
 | `LV SCENE assets` | Shared dark-background screen, centered ANIM, corner IMAGE, ID/FPS label |
 | `LV BENCH [seconds]` / `LV STATS` | Existing render/FPS/transport/memory records plus `ASSET LV src=...` |
 | `ASSET LOAD <bytes> <crc32hex> [baud=1000000]` | Binary host loader; use packload.py, not a terminal paste |
+
+P1 boot line: after `TIMEBASE` and before `LCD INIT`, the retained PSRAM pack is
+re-validated and one of `ASSET RESTORED bytes=<n> crc=<hex> seq=<n> ms=<t>` or
+`ASSET RESTORE none|invalid reason=<why> ms=<t>` is printed. `GET /status`
+reports `"restored":true|false,"seq":<n>` in its `pack` object.
 
 `ASSET PLAY` reports frames, rational target/achieved FPS, late frames, average
 and max decode us, SPI wait us/frame, decoded/sent/compressed bytes per frame,

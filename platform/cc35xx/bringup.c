@@ -10,6 +10,9 @@ static SemaphoreHandle_t cc35_console_mutex;
 #endif
 #include <ti/drivers/Board.h>
 #include <ti/drivers/GPIO.h>
+#include <ti/drivers/Power.h>
+#include <ti/devices/DeviceFamily.h>
+#include DeviceFamily_constructPath(driverlib/dcache.h)
 #include <ti/drivers/UART2.h>
 #include "ti_drivers_config.h"
 
@@ -106,6 +109,24 @@ void cc35_delay_ms(uint32_t ms)
 {
     /* An extra tick covers the partial first tick of hardware reset delays. */
     vTaskDelay(pdMS_TO_TICKS(ms) + 1);
+}
+
+void cc35_cache_flush(void) { DCacheFlush(); }
+
+void cc35_system_reset(void)
+{
+    /* UART2 blocking write returns once the DMA has queued the last byte; the
+     * 16-byte TX FIFO needs ~1.4 ms more at 115200 baud, and there is no flush call. */
+    cc35_console_write("RESET soft reset via Power_reset\r\n");
+    cc35_delay_ms(20);
+    /* Dirty PSRAM lines would be lost: the retained pack must reach the array. */
+    DCacheFlush();
+    taskDISABLE_INTERRUPTS();
+    /* Power_reset() is RSTCTL.SOCAON, the reset doom_cc35 proved keeps PSRAM above
+     * the first 4 KiB (chip-limits #13). CMSIS NVIC_SystemReset would only request
+     * a core reset and its effect on the PSRAM controller is unverified. */
+    Power_reset();
+    for (;;) { }
 }
 
 void cc35_memory_report(void)

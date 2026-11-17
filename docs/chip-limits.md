@@ -36,3 +36,28 @@ Do not treat an offline build as a hardware measurement.
   and `build/fw/memory.json`; board #2X console log above. Panel not attached
   during the run, so the bytes were not checked on screen here.
 - **Wish:** documented, working DMA widths for every internal memory region.
+
+## 2. Retained PSRAM pack: doom #13 confirmed in code, not yet on this board
+
+- **When / task:** 2026-11-18, P1 (implemented offline; board confirmation pending).
+- **Scenario:** keep the uploaded asset pack in PSRAM across `RESET` so it does
+  not have to be uploaded again.
+- **Limit:** reference #13 applies unchanged: the boot chain rewrites the first
+  4 KiB of PSRAM and low DRAM on every reset, and `Power_reset()` (RSTCTL.SOCAON)
+  is invisible to `PowerWFF3_getResetReason()`. PSRAM is write-back cached with
+  only a full-cache flush (`DCacheFlush()`, no range operation, SDK `dcache.h`),
+  so dirty pack/header lines are lost at reset unless flushed first.
+- **Cost:** 64 bytes of PSRAM (retained header), one cache flush before and after
+  each header write, and a full CRC validation of the retained bytes on every
+  boot that finds a committed header (the header alone is not trusted).
+- **What we did:** `.asset_psram_hdr` (0x60001000, 64 B) and `.asset_psram`
+  (0x60001040) are NOINIT in `cc35xx_freertos.cmd`; `tools/fw_audit.py` rejects
+  a build where either appears in a boot zero-init/copy record or is not
+  UNINITIALIZED/NOLOAD. Pack data is flushed before the header that vouches for
+  it; every uploader invalidates the header before the first pack byte.
+- **Evidence:** the code and map (`build/fw/spi_screen.map`, copy-table
+  records exclude the retained range), host tests `asset_retain`. The
+  doom measurement (`WADFLASH WARM ok`, only page 0 differing) is the only
+  hardware evidence so far; this project's board test is in `docs/tasks/P1.md`.
+- **Wish:** same as #13: a documented list of RAM/PSRAM ranges the boot ROM/BL2
+  touch on watchdog and fault resets, not only on `Power_reset()`.
