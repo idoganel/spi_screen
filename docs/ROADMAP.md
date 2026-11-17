@@ -9,7 +9,7 @@
 | F2b | Profile the fan scene's ~12 ms render (which draw tasks dominate) and cut it | done on board #2X: sweep render -38%, realistic leaves 77% CPU idle (`docs/benchmarks.md`) |
 | F3 | Rotary encoder input (EC11 on GPT1 QDEC, LaunchPad buttons as stand-in), interactive fan screen | in progress |
 | A1 | Asset pack format (LZ4, 34-row bands, wire-order pixels) + host converter via ffmpeg, simulator playback | done (host), see `docs/assets.md` |
-| A2 | Board playback: test pack built into flash first, then in PSRAM (+ UART upload); full-screen video direct to panel, animations in LVGL | in progress |
+| A2 | Board playback: test pack built into flash first, then in PSRAM (+ UART upload); full-screen video direct to panel, animations in LVGL | done on board #2X: 30 FPS video, 0 late frames (`docs/assets.md`) |
 | A3 | OTA over Wi-Fi: HTTP POST of a pack from the PC into PSRAM, verify, play (no flash persistence for now, owner 2026-11-17) | planned |
 | A4 | Video on the board: 5 s @ 30 FPS full-screen and in-UI animations, measure size and FPS per content type | planned |
 

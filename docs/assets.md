@@ -481,3 +481,32 @@ rejected with `ASSET_PACK cannot fit the application slot`, as expected.
 The timer test drives the owner's actual 16 ms cadence and requires 30 provider
 calls (initial frame plus frames 1..29) by 992 ms. Absolute next-frame deadlines
 avoid the fixed-period rounding drift that would otherwise yield only ~21 FPS.
+
+## A2 board results (2026-11-17, board #2X, no panel attached, SPI timing real)
+
+Full-screen VIDEO via `ASSET PLAY` (decode into DTCM bands, 8-bit DMA, SKIP bands not sent):
+
+| Entry | Source | Target FPS | Achieved | Late | Decode µs/frame avg (max) | SPI wait µs/frame | Compressed B/frame | Sent B/frame |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| v_motion | flash | 30 | 30.000 | 0 | 10,353 (11,610) | 12,959 | 9,155 | 106,451 |
+| v_motion | psram | 30 | 29.999 | 0 | 10,259 (11,483) | 13,014 | 9,155 | 106,451 |
+| v_sparse | flash | 30 | 30.000 | 0 | 2,326 (8,363) | 5,299 | 188 | 32,320 |
+| v_sparse | psram | 30 | 29.999 | 0 | 2,326 (8,372) | 5,298 | 188 | 32,320 |
+| mandel15 (detailed, uploaded) | psram | 15 | 15.000 | 0 | 25,856 (27,054) | 3,393 | 58,372 | 115,200 |
+
+ANIM inside LVGL (`LV SCENE assets`, `a_icon` 96x96 RGB565A8 @ 30 FPS, `LV BENCH 5`):
+dtcm8s 29.9 FPS, render 3,547 µs/frame, system idle 75% (same from flash or
+PSRAM; dmem16 3,846 µs, idle 70%).
+
+Transfers: `ASSET COPY` flash → PSRAM 4.0 MB/s. `tools/packload.py` UART
+upload of the 4,385,242 B detailed pack: **53 KB/s**, 82 s, 0 NAKs, CRC OK.
+
+Findings:
+- **30 FPS full-screen video works** for graphics-like content, from flash or
+  PSRAM with no difference: the LZ4 decode reads little compressed data, so
+  PSRAM/XIP speed doesn't matter there.
+- **Detailed (camera-like) content** decodes at ~26 ms/frame: 30 FPS would
+  just fit in time (~29 ms incl. SPI) but 5 s @ 30 FPS is ~11 MB, more than
+  the 8 MiB PSRAM. 15 FPS (4.4 MB) plays perfectly. Options: ≤3.5 s at 30 FPS,
+  15–20 FPS, or a denser codec.
+- The UART path (53 KB/s) is fine for tests; A3's Wi-Fi upload should be faster.
