@@ -7,6 +7,7 @@
 #include "ui_bench.h"
 #include "ui_demo.h"
 #include "draw_prof.h"
+#include "sim_assets.h"
 
 #define SIM_WIDTH 240U
 #define SIM_HEIGHT 240U
@@ -334,19 +335,32 @@ static int sim_window(void)
     }
 }
 
+/* Headless runs are scripted (ctest, agents): a crash must fail the caller
+ * with an exit code, not park a modal error box on the desktop. */
+static void sim_quiet_crashes(int argc, char **argv)
+{
+    static const char *const headless[] = {"--dump", "--bench", "--prof", "--dump-frame", "--bench-play"};
+    for(int i = 1; i < argc; i++) {
+        for(size_t k = 0; k < sizeof(headless) / sizeof(headless[0]); k++) {
+            if(strcmp(argv[i], headless[k]) == 0) {
+                SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+                _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+                return;
+            }
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
+    sim_quiet_crashes(argc, argv);
+    int asset_result = sim_assets_main(argc, argv);
+    if(asset_result >= 0) return asset_result;
     sim_options_t options;
     if(!sim_parse(argc, argv, &options)) {
         fprintf(stderr, "Usage: spi_sim [--dump time_ms out.bmp | --bench frames | --prof frames] "
                         "[--scene fan|full] [--demo sweep|realistic] [--format rgb565|rgb565s] [--band-rows 1..240 (bench)]\n");
         return 2;
-    }
-    if(options.dump || options.bench) {
-        /* Headless runs are scripted (ctest, agents): a crash must fail the
-         * caller with an exit code, not park a modal error box on the desktop. */
-        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-        _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
     }
     ui_demo_set_profile(options.demo);
     lv_init();

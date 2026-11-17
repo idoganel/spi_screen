@@ -8,7 +8,7 @@
 | V1 | Visual check on a board with the panel: `LCD TEST`, `LCD SRC *`, fan UI in all three `LV MODE`s | waiting for hardware |
 | F2b | Profile the fan scene's ~12 ms render (which draw tasks dominate) and cut it | done on board #2X: sweep render -38%, realistic leaves 77% CPU idle (`docs/benchmarks.md`) |
 | F3 | Rotary encoder input (EC11 on GPT1 QDEC, LaunchPad buttons as stand-in) | planned |
-| A1 | Asset pack format (LZ4, 34-row bands, wire-order pixels) + host converter via ffmpeg, simulator playback | in progress |
+| A1 | Asset pack format (LZ4, 34-row bands, wire-order pixels) + host converter via ffmpeg, simulator playback | done (host), see `docs/assets.md` |
 | A2 | Board playback: test pack built into flash first, then in PSRAM; full-screen video direct to panel, animations in LVGL | planned |
 | A3 | OTA over Wi-Fi: HTTP POST of a pack from the PC into PSRAM, verify, play (no flash persistence for now, owner 2026-11-17) | planned |
 | A4 | Video on the board: 5 s @ 30 FPS full-screen and in-UI animations, measure size and FPS per content type | planned |

@@ -1,0 +1,41 @@
+#ifndef ASSET_PACK_H
+#define ASSET_PACK_H
+#include <stddef.h>
+#include <stdint.h>
+
+#define ASSET_HEADER_SIZE 32U
+#define ASSET_ENTRY_SIZE 80U
+#define ASSET_BLOCK_SIZE 12U
+#define ASSET_BAND_ROWS 34U
+#define ASSET_BAND_BYTES 16320U
+#define ASSET_MAX_ENTRIES 256U
+#define ASSET_MAX_BYTES (256U * 1024U * 1024U)
+
+typedef enum { ASSET_OK, ASSET_ERR_ARGUMENT, ASSET_ERR_HEADER, ASSET_ERR_BOUNDS,
+               ASSET_ERR_CRC, ASSET_ERR_ENTRY, ASSET_ERR_BLOCK, ASSET_ERR_DECODE } asset_error_t;
+enum { ASSET_VIDEO = 1, ASSET_ANIM = 2, ASSET_IMAGE = 3 };
+enum { ASSET_RGB565_WIRE = 1, ASSET_RGB565 = 2, ASSET_RGB565A8 = 3 };
+enum { ASSET_SKIP = 0, ASSET_LZ4 = 1, ASSET_RAW = 2 };
+
+/* Views borrow immutable input memory; keep the pack alive and unchanged. */
+typedef struct { const uint8_t *data; uint32_t size, count; } asset_pack_t;
+typedef struct {
+    char name[32];
+    uint32_t type, width, height, frames, fps_num, fps_den, format, flags, version;
+    const uint8_t *data;
+    uint32_t size, blocks_per_frame, frame_bytes;
+} asset_entry_t;
+typedef struct { uint32_t codec, size, raw_size; const uint8_t *data; } asset_block_t;
+
+uint32_t asset_read_u32(const uint8_t *p);
+void asset_write_u32(uint8_t *p, uint32_t value);
+uint32_t asset_crc32(const void *data, size_t size);
+uint32_t asset_pack_crc32(const void *data, size_t size);
+asset_error_t asset_pack_open(asset_pack_t *pack, const void *data, size_t size);
+asset_error_t asset_pack_entry(const asset_pack_t *pack, uint32_t index, asset_entry_t *entry);
+asset_error_t asset_pack_find(const asset_pack_t *pack, const char *name, asset_entry_t *entry);
+asset_error_t asset_entry_block(const asset_entry_t *entry, uint32_t frame, uint32_t band,
+                                asset_block_t *block);
+asset_error_t asset_block_decode(const asset_block_t *block, void *output, size_t capacity);
+const char *asset_error_string(asset_error_t error);
+#endif
