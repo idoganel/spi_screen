@@ -1,5 +1,7 @@
 # Task F1b: `LCD VERIFY`, a screen-less SPI loopback check of every DMA path
 
+**Status: dropped (2026-11-17).** The owner had already verified 8-bit DMA from DTCM is intact. Kept as a record; SPI1 `CTL1.LBM` loopback remains an option if a screen-less data check is ever needed.
+
 **Starting point:** latest commit (F1 merged). You run in a git worktree, **in parallel with task F2** (LVGL port), which edits `platform/cc35xx/lcd_test.*`, `lcd_console.c`, `config/`, `ui/`, `sim/`, the makefile and docs. Keep your edits to existing files minimal and additive (new functions at the end of a file, one dispatch branch + one help line in `lcd_console.c`, one makefile source entry) so the reviewer can merge both. Don't edit `docs/ROADMAP.md`. Read `AGENTS.md`, `docs/PLAN.md`, `docs/firmware.md`, `platform/cc35xx/st7789.{c,h}`, `st7789_math.*`, `lcd_test.c`, `lcd_console.c`. TRM text: `C:/Users/ido42/Documents/Repos/doom_cc35/build/trm.txt` (SPI chapter 18, `CTL1.LBM` near line 59912; host DMA chapter 11). doom_cc35's `st7789_dma_probe` (read-only) is a model for the negative control. **No git writes, no hardware, no network, never open `secrets/`.**
 
 ## Goal
