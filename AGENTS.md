@@ -22,6 +22,7 @@ LVGL display proof of concept for a custom dryer fan: TI CC35xx (LP-EM-CC35X1ET,
    - No `printf` in per-frame paths; use counters/stats printed on request.
 8. **Style:** C11, 4-space indent, `snake_case`, a module prefix per file (`st7789_`, `lvport_`, `ui_fan_`, `sim_`). Comments explain *why*, not *what*. 0 warnings in our files.
 9. **Antivirus-friendly tooling:** the owner's antivirus (Bitdefender) flags bursts of generated inline PowerShell. Prefer your patch/edit tool for file edits. Run builds and tests through the plain scripts (`scripts/*.ps1` via `-File`, `cmake`, `ctest`). Don't put large C blocks or Win32 API calls inside shell command lines. If a command is blocked with `Access is denied`, report it, don't retry variants.
+   - **Never copy or rename an executable and run the copy** (e.g. `Copy-Item spi_sim.exe before.exe; before.exe ...`). Bitdefender kills and quarantines it (happened in F3, 2026-11-17). For before/after comparisons, run the normal build first and save its *output* (text/BMP) before changing code, or build the reference into a separate CMake build directory through the normal toolchain; run only executables produced in place by the build.
 10. **Chip-limits log:** when the CC35xx silicon or SDK limits a design or forces a workaround that is not already in doom_cc35 `docs/chip-limits.md`, add an entry to `docs/chip-limits.md` here (scenario, limit, cost, what we did, evidence).
 
 ## Environment
