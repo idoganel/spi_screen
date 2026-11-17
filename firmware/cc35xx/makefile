@@ -14,6 +14,15 @@ override CC35_FLASH := IS25WJ032F
 UART_BAUD := 115200
 EXTRA_SOURCE_DIRS ?=
 EXTRA_INCLUDE_PATHS ?=
+LVGL_FAST_MEM ?= 0
+LVPORT_DEFAULT_MODE ?= dtcm8s
+ifeq ($(filter $(LVPORT_DEFAULT_MODE),dtcm8s dtcm8c dmem16),)
+$(error LVPORT_DEFAULT_MODE must be dtcm8s, dtcm8c or dmem16)
+endif
+ifeq ($(filter $(LVGL_FAST_MEM),0 1),)
+$(error LVGL_FAST_MEM must be 0 or 1)
+endif
+-include $(BUILD_DIR)/lvgl_sources.mk
 GIT_SHA := $(shell git -C "$(REPO_DIR)" rev-parse --short HEAD 2>NUL)
 export TEMP := $(BUILD_DIR)/temp
 export TMP := $(BUILD_DIR)/temp
@@ -23,6 +32,8 @@ SYSCFG_CMD = "$(SYSCONFIG_TOOL)" --compiler ticlang --product "$(SIMPLELINK_WIFI
 CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
     -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
     -DSPI_TARGET_CC35=1 -DLV_CONF_PATH=\"$(REPO_DIR)/config/lv_conf.h\" \
+    -DLVGL_FAST_MEM=$(LVGL_FAST_MEM) -DLVPORT_DEFAULT_MODE=\"$(LVPORT_DEFAULT_MODE)\" \
+    -I"$(REPO_DIR)/third_party/lvgl" -I"$(REPO_DIR)/ui" \
     -DCC35_BUILD_ID=\"$(GIT_SHA)\" -DCC35_HAVE_PSRAM=1 \
     -I"$(REPO_DIR)/platform/cc35xx" -I"$(BUILD_DIR)/syscfg" \
     -I"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" \
@@ -34,9 +45,11 @@ CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
     $(addprefix @,$(wildcard $(BUILD_DIR)/syscfg/*.opt))
 SOURCES := $(FW_DIR)/app/main_app.c \
     $(wildcard $(REPO_DIR)/platform/cc35xx/*.c) \
+    $(wildcard $(REPO_DIR)/ui/*.c) $(LVGL_SOURCES) \
     $(foreach dir,$(EXTRA_SOURCE_DIRS),$(wildcard $(dir)/*.c)) \
     $(wildcard $(BUILD_DIR)/syscfg/*.c)
-OBJECTS := $(foreach source,$(SOURCES),$(BUILD_DIR)/$(notdir $(source:.c=.obj)))
+object_name = $(if $(findstring /third_party/lvgl/,$(1)),lvgl_$(subst /,_,$(patsubst $(REPO_DIR)/third_party/lvgl/src/%,%,$(1:.c=.obj))),$(notdir $(1:.c=.obj)))
+OBJECTS := $(foreach source,$(SOURCES),$(BUILD_DIR)/$(call object_name,$(source)))
 
 .PHONY: all configure compile images FORCE
 all: configure
@@ -45,13 +58,15 @@ all: configure
 configure:
 	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)"
 	$(SYSCFG_CMD) --output "$(BUILD_DIR)/syscfg" "$(FW_DIR)/spi_screen.syscfg"
+	python -B "$(REPO_DIR)/tools/lvgl_sources.py"
 define C_RULE
-$(BUILD_DIR)/$(notdir $(1:.c=.obj)): $(1) FORCE
-	$(CC) $(CFLAGS) $(if $(filter ti_drivers_config.c,$(notdir $(1))),-fno-common,) -c "$$<" -o "$$@"
+$(BUILD_DIR)/$(call object_name,$(1)): $(1) FORCE
+	@echo Compiling $(notdir $(1))
+	@$(CC) $(CFLAGS) $(if $(findstring /third_party/lvgl/,$(1)),-w,) $(if $(filter ti_drivers_config.c,$(notdir $(1))),-fno-common,) -c "$$<" -o "$$@"
 endef
 $(foreach source,$(SOURCES),$(eval $(call C_RULE,$(source))))
 compile: $(OBJECTS)
-	$(CC) -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 -Wl,-u,_c_int00 $(OBJECTS) \
+	$(CC) -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 -Wl,-u,_c_int00 $(filter-out $(BUILD_DIR)/lvgl_%,$(OBJECTS)) "$(BUILD_DIR)/lvgl_link.cmd" \
         -L"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" -L"$(BUILD_DIR)/syscfg" \
         "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" "$(FW_DIR)/cc35xx_freertos.cmd" \
         -Wl,-m,"$(BUILD_DIR)/spi_screen.map" -Wl,--rom_model -Wl,--warn_sections \

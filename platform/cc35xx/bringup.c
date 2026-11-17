@@ -79,12 +79,15 @@ void cc35_memory_report(void)
     char text[240];
     uintptr_t dtcm_used = (uintptr_t)st7789_dtcm_alloc_end - (uintptr_t)st7789_dtcm_begin;
     uintptr_t dmem_used = (uintptr_t)st7789_dmem_alloc_end - (uintptr_t)st7789_dmem_begin;
+    TaskStatus_t task_status;
+    vTaskGetInfo(NULL, &task_status, pdTRUE, eInvalid);
     snprintf(text, sizeof(text),
-        "MEM DTCM used=%lu free=%lu DMEM used=%lu free=%lu heap_free=%lu heap_min=%lu\r\n",
+        "MEM DTCM used=%lu free=%lu DMEM used=%lu free=%lu heap_free=%lu heap_min=%lu console_stack_free_min=%lu/4096\r\n",
         (unsigned long)dtcm_used,
         (unsigned long)((uintptr_t)st7789_dtcm_end - (uintptr_t)st7789_dtcm_alloc_end),
         (unsigned long)dmem_used,
         (unsigned long)((uintptr_t)st7789_dmem_end - (uintptr_t)st7789_dmem_alloc_end),
-        (unsigned long)xPortGetFreeHeapSize(), (unsigned long)xPortGetMinimumEverFreeHeapSize());
+        (unsigned long)xPortGetFreeHeapSize(), (unsigned long)xPortGetMinimumEverFreeHeapSize(),
+        (unsigned long)(task_status.usStackHighWaterMark * sizeof(StackType_t)));
     cc35_console_write(text);
 }

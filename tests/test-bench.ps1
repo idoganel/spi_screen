@@ -1,8 +1,13 @@
 param([string]$Exe)
 $ErrorActionPreference = 'Stop'
+$default_output = & $Exe --bench 30 --scene full
+if ($LASTEXITCODE -ne 0 -or $default_output -notmatch 'band_rows=34 ' -or
+    $default_output -notmatch 'bands=240 ' -or $default_output -notmatch 'bytes=3456000 ') {
+    throw "Wrong default F2 band size: $default_output"
+}
 foreach ($scene in @('fan', 'full')) {
     foreach ($format in @('rgb565', 'rgb565s')) {
-        foreach ($rows in @(7, 20, 33)) {
+        foreach ($rows in @(7, 20, 34)) {
             $output = & $Exe --bench 30 --scene $scene --format $format --band-rows $rows
             if ($LASTEXITCODE -ne 0) { throw "Bench failed: $scene $format $rows" }
             Write-Host $output

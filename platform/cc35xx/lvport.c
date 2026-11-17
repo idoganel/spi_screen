@@ -1,0 +1,354 @@
+#include "lvport.h"
+#include "lvport_model.h"
+#include "lcd_buffers.h"
+#include "st7789.h"
+#include "prof.h"
+#include "bringup.h"
+#include "lvgl.h"
+#include "ui_bench.h"
+#include <stdio.h>
+#include <string.h>
+#include <ctype.h>
+#include <FreeRTOS.h>
+#include <task.h>
+#include <queue.h>
+#include <ti/drivers/Power.h>
+
+#define LVPORT_STACK_BYTES 12288
+#define LVPORT_BUFFER_BYTES (ST7789_BAND_PIXELS * 2)
+static StackType_t lvport_stack[LVPORT_STACK_BYTES / sizeof(StackType_t)]
+    __attribute__((section(".internalRAM.bss.lvstack"), aligned(8)));
+static StaticTask_t lvport_task_state;
+static StaticQueue_t lvport_request_state, lvport_reply_state;
+static uint8_t lvport_request_storage[sizeof(lvport_request_t)], lvport_reply_storage[1];
+static QueueHandle_t lvport_requests, lvport_replies;
+static TaskHandle_t lvport_task_handle;
+static lv_display_t *lvport_display;
+static lvport_mode_t lvport_mode;
+static ui_bench_kind_t lvport_scene;
+static int lvport_paused, lvport_perf, lvport_recover;
+static int lvport_ready;
+static uint32_t lvport_errors, lvport_window_start, lvport_render_start;
+static uint32_t lvport_window_errors;
+static uint64_t lvport_callback_cycles, lvport_render_callbacks;
+static lvport_counts_t lvport_counts;
+static st7789_config_t lvport_panel;
+/* Only the LVGL task writes; the console reads after the reply queue barrier. */
+static char lvport_response[2048] __attribute__((section(".internalRAM.bss.lvresponse")));
+
+static uint32_t lvport_tick(void)
+{
+    return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS;
+}
+
+static void lvport_error(void)
+{
+    ++lvport_errors;
+    lvport_recover = 1;
+}
+
+static void lvport_wait(lv_display_t *disp)
+{
+    uint32_t start = prof_cycles();
+    (void)disp;
+    if (st7789_wait() != 0) { lvport_error(); }
+    uint32_t elapsed = prof_cycles() - start;
+    lvport_counts.wait += elapsed;
+    lvport_callback_cycles += elapsed;
+    /* lv_refr.c clears flushing after this callback returns. Do not signal
+     * flush_ready here: the callback itself is the completion contract. */
+}
+
+static void lvport_drain(void)
+{
+    lvport_wait(lvport_display);
+    /* Outside LVGL's wait machinery, explicitly clear its pending last band. */
+    lv_display_flush_ready(lvport_display);
+}
+
+static void lvport_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *pixels)
+{
+    uint32_t start = prof_cycles();
+    unsigned width = (unsigned)lv_area_get_width(area);
+    unsigned height = (unsigned)lv_area_get_height(area);
+    unsigned n = width * height;
+    uint32_t stride = lv_display_get_buf_active(disp)->header.stride;
+    /* With stride_align=1 LVGL packs dirty rectangles; a full band is 16320 B. */
+    if (stride != width * 2 || n > ST7789_BAND_PIXELS) {
+        lvport_error();
+    } else if (!lvport_recover) {
+        if (lvport_modes[lvport_mode].swap) {
+            uint32_t swap_start = prof_cycles();
+            st7789_swap_inplace((uint16_t *)pixels, n);
+            lvport_counts.swap += prof_cycles() - swap_start;
+        }
+        if (st7789_set_window((uint16_t)area->x1, (uint16_t)area->y1,
+                             (uint16_t)width, (uint16_t)height) != 0 ||
+            st7789_write_async(pixels, n, lvport_modes[lvport_mode].native ?
+                               ST7789_ORDER_NATIVE : ST7789_ORDER_WIRE) != 0) {
+            lvport_error();
+        }
+    }
+    ++lvport_counts.bands;
+    lvport_counts.bytes += n * 2;
+    lvport_callback_cycles += prof_cycles() - start;
+}
+
+static void lvport_render_event(lv_event_t *event)
+{
+    if (lv_event_get_code(event) == LV_EVENT_RENDER_START) {
+        lvport_render_start = prof_cycles();
+        lvport_render_callbacks = lvport_callback_cycles;
+    } else if (lv_event_get_code(event) == LV_EVENT_RENDER_READY) {
+        uint32_t delta = prof_cycles() - lvport_render_start;
+        uint64_t callbacks = lvport_callback_cycles - lvport_render_callbacks;
+        if (delta >= callbacks) { lvport_counts.render += delta - callbacks; }
+        ++lvport_counts.frames;
+    }
+}
+
+static void lvport_reset_counts(void)
+{
+    memset(&lvport_counts, 0, sizeof(lvport_counts));
+    lvport_window_start = lvport_tick();
+    lvport_window_errors = lvport_errors;
+}
+
+uint32_t lvport_idle_percent(void)
+{
+    lvport_summary_t s;
+    lvport_summarize(&lvport_counts, lvport_tick() - lvport_window_start, prof_hz(), &s);
+    return 100 - s.busy_permille / 10;
+}
+
+static void lvport_set_mode(lvport_mode_t mode)
+{
+    lvport_drain();
+    const st7789_config_t *current = st7789_current_panel();
+    if (current) { lvport_panel = *current; }
+    lvport_mode = mode;
+    lv_display_set_color_format(lvport_display, lvport_modes[mode].swapped ?
+        LV_COLOR_FORMAT_RGB565_SWAPPED : LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(lvport_display,
+        lcd_buffers_get(LCD_BUFFERS_LVGL, lvport_modes[mode].dmem, 0),
+        lcd_buffers_get(LCD_BUFFERS_LVGL, lvport_modes[mode].dmem, 1),
+        LVPORT_BUFFER_BYTES, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_obj_invalidate(lv_display_get_screen_active(lvport_display));
+    lvport_reset_counts();
+}
+
+static void lvport_frame(uint32_t scene_ms)
+{
+    uint32_t start = prof_cycles();
+    uint64_t waits = lvport_counts.wait;
+    ui_bench_step(scene_ms);
+    lv_timer_handler();
+    lv_refr_now(lvport_display);
+    lvport_drain();
+    uint32_t delta = prof_cycles() - start;
+    uint64_t blocked = lvport_counts.wait - waits;
+    if (delta >= blocked) { lvport_counts.busy += delta - blocked; }
+    if (lvport_recover) {
+        if (st7789_init(&lvport_panel) == 0) {
+            lvport_recover = 0;
+            lv_obj_invalidate(lv_display_get_screen_active(lvport_display));
+        }
+    }
+}
+
+static void lvport_report(char *out, size_t capacity)
+{
+    lv_mem_monitor_t memory;
+    lvport_summary_t s;
+    lv_mem_monitor(&memory);
+    TaskStatus_t task_status;
+    vTaskGetInfo(NULL, &task_status, pdTRUE, eInvalid);
+    uint32_t ms = lvport_tick() - lvport_window_start;
+    lvport_summarize(&lvport_counts, ms, prof_hz(), &s);
+    snprintf(out, capacity,
+        "LV %s scene=%s window_ms=%lu frames=%lu fps=%lu.%03lu bands/frame=%lu.%03lu bytes/frame=%lu "
+        "render_us=%lu wait_us=%lu swap_us=%lu task_busy_pct=%lu.%01lu "
+        "pool_used=%lu pool_free=%lu pool_high=%lu stack_free_min=%lu/%u errors=%lu\r\n",
+        lvport_modes[lvport_mode].name, lvport_scene == UI_BENCH_FAN ? "fan" : "full",
+        (unsigned long)ms, (unsigned long)lvport_counts.frames,
+        (unsigned long)(s.fps_milli / 1000), (unsigned long)(s.fps_milli % 1000),
+        (unsigned long)(s.bands_milli / 1000), (unsigned long)(s.bands_milli % 1000),
+        (unsigned long)s.bytes, (unsigned long)s.render_us, (unsigned long)s.wait_us,
+        (unsigned long)s.swap_us, (unsigned long)(s.busy_permille / 10),
+        (unsigned long)(s.busy_permille % 10),
+        (unsigned long)(memory.total_size - memory.free_size), (unsigned long)memory.free_size,
+        (unsigned long)memory.max_used,
+        (unsigned long)(task_status.usStackHighWaterMark * sizeof(StackType_t)),
+        LVPORT_STACK_BYTES, (unsigned long)(lvport_errors - lvport_window_errors));
+}
+
+static void lvport_frame_paced(uint32_t origin)
+{
+    uint32_t start = lvport_tick();
+    lvport_frame(start - origin);
+    uint32_t elapsed = lvport_tick() - start;
+    /* Cap light scenes at the simulator's 16 ms cadence; never add a full
+     * frame delay after a wire-bound refresh. Console must still get a turn. */
+    if (elapsed < 16) { vTaskDelay(pdMS_TO_TICKS(16 - elapsed)); }
+    else { taskYIELD(); }
+}
+
+static void lvport_bench(unsigned seconds)
+{
+    lvport_mode_t saved_mode = lvport_mode;
+    if (lvport_paused) {
+        strcpy(lvport_response, "ERROR LV RESUME before LV BENCH\r\n"); return;
+    }
+    lv_sysmon_hide_performance(lvport_display);
+    lv_sysmon_performance_pause(lvport_display);
+    strcpy(lvport_response, "LV BENCH band_rows=34 buffers=2 warmup_ms=256 CPU=LVGL-task-share\r\n");
+    for (unsigned mode = 0; mode < LVPORT_MODE_COUNT; ++mode) {
+        lvport_set_mode((lvport_mode_t)mode);
+        ui_bench_create(lvport_display, lvport_scene);
+        uint32_t origin = lvport_tick();
+        while (lvport_tick() - origin < 256) {
+            lvport_frame_paced(origin);
+        }
+        lvport_reset_counts();
+        while (lvport_tick() - lvport_window_start < seconds * 1000) {
+            lvport_frame_paced(origin);
+        }
+        size_t used = strlen(lvport_response);
+        lvport_report(lvport_response + used, sizeof(lvport_response) - used);
+    }
+    if (lvport_scene == UI_BENCH_FAN) {
+        strcat(lvport_response, "Full comparison: LV SCENE full then LV BENCH\r\n");
+    }
+    lvport_set_mode(saved_mode);
+    if (lvport_perf) {
+        lv_sysmon_performance_resume(lvport_display);
+        lv_sysmon_show_performance(lvport_display);
+    }
+}
+
+static void lvport_execute(const lvport_request_t *r)
+{
+    strcpy(lvport_response, "LV OK\r\n");
+    switch (r->operation) {
+    case LVPORT_STATS:
+        lvport_report(lvport_response, sizeof(lvport_response)); lvport_reset_counts(); break;
+    case LVPORT_PAUSE:
+        lvport_drain(); lvport_paused = 1;
+        lcd_buffers_release(LCD_BUFFERS_LVGL); break;
+    case LVPORT_RESUME:
+        if (lvport_paused && lcd_buffers_claim(LCD_BUFFERS_LVGL) != 0) {
+            strcpy(lvport_response, "ERROR buffers busy\r\n"); break;
+        }
+        lvport_paused = 0; lvport_set_mode(lvport_mode); break;
+    case LVPORT_MODE:
+        if (lvport_paused) { strcpy(lvport_response, "ERROR LV RESUME before LV MODE\r\n"); }
+        else { lvport_set_mode((lvport_mode_t)r->value); }
+        break;
+    case LVPORT_SCENE:
+        lvport_scene = (ui_bench_kind_t)r->value;
+        ui_bench_create(lvport_display, lvport_scene); lvport_reset_counts(); break;
+    case LVPORT_PERF:
+        lvport_perf = (int)r->value;
+        if (lvport_perf) {
+            lv_sysmon_performance_resume(lvport_display); lv_sysmon_show_performance(lvport_display);
+        } else {
+            lv_sysmon_hide_performance(lvport_display); lv_sysmon_performance_pause(lvport_display);
+        }
+        lvport_reset_counts(); break;
+    case LVPORT_BENCH: lvport_bench(r->value); break;
+    }
+}
+
+static void lvport_task(void *arg)
+{
+    lvport_request_t request;
+    uint8_t done = 1;
+    (void)arg;
+    /* DWT/SysTick profiling must include DMA waits: disable tickless sleep. */
+    (void)Power_disablePolicy();
+    lv_init();
+    lv_tick_set_cb(lvport_tick);
+    lvport_display = lv_display_create(ST7789_WIDTH, ST7789_HEIGHT);
+    if (!lvport_display || lcd_buffers_claim(LCD_BUFFERS_LVGL) != 0) {
+        strcpy(lvport_response, "ERROR LVGL initialization\r\n");
+        xQueueSend(lvport_replies, &done, portMAX_DELAY);
+        vTaskSuspend(NULL);
+    }
+    lv_display_set_flush_cb(lvport_display, lvport_flush);
+    lv_display_set_flush_wait_cb(lvport_display, lvport_wait);
+    lv_display_add_event_cb(lvport_display, lvport_render_event, LV_EVENT_RENDER_START, NULL);
+    lv_display_add_event_cb(lvport_display, lvport_render_event, LV_EVENT_RENDER_READY, NULL);
+    lvport_mode = LVPORT_DTCM8S;
+    lvport_panel = st7789_panel_240x240;
+    for (unsigned i = 0; i < LVPORT_MODE_COUNT; ++i) {
+        if (strcmp(LVPORT_DEFAULT_MODE, lvport_modes[i].name) == 0) { lvport_mode = (lvport_mode_t)i; }
+    }
+    lvport_set_mode(lvport_mode);
+    lv_sysmon_hide_performance(lvport_display);
+    lv_sysmon_performance_pause(lvport_display);
+    ui_bench_create(lvport_display, UI_BENCH_FAN);
+    snprintf(lvport_response, sizeof(lvport_response),
+        "LVGL %d.%d.%d mode=%s pool=%u stack=%u DMEM band_rows=34 buffers=2\r\n",
+        LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH,
+        lvport_modes[lvport_mode].name, (unsigned)LV_MEM_SIZE, LVPORT_STACK_BYTES);
+    lvport_ready = 1;
+    xQueueSend(lvport_replies, &done, portMAX_DELAY);
+    for (;;) {
+        if (xQueueReceive(lvport_requests, &request, pdMS_TO_TICKS(1)) == pdTRUE) {
+            lvport_execute(&request);
+            xQueueSend(lvport_replies, &done, portMAX_DELAY);
+        }
+        if (!lvport_paused) { lvport_frame_paced(0); }
+        else { vTaskDelay(pdMS_TO_TICKS(15)); }
+    }
+}
+
+int lvport_start(void)
+{
+    uint8_t done;
+    lvport_requests = xQueueCreateStatic(1, sizeof(lvport_request_t), lvport_request_storage, &lvport_request_state);
+    lvport_replies = xQueueCreateStatic(1, 1, lvport_reply_storage, &lvport_reply_state);
+    if (!lvport_requests || !lvport_replies) { return -1; }
+    lvport_task_handle = xTaskCreateStatic(lvport_task, "lvgl", sizeof(lvport_stack) / sizeof(StackType_t),
+        NULL, 1, lvport_stack, &lvport_task_state);
+    if (!lvport_requests || !lvport_replies || !lvport_task_handle) { return -1; }
+    xQueueReceive(lvport_replies, &done, portMAX_DELAY);
+    cc35_console_write(lvport_response);
+    return lvport_ready ? 0 : -1;
+}
+
+static void lvport_submit(const lvport_request_t *r)
+{
+    uint8_t done;
+    xQueueSend(lvport_requests, r, portMAX_DELAY);
+    xQueueReceive(lvport_replies, &done, portMAX_DELAY);
+    cc35_console_write(lvport_response);
+}
+
+int lvport_console_command(const char *line)
+{
+    lvport_request_t request;
+    int parsed = lvport_parse(line, &request);
+    if (parsed < 0) { cc35_console_write("ERROR invalid LV command; HELP\r\n"); return 1; }
+    if (parsed) {
+        if (!lvport_ready) { cc35_console_write("ERROR LVGL unavailable\r\n"); }
+        else { lvport_submit(&request); }
+        return 1;
+    }
+    while (isspace((unsigned char)*line)) { ++line; }
+    if (toupper((unsigned char)line[0]) == 'L' && toupper((unsigned char)line[1]) == 'C' &&
+        toupper((unsigned char)line[2]) == 'D' && (!line[3] || isspace((unsigned char)line[3]))) {
+        if (lvport_ready) {
+            request.operation = LVPORT_PAUSE; request.value = 0;
+            lvport_submit(&request);
+            cc35_console_write("LV paused for LCD; LV RESUME returns display\r\n");
+        }
+    }
+    return 0;
+}
+
+void lvport_help(void)
+{
+    cc35_console_write("LV STATS | LV MODE dtcm8s|dtcm8c|dmem16 | LV SCENE fan|full\r\n"
+        "LV PERF 0|1 | LV PAUSE | LV RESUME | LV BENCH [seconds=5,1..60]\r\n");
+}

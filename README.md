@@ -1,7 +1,8 @@
 # SPI dryer-fan display proof of concept
 
 Shared LVGL 9.6 UI for a 240x240 ST7789 on TI CC35xx, with a 32-bit Windows
-simulator. S1 implements the host. Firmware and pixel transport are later tasks.
+simulator. F2 builds signed firmware with runtime DTCM/DMEM transports and
+LVGL stats; board validation is pending. See [firmware.md](docs/firmware.md).
 
 ## Build and check
 
@@ -38,7 +39,7 @@ has no editable controls. Close the window to exit.
 ```powershell
 .\build\host\Debug\spi_sim.exe --dump 1234 build\fan.bmp --scene fan --format rgb565
 .\build\host\Debug\spi_sim.exe --dump 1234 build\fan-swapped.bmp --scene fan --format rgb565s
-.\build\host\Debug\spi_sim.exe --bench 30 --scene full --format rgb565s --band-rows 20
+.\build\host\Debug\spi_sim.exe --bench 30 --scene full --format rgb565s --band-rows 34
 .\build\host\Debug\spi_sim.exe --bench 30 --scene fan --format rgb565
 ```
 
@@ -59,13 +60,13 @@ is invalidated by rotation. Changed speed, temperature, heat and mode update
 only their affected widgets.
 
 The memory display uses partial rendering and two `240 * band_rows * 2` byte
-buffers (default 9600 bytes each). LVGL packs partial dirty rectangles with a
+buffers (default 16,320 bytes each, 34 rows, matching firmware). LVGL packs partial dirty rectangles with a
 stride based on their width; full-width bands have 480-byte stride. Its synchronous flush
 copies each rectangle into a persistent host frame, accounting for stride and
 normalizing byte order only in the capture. The renderer itself draws the
 selected pixel format. Band counts are flush calls, and bytes count actual
-rectangle pixel payload, excluding row padding. For full-screen redraw at 20
-rows this is exactly 12 bands and 115200 bytes per frame. Fan rectangles vary.
+rectangle pixel payload, excluding row padding. For full-screen redraw at 34
+rows this is exactly 8 bands and 115200 bytes per frame. Fan rectangles vary.
 The headless capture frame and buffers are host-only, outside LVGL's 64 KiB pool.
 
 Bench excludes the initial warm-up frame, then advances by 16 ms per measured
@@ -73,9 +74,9 @@ frame. QueryPerformanceCounter brackets the timer handler plus any remaining
 refresh, excluding scene updates and including the synchronous capture copy.
 Numbers are relative host render/capture time, with no simulated SPI latency,
 DMA overlap, or wire bandwidth. Smaller dirty areas can fit fewer bytes than
-their buffer stride. F2 must use matching rounding/stride when comparing flush
-counts and split transfers at the SDK's 16383-byte limit. Default 20-row bands
-fit; user-selected full-width bands above 34 rows do not fit one DMA job.
+their buffer stride. Host and target use matching packed rectangle stride.
+Default 34-row bands fit the SDK's 16383-byte DMA limit; user-selected
+full-width bands above 34 rows do not fit one DMA job.
 
 ## LVGL choices and F2 follow-up
 
@@ -99,7 +100,7 @@ deletes its display and frees capture buffers, then leaves global renderer
 cleanup to process exit. This avoids the observed hang without changing LVGL.
 Target builds with `LV_OS_NONE` do not use that worker path.
 
-F2 must validate the 64 KiB pool, font flash cost, sysmon/observer overhead and
-renderer code size on TI Clang. Fast-code placement, pool placement, tick source,
-draw-buffer memory regions and asynchronous flush completion remain port work.
-No target memory placement or clock values are guessed in the shared config.
+F2 places the 64 KiB pool and static LVGL task stack in DMEM, shares F1's draw
+buffers, installs the RTOS tick callback and async flush/wait port, and audits
+the signed image/map. Runtime pool/stack headroom and transport performance
+still require board measurements; see the F2 procedure in `docs/firmware.md`.

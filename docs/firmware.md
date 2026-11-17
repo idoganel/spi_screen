@@ -1,7 +1,8 @@
-# F1 firmware: offline built, board test pending
+# F2 firmware: LVGL built, board test pending
 
-This application contains a UART line console, ST7789 driver and transport
-benchmark. It uses no LVGL yet. No game, application Wi-Fi/network, audio,
+This application boots the shared LVGL 9.6 fan UI and contains a UART line
+console, ST7789 driver, LVGL comparison bench and F1 transport benchmark.
+No game, application Wi-Fi/network, audio,
 WAD, standalone state, raw/tune diagnostic or memory-controller uDMA path is
 linked. The proven TI boot packaging still includes TI's separate WSOC image;
 that is distinct from linking a Wi-Fi driver into the application map.
@@ -46,16 +47,227 @@ The wrapper fails on project compiler warnings, missing artifacts or a failed
 | `toolbox/primary_vendor_image.sign.bin` | Signed application image |
 | `toolbox/tool_settings.json` | Programmer manifest with absolute artifact paths |
 
-Rebuild after moving the worktree. This task's spec exempts F1 from the
-S1-owned `scripts/check.ps1`; the standalone host test script is the merge hook.
+Rebuild after moving the worktree. Run `scripts/check.ps1 -Clean` for the
+simulator and firmware host tests; the standalone firmware script remains available.
 It uses Win32 MSVC `/W4 /WX`, explicit installed Windows SDK/toolset discovery
 and the reference's disabled tracker settings for restricted sessions.
 
-F2 hooks: `EXTRA_SOURCE_DIRS` lists additional directories containing C files;
+`EXTRA_SOURCE_DIRS` lists additional directories containing C files;
 `EXTRA_INCLUDE_PATHS` lists includes (use absolute forward-slash paths when
-invoking make directly). Both are empty in F1. All target files receive
+invoking make directly). Both default to empty. All target files receive
 `SPI_TARGET_CC35=1` and `LV_CONF_PATH` pointing to this repository's
-`config/lv_conf.h`; that S1-owned file is not needed or created by F1.
+`config/lv_conf.h`. Every LVGL `src/**/*.c` is compiled with unique object names
+and separate warning flags (`-w`). Project sources keep `-Wall`; the wrapper
+rejects project warnings including UI/config. Disabled features compile out;
+the linker removes unused sections. A linker command file avoids Windows' command
+length limit. Vendored LVGL is unchanged.
+
+`LVPORT_DEFAULT_MODE=dtcm8s|dtcm8c|dmem16` selects the boot transport.
+`LVGL_FAST_MEM=0|1` defaults to 0; enabled fast-code annotations map to
+`.TI.ramfunc`, BINIT-copied into CRAM. CRAM overflow fails the link. Default
+LVGL fast-code cost is **zero extra CRAM bytes**. Pass overrides through
+`scripts/build-fw.ps1 -MakeVariables NAME=value`.
+
+The audit checks the signed image against SysConfig's physical app slot:
+`vendor_app_slot1_size * 1024` = **3,117,056 bytes**, failing on overflow.
+The generated linker FLASH_SIZE includes an additional 8 KiB reserved prefix;
+that prefix is not application payload space.
+
+## LVGL port
+
+One priority-1 FreeRTOS task owns every LVGL call with `LV_OS_NONE`. The
+console owns UART output, posting commands through a static one-element
+request queue and waiting on a separate reply queue before printing the
+response. Neither console nor SPI ISR calls LVGL. A three-mode bench blocks
+console command processing for about 3*N + 0.8 seconds.
+
+`lcd_buffers.c` owns F1's original arrays: a **32,640-byte DTCM pair** and a
+**32,640-byte DMEM pair**, each buffer 240x34 pixels / 16,320 bytes. Both LVGL
+and the LCD bench claim these same arrays exclusively. There is no duplicate
+DTCM reservation. Any `LCD *` command synchronously pauses/drains LVGL and
+releases its claim. It leaves LVGL paused until `LV RESUME` reclaims the
+buffers, reinstalls format and buffers, and invalidates the complete screen.
+
+| Mode | Buffers | Renderer format | Pixel transfer |
+|---|---|---|---|
+| dtcm8s (boot default) | DTCM, 160 MHz | RGB565_SWAPPED | direct 8-bit DMA, wire order |
+| dtcm8c | DTCM, 160 MHz | RGB565 | REV16 swap in place, direct 8-bit DMA |
+| dmem16 | DMEM, 80 MHz | RGB565 | direct 16-bit DMA, native order |
+
+Mode switches drain DMA before changing buffers/format, then invalidate the
+screen. LVGL renders band B while A transfers, waits before submitting B,
+and reuses A. `flush_cb` sets the rectangle window and submits one async job.
+Dirty rectangles have packed width*2 stride (`LV_DRAW_BUF_STRIDE_ALIGN=1`);
+narrow rectangles may be taller than 34 rows but stay within 8,160 pixels.
+Full-screen redraw is eight bands and 115,200 bytes.
+
+In LVGL 9.6 `lv_refr.c:wait_for_flushing`, returning from `flush_wait_cb`
+causes LVGL to clear its flushing flag. The callback **does not call
+flush_ready**. The final DMA is also drained after refresh; outside LVGL's
+wait machinery the port explicitly calls flush_ready before handoff. On
+transport error, count it, discard remaining frame transfers, reinitialize
+with the saved panel configuration, and invalidate for retry. Failed panel
+reinitialization is retried on later frames.
+
+`lv_tick_set_cb` uses the monotonic FreeRTOS 1 kHz tick. Timing uses F1's
+calibrated DWT or SysTick cycle source, accumulating short intervals in 64 bits
+before the cycle counter's 26.84-second wrap. Power policy stays disabled for
+this POC so profiling covers DMA waits and idle consistently.
+
+The unchanged shared `ui_bench_create/step` calls `ui_fan_create/ui_demo_step`
+for fan and builds moving bars for full. Light frames are paced to 16 ms;
+wire-bound frames yield without an additional 16 ms sleep. Bench recreates
+the scene with a fresh relative demo origin for each mode, warms up for at
+least 256 ms, and measures N seconds. Overlay is hidden/paused during bench
+and restored afterward. For the full comparison send `LV SCENE full` then
+`LV BENCH`; fan bench prints that reminder.
+
+`LV STATS` reports/reset the window since the previous stats query, mode,
+scene, perf or resume change, or bench reset. Render cycles bracket LVGL's
+RENDER_START/READY events minus **all** flush/wait callbacks, including swap.
+Wait includes the final DMA drain; swap only times the in-place conversion.
+Frames count actual render events. Bands/bytes count attempted rectangle
+payloads; errors are per window. No formatting/output occurs per frame.
+
+CPU is **LVGL active interval share**, scene update + timer/render/submit
+minus DMA waits, divided by wall time. ISR/preemption costs inside those
+brackets may be included; it is not whole-system idle load. Sysmon uses the
+same idle callback. Its stock millisecond-based FPS/render values can differ
+from cycle-based console measurements.
+
+Target config retains S1's 64 KiB TLSF pool, fonts 14/20/48, software RGB565
+and swapped drawing, sysmon/observer and 16 ms refresh. Logging is off;
+allocation/null assertions halt on POC failures, expensive object/style/heap
+asserts are off. `LV_ATTRIBUTE_LARGE_RAM_ARRAY` places the built-in pool in
+DMEM. `lv_mem_monitor` supplies used/free and lifetime allocation high-water.
+No target dependency enters `ui/`.
+
+The LVGL stack is a provisional **12,288-byte static DMEM allocation**,
+leaving DTCM and the RTOS heap available. FreeRTOS fills stacks with 0xA5
+(overflow-check mode 2); `vTaskGetInfo(..., pdTRUE, ...)` scans that pattern.
+`stack_free_min` is minimum **free bytes**; peak used = 12,288 minus that
+number. `MEM` reports the console's 4,096-byte stack watermark. Board stack
+measurements must precede shrinking either reservation.
+
+## LVGL console
+
+Commands are case-insensitive and reject extra/invalid arguments.
+
+| Command | Result |
+|---|---|
+| `LV STATS` | Snapshot/reset window: FPS, frames, bands/bytes per frame, render/wait/swap us per frame, task busy %, pool used/free/high-water, stack minimum free, errors |
+| `LV MODE dtcm8s\|dtcm8c\|dmem16` | Drain/switch buffers and format; invalidate; reset stats |
+| `LV SCENE fan\|full` | Recreate shared scene; reset stats |
+| `LV PERF 0\|1` | Hide/pause or show/resume sysmon; reset stats |
+| `LV PAUSE` | Drain and release LCD/buffers |
+| `LV RESUME` | Reclaim LCD/buffers; redraw in selected mode |
+| `LV BENCH [seconds]` | Default 5, range 1..60, three rows with STATS fields; restores original mode/perf |
+
+`LV MODE`/`LV BENCH` while paused print ERROR; scene/perf changes are allowed.
+`LV OK` acknowledges configuration commands. Boot prints `SPI SCREEN F2`,
+`TIMEBASE source=... hz=...`, `LCD INIT OK`, and
+`LVGL 9.6.0 mode=dtcm8s pool=65536 stack=12288 DMEM band_rows=34 buffers=2`.
+The animated fan appears immediately.
+
+## F2 board test procedure for Claude
+
+No hardware was accessed during implementation. Run these steps on board #2X:
+
+1. Check wiring against `docs/hardware.md`; leave any debugger session detached
+   and close all COM17 consumers. From this worktree run:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts/flash.ps1 -Serial LS4205DO
+   ```
+
+   Expect successful programming of LS4205DO. Open **COM17, 115200 baud,
+   8 data bits, no parity, 1 stop bit, no flow control**, and reset physically.
+   Expect the F2/LVGL banners above, a timebase near 160,000,000 Hz, positive
+   memory free counts and prompt. The dark 240x240 fan screen should animate
+   speed, arc, temperature, heat segments, mode and the small fan icon.
+
+2. Send commands in this order. Wait **at least two seconds** before each
+   `LV STATS` so the window contains useful data:
+
+   ```text
+   HELP
+   MEM
+   LV PERF 0
+   LV SCENE fan
+   LV MODE dtcm8s
+   LV STATS
+   LV MODE dtcm8c
+   LV STATS
+   LV MODE dmem16
+   LV STATS
+   LV PERF 1
+   LV PERF 0
+   LV BENCH 5
+   LV SCENE full
+   LV BENCH 5
+   LV STATS
+   ```
+
+   All three modes must show the same fan design with smooth complete updates,
+   correct colors and **no alternate dark columns, stale bands, tearing from
+   buffer reuse, corrupted text or hangs**. dtcm8s renders swapped bytes and
+   dtcm8c swaps native pixels; both must look like dmem16. Merely seeing `LV OK`
+   is insufficient. Wrong byte order gives grossly wrong colors; accidentally
+   using 16-bit DTCM DMA produces alternate dark pixels/vertical stripes.
+   `LV PERF 1` shows FPS/CPU overlay; 0 removes it and pauses its timer.
+
+   Bench prints a header and three table rows, in dtcm8s/dtcm8c/dmem16 order,
+   after about 16 seconds for N=5. Each row has this shape:
+
+   ```text
+   LV dtcm8s scene=full window_ms=50xx frames=... fps=... bands/frame=8.000 bytes/frame=115200 render_us=... wait_us=... swap_us=0 task_busy_pct=... pool_used=... pool_free=... pool_high=... stack_free_min=.../12288 errors=0
+   ```
+
+   Fan bands/bytes vary with animation phase and are usually smaller than
+   full-screen. Full is six moving color bars: **8.000 bands/frame and 115200
+   bytes/frame in every mode**, positive render and wait time, swap=0 for
+   dtcm8s/dmem16 and positive for dtcm8c, errors=0. At 40 MHz the full-screen
+   wire floor is 23,040 us / 43.40 FPS; higher measured FPS signals a transfer
+   or timing fault. Record all rows rather than assuming a winning mode.
+   The fan bench also prints how to request the full comparison. Mode/perf
+   settings are restored after bench; scene stays as selected.
+
+3. Verify ownership and the existing transport commands:
+
+   ```text
+   LV SCENE fan
+   LV PAUSE
+   LCD TEST
+   LCD SRC dtcm8
+   LCD SRC dtcm8c
+   LCD SRC dmem16
+   LCD BENCH 5
+   LV MODE dtcm8s
+   LV RESUME
+   LV MODE dtcm8s
+   LV STATS
+   LCD FILL F800
+   LV RESUME
+   MEM
+   ```
+
+   PAUSE freezes updates. Every LCD command confirms LVGL is paused and then
+   emits F1's `LCD OK`/bench output. TEST/SRC show the F1 bars/border/corners
+   described below; all three pictures must match. MODE while paused must
+   print `ERROR LV RESUME before LV MODE`; RESUME restores the complete fan
+   without reboot. FILL is solid red and remains until RESUME restores UI.
+   Also test lowercase commands, `LV MODE bad`, `LV BENCH 0`, `LV BENCH 61`,
+   `LV PERF 2`, and `LV STATS extra`: invalid requests print ERROR and leave
+   the console usable. `LV BENCH` without an argument defaults to five seconds.
+
+4. Repeat the fan/full benches and PERF toggles for several minutes, ending
+   with `LV STATS` and `MEM`. Pool usage must settle after scene changes;
+   lifetime pool high-water must stay below 65536, and free space must remain
+   positive. Record stack minimum free in **bytes** for both tasks; require
+   at least 1024 bytes free in the provisional LVGL stack before accepting
+   the 12 KiB choice. Any stack overflow LED/hang, shrinking pool free count,
+   increasing transport errors, or incomplete redraw is a failure to investigate.
+   Do not shrink stack/pool reservations using host measurements.
 
 ## Transport contract
 
@@ -136,7 +348,7 @@ A full 34-row band takes 3,264 us; the final two rows take 192 us. Real frame
 time should be greater because of commands, driver gaps and CPU work. The
 relative mode ranking and actual swap/render times require the board.
 
-## Board test procedure for Claude (not executed by F1)
+## F1 transport procedure for Claude (also valid under F2)
 
 1. Connect the 240x240 CS-equipped panel using [hardware.md](hardware.md).
    Close every COM17 consumer before programming; leave the debugger detached.
@@ -151,9 +363,10 @@ relative mode ranking and actual swap/render times require the board.
    layout; preserve any desired old data separately before replacing it.
 
 2. Open **COM17, 115200 baud, 8N1, no flow control**, then reset physically.
-   Expect the F1 build/configuration banner, `TIMEBASE` near 160,000,000 Hz,
+   Expect the F2 build/configuration banner, `TIMEBASE` near 160,000,000 Hz,
    `LCD INIT OK`, positive memory/heap free counts, help and `> `. The panel is
-   initialized; its initial pixel contents are unspecified until a draw command.
+   initialized and shows the animated fan. LCD commands pause LVGL first;
+   send `LV RESUME` afterward to restore the fan.
 
 3. Send, in order:
 
@@ -217,7 +430,74 @@ relative mode ranking and actual swap/render times require the board.
 
 ## Evidence and limitations
 
-Final clean-build snapshot (2026-11-17):
+F2 final clean build (2026-11-17, default dtcm8s / LVGL_FAST_MEM=0):
+
+| Region/artifact | Used | Free / capacity |
+|---|---:|---:|
+| Signed application | 286,472 B | 3,117,056 B slot; 2,830,584 B spare |
+| Linker FLASH code/constant/load sections | 279,780 B | 2,836,252 B free |
+| DTCM | 53,784 B | 11,751 B free |
+| DMEM | 152,848 B | 367,936 B free |
+| CRAM | 2,208 B | 30,560 B free |
+| PSRAM | 0 B | 8,388,608 B free |
+| LVGL code + constant data (including fonts) | 238,452 B flash | -- |
+| Montserrat 14 / 20 / 48 | 13,649 / 21,803 / 96,729 B flash | 132,181 B total |
+| Shared UI code + constants | 1,492 B flash | -- |
+
+The module totals count linked code/constant inputs, excluding section padding,
+runtime allocations and debug information. LVGL's non-font portion is 106,271 B.
+The large 48-point font is deliberately unchanged from the simulator.
+
+| Allocation | Placement / address | Bytes |
+|---|---|---:|
+| Shared F1/LVGL DTCM bands, two buffers | DTCM `.dtcm_dma`, 0x20000000 | 32,640 |
+| FreeRTOS heap (includes console's 4,096 B stack and kernel allocations) | DTCM `.bss` | 16,384 |
+| Remaining globals, runtime data, alignment | DTCM | 4,760 |
+| LVGL built-in pool | DMEM `.internalRAM.bss.lvgl`, 0x28000dc0 | 65,536 |
+| Shared F1/LVGL DMEM bands | DMEM `.internalRAM.bss.bands`, 0x28018e60 | 32,640 |
+| Driver TX/RX staging + async state | DMEM `.internalRAM.bss.lcd`, 0x28010dc0 | 32,928 |
+| Static LVGL task stack | DMEM `.internalRAM.bss.lvstack`, 0x28020de0 | 12,288 |
+| Console reply staging | DMEM `.internalRAM.bss.lvresponse` | 2,048 |
+| Startup/ISR stack | DMEM `.stack` | 2,048 |
+| Other SDK/UART data/alignment | DMEM | 5,360 |
+| SDK ramfuncs, REV16 helper and RAM vectors | CRAM | 2,208 |
+| LVGL fast-code cost with default flag 0 | CRAM | 0 additional |
+| LVGL/UI/font instructions and constants | flash XIP (module totals above) | 239,944 |
+
+Runtime MEM reports DMEM used=152,864/free=367,920 because it includes the
+16-byte leading alignment gap. DTCM map/runtime counts agree. The
+console task stack is charged to the RTOS heap above, not counted twice. Runtime
+LVGL pool and both stack high-water values still require board measurement.
+The optional `LVGL_FAST_MEM=1` placement is provided but its RAM cost and
+performance have not been measured; the checked build uses 0.
+
+Win32 Debug host bench, **120 measured frames, 34-row bands, two buffers**:
+
+| Scene | Format | Render/capture us min / avg / max | Bands/frame | Bytes/frame |
+|---|---|---:|---:|---:|
+| fan | rgb565 | 109.50 / 359.73 / 879.70 | 2.750 | 12,532.217 |
+| fan | rgb565s | 102.30 / 340.88 / 793.10 | 2.750 | 12,532.217 |
+| full | rgb565 | 454.20 / 490.00 / 665.70 | 8.000 | 115,200 |
+| full | rgb565s | 446.40 / 494.55 / 779.80 | 8.000 | 115,200 |
+
+Host timings include synchronous frame capture, exclude scene update and have
+no simulated SPI wait. They demonstrate scene/band/byte-order parity, not the
+target's performance ranking. Raw output is `build/host/f2-bench.txt`.
+
+`build-fw.ps1 -Clean` builds/signs with **0 project and 0 generated/SDK
+warnings**, and its map/slot audit passes. `check.ps1 -Clean` passes **3/3
+simulator tests + 3/3 firmware host tests** at Win32 `/W4 /WX` for our code.
+Tests cover deterministic captures, RGB565 format equivalence, default 34-row
+and alternate band counts, argument validation, mode contracts, LV command
+parsing, stats math and exclusive buffer handoff, plus the F1 driver helpers.
+`flash.ps1 -DryRun` validates the manifest/command without touching hardware.
+
+Actual secure boot, 8-bit DTCM DMA, visual correctness, error recovery,
+stack/pool headroom and mode ranking await the board procedure above. CPU
+task-share timing includes ISR/preemption and synchronous command overhead.
+The SDK completion wait remains unbounded if no completion callback arrives.
+
+Historical F1 clean-build snapshot (2026-11-17, before LVGL):
 
 | Item | Used | Free / capacity |
 |---|---:|---:|

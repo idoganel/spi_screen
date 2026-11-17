@@ -1,0 +1,11 @@
+"""Local-only source manifest: no generated files in the vendored tree."""
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+sources = sorted((root / 'third_party/lvgl/src').rglob('*.c'))
+target = root / 'build/fw/lvgl_sources.mk'
+target.write_text('LVGL_SOURCES := ' + ' '.join(p.as_posix() for p in sources) + '\n')
+objects = [root / 'build/fw' / ('lvgl_' + p.relative_to(root / 'third_party/lvgl/src')
+           .with_suffix('.obj').as_posix().replace('/', '_')) for p in sources]
+assert len(set(objects)) == len(objects), 'Flattened LVGL object-name collision'
+(root / 'build/fw/lvgl_link.cmd').write_text('\n'.join('"' + p.as_posix() + '"' for p in objects) + '\n')
