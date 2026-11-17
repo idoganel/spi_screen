@@ -263,3 +263,28 @@ play and stalled-send cleanup. `packpush.py --selftest` uses only an ephemeral
 file, hardware, probe, serial port or LAN service is accessed in these tests.
 The firmware audit checks both variants' pack bounds, heap separation, HIF/
 lwIP placement, all explicit internalRAM inputs, DMA channels and signed slot.
+
+## Board results (2026-11-18, board #2X, guest network `Tira`, ch 12)
+
+`python tools/wifi.py --port COM17 --credentials secrets/wifi.json join` →
+`WIFI UP ip=10.100.102.28 rssi=-15 channel=12 ... heap_free=146952 heap_min=142456 reason=0`.
+The PC reached the board directly (guest client isolation is off).
+
+| Test | Result |
+|---|---|
+| `packpush.py` test pack (1,464,598 B) | **484 KB/s** board-side (468 host), CRC ok, 4 entries, `psram_valid=true` |
+| `packpush.py` detailed pack `mandel15` (4,385,242 B) | **463 KB/s** (UART was 53 KB/s), CRC ok |
+| `ASSET PLAY mandel15` (PSRAM, 15 FPS), Wi-Fi up | 14.999 FPS, late 0, decode 26.7 ms avg / 28.9 max (25.9 ms without Wi-Fi), errors 0 |
+| `ASSET PLAY v_motion 3` (PSRAM, 30 FPS, 450 frames), Wi-Fi idle | 29.999 FPS, late 0, decode 10.5 ms avg / 12.6 max, errors 0 |
+| same, while the PC polls `GET /status` every 100 ms (250/250 answered) | 29.999 FPS, late 0, decode 11.2 ms avg / **17.4 max**, errors 0 |
+| `LV BENCH 10` fan, Wi-Fi up | sweep dtcm8s 60.8 FPS / idle 31%; **realistic dtcm8s 50.9 FPS, render 4.57 ms, idle 72%** (77% without Wi-Fi) |
+| `POST /pack` with `Content-Length: 99999999` | 413; previous pack stays valid |
+| `POST /pack` without `Content-Length` | 411; previous pack stays valid |
+
+Runtime headroom after the uploads: RTOS heap min 135,184 B free, Wi-Fi task
+stack min free 6,104/8,192, HTTP task 5,024/8,192, console 1,712/4,096,
+lwIP min free 23,968 B, HIF bounce max 2,240 µs, 0 HIF errors, DMEM free
+54,979 B, DTCM free 14,910 B.
+
+Not yet tried on the board: stalled/aborted upload mid-body and a corrupted
+pack (422) — both covered by host tests.

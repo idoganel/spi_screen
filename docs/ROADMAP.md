@@ -10,8 +10,8 @@
 | F3 | Rotary encoder input (EC11 on GPT1 QDEC, LaunchPad buttons as stand-in), interactive fan screen | done on board #2X via console `INPUT` (buttons/EC11 need someone at the board); idle screen 76% CPU free |
 | A1 | Asset pack format (LZ4, 34-row bands, wire-order pixels) + host converter via ffmpeg, simulator playback | done (host), see `docs/assets.md` |
 | A2 | Board playback: test pack built into flash first, then in PSRAM (+ UART upload); full-screen video direct to panel, animations in LVGL | done on board #2X: 30 FPS video, 0 late frames (`docs/assets.md`) |
-| A3 | OTA over Wi-Fi: station join (guest network `Tira`), HTTP POST of a pack into PSRAM, verify, play; PSRAM only (owner 2026-11-17) | in progress |
-| A4 | Video on the board: 5 s @ 30 FPS full-screen and in-UI animations | largely covered by A2 results (`docs/assets.md`); remaining: playback with Wi-Fi active (A3) |
+| A3 | OTA over Wi-Fi: station join (guest network `Tira`), HTTP POST of a pack into PSRAM, verify, play; PSRAM only (owner 2026-11-17) | done on board #2X: 484 KB/s HTTP upload, 30 FPS playback with Wi-Fi up (`docs/wifi.md`) |
+| A4 | Video on the board: 5 s @ 30 FPS full-screen and in-UI animations | done: 30 FPS full-screen and in-UI animation, also with Wi-Fi traffic (`docs/assets.md`, `docs/wifi.md`) |
 
 S1 config follow-up for F2: measure the 64 KiB LVGL pool, Montserrat 14/20/48,
 sysmon/observer and complex SW renderer on target; supply tick and memory
