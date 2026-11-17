@@ -52,3 +52,16 @@ Measured per mode: LVGL render time per frame, flush/wire time, FPS and CPU load
 | `platform/cc35xx/` | ST7789 driver (adapted from doom_cc35), LVGL port, console |
 | `firmware/cc35xx/` | makefile, SysConfig, linker command file, app entry |
 | `scripts/` | `check.ps1` (host build + tests), `build-fw.ps1`, `flash.ps1` |
+
+## OTA graphics and video assets (later phase)
+
+Goal: send new images, animations and short video clips to the device over Wi-Fi, store them, and show them in the UI without reflashing firmware. This is asset delivery, separate from SDK firmware OTA.
+
+Constraints already known from doom_cc35 (board #2X, same chip):
+- **No flash writes while the radio runs** (doom chip-limits #7): the SDK flash driver shares the secure uDMA bank with the Wi-Fi HIF. A download must be staged in **PSRAM** (8 MiB on #2X), verified, then committed to flash after the radio stops (doom used a NOINIT handoff + software reset and committed early in boot).
+- **Host DMA can't read PSRAM or flash**, and PSRAM is slow (doom #2): assets are decoded/copied by the CPU into the DTCM draw bands (fine: LVGL's image draw is a CPU copy/blend anyway).
+- **Flash space:** 4 MiB total; the app is ~0.3 MiB now. doom reserved a ~1.4 MiB vendor-specific region for its WAD with A/B settings sectors; an asset store fits the same scheme. Enabling SDK firmware OTA as well halves the app slot (doom: 1.07 MiB slot with OTA + PSRAM), still enough for this app.
+- **Wi-Fi transfer:** doom_cc35 has a working Wi-Fi stack, HTTP setup page and upload path (`wifi.c`, `web.c`, `wadupload.c`) to reuse; expect ~100 KB/s+ upload, so a 1 MB pack takes ~10 s.
+- **Video size:** a raw 240x240 RGB565 frame is 115,200 B; 10 s at 20 FPS raw is 23 MB, far too big. Video needs compression: candidates are LVGL's LZ4/RLE-compressed binary images per frame, delta/RLE frames of only changed rectangles, GIF (`LV_USE_GIF`) for small animations, or MJPEG (`LV_USE_TJPGD`), each measured for decode speed on the M33 and size. Full-screen playback is capped at ~38 FPS by SPI anyway (`docs/benchmarks.md`).
+
+Asset pack format (to design in A1): manifest (id, type, size, format, CRC32, version), LVGL-ready payloads, whole-pack CRC, A/B slots so a power cut during an update keeps the old pack.
