@@ -24,12 +24,12 @@ int lvport_parse(const char *line, lvport_request_t *request)
     if (!count || strcmp(words[0], "LV") != 0) { return 0; }
     request->value = 0;
     if (count == 2) {
-        static const char *names[] = {"STATS", "PAUSE", "RESUME", "BENCH"};
-        static const lvport_operation_t ops[] = {LVPORT_STATS, LVPORT_PAUSE, LVPORT_RESUME, LVPORT_BENCH};
-        for (unsigned i = 0; i < 4; ++i) {
+        static const char *names[] = {"STATS", "PAUSE", "RESUME", "BENCH", "PROF"};
+        static const lvport_operation_t ops[] = {LVPORT_STATS, LVPORT_PAUSE, LVPORT_RESUME, LVPORT_BENCH, LVPORT_PROF};
+        for (unsigned i = 0; i < 5; ++i) {
             if (strcmp(words[1], names[i]) == 0) {
                 request->operation = ops[i];
-                if (ops[i] == LVPORT_BENCH) { request->value = 5; }
+                if (ops[i] == LVPORT_BENCH || ops[i] == LVPORT_PROF) { request->value = 5; }
                 return 1;
             }
         }
@@ -50,14 +50,19 @@ int lvport_parse(const char *line, lvport_request_t *request)
         request->operation = LVPORT_PERF;
         if (strcmp(words[2], "0") == 0) { return 1; }
         if (strcmp(words[2], "1") == 0) { request->value = 1; return 1; }
-    } else if (strcmp(words[1], "BENCH") == 0) {
+    } else if (strcmp(words[1], "DEMO") == 0) {
+        request->operation = LVPORT_DEMO;
+        if (strcmp(words[2], "SWEEP") == 0) { return 1; }
+        if (strcmp(words[2], "REALISTIC") == 0) { request->value = 1; return 1; }
+    } else if (strcmp(words[1], "BENCH") == 0 || strcmp(words[1], "PROF") == 0) {
         unsigned seconds = 0;
         for (const char *p = words[2]; *p; ++p) {
             if (*p < '0' || *p > '9' || seconds > 60) { return -1; }
             seconds = seconds * 10 + (unsigned)(*p - '0');
         }
         if (seconds && seconds <= 60) {
-            request->operation = LVPORT_BENCH; request->value = seconds; return 1;
+            request->operation = strcmp(words[1], "BENCH") == 0 ? LVPORT_BENCH : LVPORT_PROF;
+            request->value = seconds; return 1;
         }
     }
     return -1;

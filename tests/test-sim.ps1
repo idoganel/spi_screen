@@ -1,4 +1,5 @@
-param([string]$Exe, [string]$OutputDir, [ValidateSet('fan', 'full')][string]$Scene)
+param([string]$Exe, [string]$OutputDir, [ValidateSet('fan', 'full')][string]$Scene,
+    [ValidateSet('sweep', 'realistic')][string]$Demo = 'sweep')
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 $time_hashes = @()
@@ -7,7 +8,7 @@ foreach ($time in @(0, 1234, 4800)) {
     foreach ($suffix in @('rgb565', 'rgb565s', 'repeat')) {
         $format = if ($suffix -eq 'repeat') { 'rgb565' } else { $suffix }
         $path = Join-Path $OutputDir "$time-$suffix.bmp"
-        & $Exe --dump $time $path --scene $Scene --format $format
+        & $Exe --dump $time $path --scene $Scene --format $format --demo $Demo
         if ($LASTEXITCODE -ne 0) { throw "Dump failed: $Scene $time $format" }
         [byte[]]$bmp = [IO.File]::ReadAllBytes($path)
         if ($bmp.Length -ne 172854 -or $bmp[0] -ne 66 -or $bmp[1] -ne 77 -or

@@ -30,6 +30,17 @@ int main(void)
     CHECK(lvport_modes[1].swap && !lvport_modes[1].native);
     CHECK(lvport_modes[2].native && lvport_modes[2].dmem && !lvport_modes[2].swap);
     CHECK(lvport_parse("LV BENCH", &r) == 1 && r.value == 5);
+    CHECK(lvport_parse("lv prof", &r) == 1 && r.operation == LVPORT_PROF && r.value == 5);
+    CHECK(lvport_parse("LV PROF 60", &r) == 1 && r.operation == LVPORT_PROF && r.value == 60);
+    CHECK(lvport_parse("LV PROF 0", &r) == -1);
+    CHECK(lvport_parse("LV PROF 61", &r) == -1);
+    CHECK(lvport_parse("LV PROF 99999999999999", &r) == -1);
+    CHECK(lvport_parse("LV PROF -1", &r) == -1);
+    CHECK(lvport_parse("LV PROF 1 extra", &r) == -1);
+    CHECK(lvport_parse("LV DEMO realistic", &r) == 1 && r.operation == LVPORT_DEMO && r.value == 1);
+    CHECK(lvport_parse("LV DEMO sweep", &r) == 1 && r.operation == LVPORT_DEMO && r.value == 0);
+    CHECK(lvport_parse("LV DEMO bad", &r) == -1);
+    CHECK(lvport_parse("LV DEMO sweep extra", &r) == -1);
     CHECK(lvport_parse("LV BENCH 60", &r) == 1 && r.value == 60);
     CHECK(lvport_parse("LV BENCH 0", &r) == -1);
     CHECK(lvport_parse("LV BENCH 61", &r) == -1);

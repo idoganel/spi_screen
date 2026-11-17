@@ -59,7 +59,7 @@ try {
         throw "Firmware build failed (make exit $make_exit). See $log"
     }
     $warnings = @(Get-Content -LiteralPath $log | Where-Object { $_ -match ':\d+:\d+: warning:' })
-    $own_warnings = @($warnings | Where-Object { $_ -match '[\\/]firmware[\\/]|[\\/]platform[\\/](cc35xx|common)[\\/]|[\\/]ui[\\/]|[\\/]config[\\/]' }).Count
+    $own_warnings = @($warnings | Where-Object { $_ -match '[\\/]firmware[\\/]|[\\/]platform[\\/](cc35xx|common)[\\/]|[\\/]common[\\/]|[\\/]ui[\\/]|[\\/]config[\\/]' }).Count
     Write-Host "Compiler warnings: our files=$own_warnings, generated/SDK=$($warnings.Count - $own_warnings)"
     foreach ($artifact in @('spi_screen.out', 'spi_screen.map', 'toolbox/primary_vendor_image.sign.bin',
                             'toolbox/programming_instructions_image.sign.bin',

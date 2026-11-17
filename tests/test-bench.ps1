@@ -1,4 +1,4 @@
-param([string]$Exe)
+param([string]$Exe, [int]$ProfilerEnabled = 0)
 $ErrorActionPreference = 'Stop'
 $default_output = & $Exe --bench 30 --scene full
 if ($LASTEXITCODE -ne 0 -or $default_output -notmatch 'band_rows=34 ' -or
@@ -25,7 +25,8 @@ foreach ($scene in @('fan', 'full')) {
 }
 foreach ($arguments in @(@('--bench', '0'), @('--bench', '30', '--band-rows', '0'),
     @('--bench', '1', '--format', 'bad'), @('--dump', '-1', 'unused.bmp'),
-    @('--bench', '1', '--scene', 'bad'), @('--dump', '1'))) {
+    @('--bench', '1', '--scene', 'bad'), @('--dump', '1'),
+    @('--prof', '0'), @('--prof', '2', '--demo', 'bad'), @('--bench', '2', '--demo', 'bad'))) {
     # The expected stderr is usage text; exit status is the assertion here.
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -35,3 +36,15 @@ foreach ($arguments in @(@('--bench', '0'), @('--bench', '30', '--band-rows', '0
     if ($code -eq 0) { throw "Invalid arguments accepted: $arguments" }
 }
 Write-Host 'PASS bench counters and argument validation'
+if ($ProfilerEnabled) {
+    $profile = (& $Exe --prof 120 --scene fan --demo realistic) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or $profile -notmatch 'PROF frames=120 overflow=0 mismatches=0' -or
+        $profile -notmatch 'execute_drawing') { throw "Bad profiler capture: $profile" }
+} else {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & $Exe --prof 1 2>&1 | Out-Null
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $previous
+    if ($code -ne 2) { throw 'Disabled profiler must reject capture.' }
+}
