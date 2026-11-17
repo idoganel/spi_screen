@@ -74,6 +74,21 @@ SECTIONS
     .connectivity_shared_status_section : {} > CONNECTIVITY_SHARED_MEM, type = NOINIT
     .ramVecs : > CRAM, type = NOLOAD, ALIGN(512)
     .TI.ramfunc : {} load=FLASH, run=CRAM, table(BINIT)
+#if CC35_WIFI
+    .externalRAM.rtos_heap : { *(.bss.ucHeap) } > 0x607b0000, ALIGN(32)
+    .wifi_ram : {
+        wifi*.obj(.bss* .data* .COMMON*)
+        web.obj(.bss* .data*)
+        asset_service.obj(.bss* .data*)
+        -l"third_party/lwip/lib/ticlang/lwip.a"(.bss* .data* .COMMON*)
+        -l"ti/net/wifi_stack/lib/ticlang/wifi_stack.a"(.bss* .data* .COMMON*)
+        -l"ti/drivers/net/wifi/wifi_host_driver/lib/ticlang/wifi_host_driver.a"(.bss* .data* .COMMON*)
+        -l"ti/drivers/net/wifi/wifi_platform/cc35xx/lib/ticlang/wifi_platform_cc35xx.a"(.bss* .data* .COMMON*)
+        -l"third_party/hostap/lib/ticlang/hostap.a"(.bss* .data* .COMMON*)
+        -l"third_party/nimble/lib/ticlang/nimble.a"(.bss* .data* .COMMON*)
+        -l"ti/net/ble_interface/lib/ticlang/ble_interface.a"(.bss* .data* .COMMON*)
+    } > DRAM, ALIGN(32), RUN_END(wifi_dmem_alloc_end)
+#endif
     GROUP {
         .dtcm_dma : {} type = NOINIT, ALIGN(32)
         .bss : {} ALIGN(4)

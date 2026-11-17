@@ -254,7 +254,8 @@ doubles. Keep the descriptor alive as long as the widget. Verify input/output
 memory speed, safe-decoder stack depth and both native/swapped LVGL draw modes
 on target. Current firmware leaves 11,751 DTCM bytes; reuse its existing bands.
 
-For A3 persistent storage, use **two whole-pack slots** with a separate commit
+Historical A1 proposal (superseded for A3 by the owner's PSRAM-only decision):
+for future persistent storage, use **two whole-pack slots** with a separate commit
 record containing generation, pack length and pack CRC. Write the inactive
 slot, validate it with `asset_pack_open`, then commit its record last; boot
 selects the newest fully validated committed generation and retains the other
@@ -510,3 +511,46 @@ Findings:
   the 8 MiB PSRAM. 15 FPS (4.4 MB) plays perfectly. Options: ≤3.5 s at 30 FPS,
   15–20 FPS, or a denser codec.
 - The UART path (53 KB/s) is fine for tests; A3's Wi-Fi upload should be faster.
+
+## A3 OTA packs (offline implemented; board measurements pending)
+
+See [wifi.md](wifi.md) for build/join/endpoints, complete memory placement,
+HTTP ownership/failure handling and exact board commands. This task uses PSRAM
+only, with no flash writes or persistent A/B slots. Wi-Fi defaults on; its
+327,680-byte shared RTOS heap reserves the top of PSRAM, reducing pack capacity
+to **8,056,832 B** at the unchanged `0x60001000` base. Both the 1,464,598-byte
+standard pack and the documented 4,385,242-byte `mandel15` fit. WIFI=0 retains
+the A2 8,384,512-byte capacity. UART LOAD/COPY observes the selected build's cap.
+
+```powershell
+python tools/wifi.py --port COM17 --credentials secrets/wifi.json join
+python -B tools/packpush.py <IP> build/assets-test.bin --play v_motion
+python -B tools/packpush.py <IP> build/detailed15.bin --play mandel15
+```
+
+Success validates the whole pack and entry CRCs before selecting PSRAM. An
+interrupted/corrupt upload invalidates PSRAM and returns playback to flash.
+Existing VIDEO is stopped at a complete frame boundary before overwrite;
+LVGL is paused/drained until upload validation completes. With connected idle
+Wi-Fi or a status loop, playback continues normally and must be measured for
+radio/CPU contention. The reference CPU HIF bounce avoids the secure-uDMA
+PSRAM bounce's interrupt blackout; other SDK critical sections remain possible.
+
+| Upload content | Bytes | Board KB/s (includes validation) | Host KB/s | CRC / entries | Result |
+|---|---:|---|---|---|---|
+| Standard test pack | 1,464,598 | pending board | pending | pending / 4 | pending |
+| Detailed mandel15 | 4,385,242 (verify local file) | pending board | pending | pending / 1 | pending |
+
+| Wi-Fi load | Entry/source | Frames | FPS | Late | Decode us avg/max | SPI wait us/frame | Errors |
+|---|---|---:|---|---|---|---|---|
+| Joined idle | v_motion/psram, 3 loops | 450 | pending | pending | pending | pending | pending |
+| GET /status at 10 Hz | v_motion/psram, 3 loops | 450 | pending | pending | pending | pending | pending |
+| Joined idle | mandel15/psram | 75 | pending | pending | pending | pending | pending |
+
+| Fan scene with Wi-Fi | Mode/demo | idle_pct | task_busy_pct | render_us | Pool high / stack min | RTOS/lwIP min |
+|---|---|---|---|---|---|---|
+| Joined idle, LV BENCH 10 | all 3 modes, sweep + realistic | pending | pending | pending | pending | pending |
+
+Record upload-during-VIDEO preemption, interrupted upload recovery, HTTP 411/
+413/422 behavior and repeated join/leave/status heap stability as well. No
+radio-time FPS, upload throughput or panel validation is claimed offline.

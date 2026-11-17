@@ -4,6 +4,10 @@
 #include <string.h>
 #include <FreeRTOS.h>
 #include <task.h>
+#if CC35_WIFI
+#include <semphr.h>
+static SemaphoreHandle_t cc35_console_mutex;
+#endif
 #include <ti/drivers/Board.h>
 #include <ti/drivers/GPIO.h>
 #include <ti/drivers/UART2.h>
@@ -15,6 +19,9 @@ static uint8_t cc35_rx __attribute__((section(".internalRAM.bss"), aligned(4)));
 static uint8_t cc35_rx_bulk[512] __attribute__((section(".internalRAM.bss"), aligned(4)));
 extern unsigned char st7789_dtcm_begin[], st7789_dtcm_end[], st7789_dtcm_alloc_end[];
 extern unsigned char st7789_dmem_begin[], st7789_dmem_end[], st7789_dmem_alloc_end[];
+#if CC35_WIFI
+extern unsigned char wifi_dmem_alloc_end[];
+#endif
 
 static void cc35_fail(void)
 {
@@ -36,6 +43,10 @@ void cc35_start(void (*task)(void *))
 
 void cc35_console_init(void)
 {
+#if CC35_WIFI
+    cc35_console_mutex = xSemaphoreCreateMutex();
+    if (!cc35_console_mutex) { cc35_fail(); }
+#endif
     if (cc35_console_reopen(115200) != 0) { cc35_fail(); }
 }
 
@@ -64,6 +75,9 @@ size_t cc35_console_read_bytes(void *bytes, size_t capacity)
 
 void cc35_console_write(const char *text)
 {
+#if CC35_WIFI
+    if (cc35_console_mutex) { xSemaphoreTake(cc35_console_mutex, portMAX_DELAY); }
+#endif
     size_t remaining = strlen(text);
     while (remaining) {
         size_t n = remaining < sizeof(cc35_tx) ? remaining : sizeof(cc35_tx);
@@ -75,6 +89,9 @@ void cc35_console_write(const char *text)
         text += sent;
         remaining -= sent;
     }
+#if CC35_WIFI
+    if (cc35_console_mutex) { xSemaphoreGive(cc35_console_mutex); }
+#endif
 }
 
 int cc35_console_read(uint8_t *byte)
@@ -96,6 +113,10 @@ void cc35_memory_report(void)
     char text[240];
     uintptr_t dtcm_used = (uintptr_t)st7789_dtcm_alloc_end - (uintptr_t)st7789_dtcm_begin;
     uintptr_t dmem_used = (uintptr_t)st7789_dmem_alloc_end - (uintptr_t)st7789_dmem_begin;
+#if CC35_WIFI
+    uintptr_t wifi_used = (uintptr_t)wifi_dmem_alloc_end - (uintptr_t)st7789_dmem_begin;
+    if (wifi_used > dmem_used) { dmem_used = wifi_used; }
+#endif
     TaskStatus_t task_status;
     vTaskGetInfo(NULL, &task_status, pdTRUE, eInvalid);
     snprintf(text, sizeof(text),
@@ -103,7 +124,7 @@ void cc35_memory_report(void)
         (unsigned long)dtcm_used,
         (unsigned long)((uintptr_t)st7789_dtcm_end - (uintptr_t)st7789_dtcm_alloc_end),
         (unsigned long)dmem_used,
-        (unsigned long)((uintptr_t)st7789_dmem_end - (uintptr_t)st7789_dmem_alloc_end),
+        (unsigned long)((uintptr_t)st7789_dmem_end - (uintptr_t)st7789_dmem_begin - dmem_used),
         (unsigned long)xPortGetFreeHeapSize(), (unsigned long)xPortGetMinimumEverFreeHeapSize(),
         (unsigned long)(task_status.usStackHighWaterMark * sizeof(StackType_t)));
     cc35_console_write(text);

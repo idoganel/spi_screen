@@ -9,6 +9,9 @@
 #include "prof.h"
 #include "st7789.h"
 #include "ui_assets.h"
+#if CC35_WIFI
+#include "asset_service.h"
+#endif
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -124,6 +127,10 @@ static int asset_player_play(const char *id, uint32_t loops)
         asset_video_t video;
         asset_video_begin(&video, &e);
         for (uint32_t f = 0; f < e.frames && !errors; ++f) {
+#if CC35_WIFI
+            /* Yield pack ownership at a frame boundary before an HTTP upload. */
+            if (asset_service_upload_pending()) { goto playback_done; }
+#endif
             asset_playback_frame_t stats;
             if (asset_playback_frame(&video, &pipeline, &io, &stats)) { ++errors; }
             wait += stats.wait; decode += stats.decode;
@@ -143,6 +150,9 @@ static int asset_player_play(const char *id, uint32_t loops)
             taskYIELD();
         }
     }
+#if CC35_WIFI
+playback_done:
+#endif
     (void)st7789_wait();
     lcd_buffers_release(LCD_BUFFERS_BENCH);
     uint64_t us = asset_player_us(clock);
@@ -330,3 +340,39 @@ void asset_player_help(void)
     cc35_console_write("ASSET LIST | COPY | SRC flash|psram | PLAY <id> [loops=1] | ANIM <id>\r\n"
         "ASSET LOAD <bytes> <crc32hex> [baud=1000000] (tools/packload.py)\r\n");
 }
+
+#if CC35_WIFI
+void *asset_player_receive_begin(void)
+{
+    (void)asset_player_pack();
+    asset_player_in_ram = 0;
+    asset_player_id[0] = 0;
+    memset(&asset_player_ram, 0, sizeof(asset_player_ram));
+    return asset_player_psram;
+}
+int asset_player_receive_finish(uint32_t size, uint32_t *crc, uint32_t *entries)
+{
+    asset_error_t error = asset_pack_open(&asset_player_ram, asset_player_psram, size);
+    *entries = asset_player_ram.count;
+    *crc = error ? 0 : asset_read_u32(asset_player_psram + 28);
+    if (!error) { asset_player_in_ram = 1; }
+    return (int)error;
+}
+size_t asset_player_snapshot(char *out, size_t capacity)
+{
+    asset_pack_t *pack = asset_player_pack();
+    int n = snprintf(out, capacity, "{\"source\":\"%s\",\"psram_valid\":%s,\"bytes\":%lu,\"capacity\":%u,\"entries\":[",
+        asset_player_source(), asset_player_ram.count ? "true" : "false", (unsigned long)pack->size, ASSET_PSRAM_CAPACITY);
+    if (n < 0 || (size_t)n >= capacity) { return 0; }
+    size_t used = (size_t)n;
+    for (uint32_t i = 0; i < pack->count; ++i) {
+        asset_entry_t e; asset_pack_entry(pack, i, &e);
+        n = snprintf(out + used, capacity - used, "%s{\"id\":\"%s\",\"type\":%u,\"frames\":%lu,\"fps_num\":%lu,\"fps_den\":%lu,\"playable\":%s}",
+            i ? "," : "", e.name, (unsigned)e.type, (unsigned long)e.frames,
+            (unsigned long)e.fps_num, (unsigned long)e.fps_den,
+            e.type == ASSET_VIDEO || (e.type == ASSET_ANIM && e.frame_bytes <= ASSET_FRAME_CAPACITY) ? "true" : "false");
+        if (n < 0 || (size_t)n >= capacity - used) { return 0; } used += (size_t)n;
+    }
+    if (capacity - used < 3) { return 0; } memcpy(out + used, "]}", 3); return used + 2;
+}
+#endif

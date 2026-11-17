@@ -12,6 +12,10 @@ CC := "$(TICLANG_ARMCOMPILER)/bin/tiarmclang.exe"
 override CC35_HAVE_PSRAM := 1
 override CC35_FLASH := IS25WJ032F
 UART_BAUD := 115200
+CC35_WIFI ?= 1
+ifeq ($(filter $(CC35_WIFI),0 1),)
+$(error CC35_WIFI must be 0 or 1)
+endif
 EXTRA_SOURCE_DIRS ?=
 EXTRA_INCLUDE_PATHS ?=
 ASSET_PACK ?= $(REPO_DIR)/build/assets-test.bin
@@ -44,7 +48,7 @@ endif
 CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
     -include "$(REPO_DIR)/platform/cc35xx/idle.h" \
     -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
-    -DSPI_TARGET_CC35=1 -DCC35_ENCODER=$(CC35_ENCODER) -DLV_PROF=$(LV_PROF) -I"$(REPO_DIR)/common" -DLV_CONF_PATH=\"$(REPO_DIR)/config/lv_conf.h\" \
+    -DSPI_TARGET_CC35=1 -DCC35_WIFI=$(CC35_WIFI) -DCC35_ENCODER=$(CC35_ENCODER) -DLV_PROF=$(LV_PROF) -I"$(REPO_DIR)/common" -DLV_CONF_PATH=\"$(REPO_DIR)/config/lv_conf.h\" \
     -DLVGL_FAST_MEM=$(LVGL_FAST_MEM) -DLVPORT_DEFAULT_MODE=\"$(LVPORT_DEFAULT_MODE)\" \
     -I"$(REPO_DIR)/third_party/lvgl" -I"$(REPO_DIR)/ui" -I"$(REPO_DIR)/assets" \
     -DCC35_BUILD_ID=\"$(GIT_SHA)\" -DCC35_HAVE_PSRAM=1 \
@@ -62,6 +66,28 @@ SOURCES := $(FW_DIR)/app/main_app.c \
     $(wildcard $(REPO_DIR)/ui/*.c) $(wildcard $(REPO_DIR)/common/*.c) $(LVGL_SOURCES) \
     $(foreach dir,$(EXTRA_SOURCE_DIRS),$(wildcard $(dir)/*.c)) \
     $(wildcard $(BUILD_DIR)/syscfg/*.c)
+SOURCES := $(filter-out %/wifi.c %/wifi_files.c %/wifi_port.c %/wifi_hif.c %/wifi_xmem.c %/web.c %/asset_service.c,$(SOURCES))
+ifeq ($(CC35_WIFI),1)
+SDK_NET := $(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/examples/rtos/LP_EM_CC35X1/demos/network_terminal
+SOURCES += $(addprefix $(REPO_DIR)/platform/cc35xx/,wifi.c wifi_files.c wifi_port.c wifi_hif.c wifi_xmem.c web.c asset_service.c) \
+    $(SDK_NET)/adaptation/osi_dpl.c \
+    $(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/ti/drivers/net/wifi/wifi_platform/cc35xx/plat/hif.c
+WIFI_INCLUDES := ti/drivers/net/wifi/wifi_platform/cc35xx/inc_common ti/net/wifi_stack/inc_common \
+    ti/drivers/net/wifi/wifi_platform/cc35xx/plat \
+    ti/drivers/net/wifi/wifi_host_driver/inc_common ti/drivers/net/wifi/wifi_host_driver/inc_adapt \
+    third_party/lwip/lwip-stack/src/include third_party/lwip/ti_config/lwip-port/osi/include \
+    third_party/mbedtls/include third_party/mbedtls/ti third_party/mbedtls/ti/port
+CFLAGS += -DCC35XX -DMBEDTLS_CONFIG_FILE="<configs/config-hsm.h>" \
+    -DMBEDTLS_PSA_CRYPTO_CONFIG_FILE="<configs/config-psa-crypto-hsm.h>" \
+    $(foreach dir,$(WIFI_INCLUDES),-I"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/$(dir)") \
+    -I"$(SDK_NET)/adaptation" -I"$(SDK_NET)"
+WIFI_LIBS := third_party/lwip/lib/ticlang/lwip.a third_party/hostap/lib/ticlang/hostap.a \
+    third_party/nimble/lib/ticlang/nimble.a ti/net/wifi_stack/lib/ticlang/wifi_stack.a \
+    ti/net/ble_interface/lib/ticlang/ble_interface.a \
+    ti/drivers/net/wifi/wifi_host_driver/lib/ticlang/wifi_host_driver.a \
+    ti/drivers/net/wifi/wifi_platform/cc35xx/lib/ticlang/wifi_platform_cc35xx.a ti/utils/FWU/lib/ticlang/FWU.a
+WIFI_LINK_FLAGS := -Wl,--reread_libs $(foreach lib,$(WIFI_LIBS),-Wl,-l"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/$(lib)")
+endif
 object_name = $(if $(findstring /third_party/lvgl/,$(1)),lvgl_$(subst /,_,$(patsubst $(REPO_DIR)/third_party/lvgl/src/%,%,$(1:.c=.obj))),$(notdir $(1:.c=.obj)))
 OBJECTS := $(foreach source,$(SOURCES),$(BUILD_DIR)/$(call object_name,$(source))) $(BUILD_DIR)/asset_blob.obj
 
@@ -71,7 +97,8 @@ all: configure
 	$(MAKE) -C "$(BUILD_DIR)" -f "$(FW_DIR)/makefile" images
 configure:
 	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)"
-	$(SYSCFG_CMD) --output "$(BUILD_DIR)/syscfg" "$(FW_DIR)/spi_screen.syscfg"
+	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/configure-wifi.ps1" -Wifi $(CC35_WIFI)
+	$(SYSCFG_CMD) --output "$(BUILD_DIR)/syscfg" "$(BUILD_DIR)/spi_screen.syscfg"
 	python -B "$(REPO_DIR)/tools/lvgl_sources.py"
 
 $(BUILD_DIR)/asset_blob.obj: FORCE
@@ -80,13 +107,13 @@ $(BUILD_DIR)/asset_blob.obj: FORCE
 define C_RULE
 $(BUILD_DIR)/$(call object_name,$(1)): $(1) FORCE
 	@echo Compiling $(notdir $(1))
-	@$(CC) $(CFLAGS) $(if $(findstring /third_party/lvgl/,$(1)),-w $(LVGL_OPT),) $(if $(filter ti_drivers_config.c,$(notdir $(1))),-fno-common,) -c "$$<" -o "$$@"
+	@$(CC) $(CFLAGS) $(if $(findstring /third_party/lvgl/,$(1)),-w $(LVGL_OPT),) $(if $(filter hif.c,$(notdir $(1))),-Wno-unknown-pragmas -DXMEMWFF3_read=wifi_xmem_read -DXMEMWFF3_write=wifi_xmem_write -DHIFRead=wifi_hif_read -DHIFWrite=wifi_hif_write,) $(if $(filter ti_drivers_config.c,$(notdir $(1))),-fno-common,) -c "$$<" -o "$$@"
 endef
 $(foreach source,$(SOURCES),$(eval $(call C_RULE,$(source))))
 compile: $(OBJECTS)
 	$(CC) -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 -Wl,-u,_c_int00 $(filter-out $(BUILD_DIR)/lvgl_%,$(OBJECTS)) "$(BUILD_DIR)/lvgl_link.cmd" \
         -L"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" -L"$(BUILD_DIR)/syscfg" \
-        "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" "$(FW_DIR)/cc35xx_freertos.cmd" \
+        $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) "$(FW_DIR)/cc35xx_freertos.cmd" \
         -Wl,-m,"$(BUILD_DIR)/spi_screen.map" -Wl,--rom_model -Wl,--warn_sections \
         -L"$(TICLANG_ARMCOMPILER)/lib" -llibc.a -o "$(BUILD_DIR)/spi_screen.out"
 images:

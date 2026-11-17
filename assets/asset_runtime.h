@@ -3,7 +3,11 @@
 #include "asset_pack.h"
 
 #define ASSET_PSRAM_BASE 0x60001000U
+#if defined(CC35_WIFI) && CC35_WIFI
+#define ASSET_PSRAM_CAPACITY (8U * 1024U * 1024U - 4096U - 327680U)
+#else
 #define ASSET_PSRAM_CAPACITY (8U * 1024U * 1024U - 4096U)
+#endif
 #define ASSET_UPLOAD_CHUNK 4096U
 
 /* Deadlines are relative to a 64-bit elapsed clock, including the last hold. */

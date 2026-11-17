@@ -1,0 +1,116 @@
+#include "asset_http.h"
+#include <ctype.h>
+#include <string.h>
+
+void asset_http_init(asset_http_t *r) { memset(r, 0, sizeof(*r)); r->loops = 1; }
+static int asset_http_decimal(const char *s, uint32_t *out)
+{
+    uint32_t n = 0;
+    if (!*s) { return 0; }
+    for (; *s; ++s) {
+        if (*s < '0' || *s > '9' || n > (UINT32_MAX - (unsigned)(*s - '0')) / 10U) { return 0; }
+        n = n * 10U + (unsigned)(*s - '0');
+    }
+    *out = n; return 1;
+}
+static int asset_http_query(asset_http_t *r, char *query)
+{
+    unsigned seen = 0;
+    while (query && *query) {
+        char *next = strchr(query, '&');
+        if (next) { *next++ = 0; if (!*next) { return 0; } }
+        if (!strncmp(query, "id=", 3)) {
+            char *id = query + 3; size_t n = strlen(id);
+            if ((seen & 1) || !n || n >= sizeof(r->id)) { return 0; }
+            for (size_t i = 0; i < n; ++i) {
+                unsigned char c = (unsigned char)id[i];
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '_' || c == '-')) { return 0; }
+            }
+            memcpy(r->id, id, n + 1); seen |= 1;
+        } else if (!strncmp(query, "loops=", 6)) {
+            if ((seen & 2) || !asset_http_decimal(query + 6, &r->loops) || !r->loops || r->loops > 1000) { return 0; }
+            seen |= 2;
+        } else { return 0; }
+        query = next;
+    }
+    return (seen & 1) != 0;
+}
+static int asset_http_parse(asset_http_t *r, uint32_t capacity)
+{
+    char *line = r->header, *end = strstr(line, "\r\n"), *target, *version;
+    if (!end) { return 400; } *end = 0;
+    target = strchr(line, ' ');
+    if (!target) { return 400; } *target++ = 0;
+    version = strchr(target, ' ');
+    if (!version) { return 400; } *version++ = 0;
+    if (strcmp(version, "HTTP/1.1") && strcmp(version, "HTTP/1.0")) { return 400; }
+    char *query = strchr(target, '?');
+    if (query) { *query++ = 0; }
+    if (!strcmp(line, "POST") && !strcmp(target, "/pack") && !query) { r->route = ASSET_HTTP_PACK; }
+    else if (!strcmp(line, "GET") && !strcmp(target, "/status") && !query) { r->route = ASSET_HTTP_STATUS; }
+    else if (!strcmp(line, "POST") && !strcmp(target, "/play") && asset_http_query(r, query)) { r->route = ASSET_HTTP_PLAY; }
+    else { return !strcmp(target, "/play") ? 400 : 404; }
+    unsigned has_length = 0;
+    for (line = end + 2; *line;) {
+        end = strstr(line, "\r\n");
+        if (!end) { return 400; }
+        if (end == line) { break; }
+        *end = 0;
+        char *value = strchr(line, ':');
+        if (!value || value == line) { return 400; } *value++ = 0;
+        for (char *p = line; *p; ++p) {
+            if (!(isalnum((unsigned char)*p) || *p == '-')) { return 400; }
+            *p = (char)tolower((unsigned char)*p);
+        }
+        while (*value == ' ' || *value == '\t') { ++value; }
+        char *tail = value + strlen(value);
+        while (tail > value && (tail[-1] == ' ' || tail[-1] == '\t')) { *--tail = 0; }
+        if (!strcmp(line, "content-length")) {
+            if (has_length++ || !asset_http_decimal(value, &r->length)) { return 400; }
+        } else if (!strcmp(line, "transfer-encoding") || !strcmp(line, "expect")) { return 400; }
+        line = end + 2;
+    }
+    if (r->route == ASSET_HTTP_PACK) {
+        if (!has_length) { return 411; }
+        if (r->length > capacity) { return 413; }
+        if (r->length < ASSET_HEADER_SIZE) { return 400; }
+    } else if (r->length) { return 400; }
+    return 0;
+}
+int asset_http_headers(asset_http_t *r, const void *data, size_t size, size_t *consumed, uint32_t capacity)
+{
+    const unsigned char *bytes = data;
+    *consumed = 0;
+    if (r->error) { return r->error; }
+    if (r->ready) { return 0; }
+    while (*consumed < size) {
+        unsigned char c = bytes[(*consumed)++];
+        if (!c || (c < 32 && c != '\r' && c != '\n' && c != '\t') || c > 126) { return r->error = 400; }
+        if (r->used + 1 >= sizeof(r->header)) { return r->error = 431; }
+        r->header[r->used++] = (char)c; r->header[r->used] = 0;
+        if (r->used >= 4 && !memcmp(r->header + r->used - 4, "\r\n\r\n", 4)) {
+            r->error = asset_http_parse(r, capacity); r->ready = !r->error; return r->error;
+        }
+    }
+    return 0;
+}
+int asset_http_begin(asset_http_cursor_t *c, void *data, uint32_t capacity, uint32_t size)
+{
+    memset(c, 0, sizeof(*c));
+    if (!data || size < ASSET_HEADER_SIZE || size > capacity) { return -1; }
+    c->data = data; c->size = size; return 0;
+}
+int asset_http_write(asset_http_cursor_t *c, const void *data, size_t size)
+{
+    if (!c->data || !data || c->received > c->size || size > c->size - c->received) { return -1; }
+    memcpy(c->data + c->received, data, size); c->received += (uint32_t)size; return 0;
+}
+asset_error_t asset_http_finish(asset_http_cursor_t *c, asset_pack_t *pack)
+{
+    memset(pack, 0, sizeof(*pack));
+    if (!c->data || c->received != c->size) { return ASSET_ERR_BOUNDS; }
+    /* asset_pack_open checks the whole-pack CRC (CRC field zeroed), each entry
+     * CRC, canonical bounds and every descriptor before publishing the view. */
+    return asset_pack_open(pack, c->data, c->size);
+}
