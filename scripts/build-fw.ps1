@@ -45,6 +45,15 @@ try {
         }
     }
     $make_args = @('-f', 'firmware/cc35xx/makefile', 'all') + $MakeVariables
+    $pack_override = @($MakeVariables | Where-Object { $_ -match '^ASSET_PACK=' })
+    if (-not $pack_override -and -not $env:ASSET_PACK -and
+        -not (Test-Path -LiteralPath (Join-Path $build_root 'assets-test.bin'))) {
+        $encoder = @('build/host/Release/assetpack.exe', 'build/host/Debug/assetpack.exe') |
+            Where-Object { Test-Path -LiteralPath (Join-Path $repo_root $_) } | Select-Object -First 1
+        if (-not $encoder) { throw 'Missing host assetpack.exe; run scripts/check.ps1 first.' }
+        & python -B tools/assetpack.py testpack build/assets-test.bin --exe $encoder
+        if ($LASTEXITCODE -ne 0) { throw 'Default asset testpack generation failed (local ffmpeg required).' }
+    }
     $log = Join-Path $fw_build 'build.log'
     # Native stderr contains compiler diagnostics; only the exit code decides failure.
     $ErrorActionPreference = 'Continue'
@@ -59,7 +68,7 @@ try {
         throw "Firmware build failed (make exit $make_exit). See $log"
     }
     $warnings = @(Get-Content -LiteralPath $log | Where-Object { $_ -match ':\d+:\d+: warning:' })
-    $own_warnings = @($warnings | Where-Object { $_ -match '[\\/]firmware[\\/]|[\\/]platform[\\/](cc35xx|common)[\\/]|[\\/]common[\\/]|[\\/]ui[\\/]|[\\/]config[\\/]' }).Count
+    $own_warnings = @($warnings | Where-Object { $_ -match '[\\/]firmware[\\/]|[\\/]platform[\\/](cc35xx|common)[\\/]|[\\/]common[\\/]|[\\/]ui[\\/]|[\\/]assets[\\/]|[\\/]config[\\/]' }).Count
     Write-Host "Compiler warnings: our files=$own_warnings, generated/SDK=$($warnings.Count - $own_warnings)"
     foreach ($artifact in @('spi_screen.out', 'spi_screen.map', 'toolbox/primary_vendor_image.sign.bin',
                             'toolbox/programming_instructions_image.sign.bin',

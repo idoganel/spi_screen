@@ -9,6 +9,8 @@
 #include "ui_demo.h"
 #include "draw_prof.h"
 #include "idle.h"
+#include "asset_player.h"
+#include "ui_assets.h"
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -31,6 +33,7 @@ static lvport_mode_t lvport_mode;
 static ui_bench_kind_t lvport_scene;
 static int lvport_paused, lvport_perf, lvport_recover;
 static int lvport_ready;
+static int lvport_asset_was_paused;
 static uint32_t lvport_errors, lvport_window_start, lvport_render_start;
 static uint32_t lvport_window_errors;
 static uint32_t lvport_idle_start;
@@ -150,11 +153,22 @@ static void lvport_set_mode(lvport_mode_t mode)
     lvport_reset_counts();
 }
 
+static void lvport_scene_create(void)
+{
+    ui_assets_stop();
+    if ((unsigned)lvport_scene == 2) {
+        if (asset_player_scene(lvport_display) == 0) { return; }
+        lvport_scene = UI_BENCH_FAN;
+        ++lvport_errors;
+    }
+    ui_bench_create(lvport_display, lvport_scene);
+}
+
 static void lvport_frame(uint32_t scene_ms)
 {
     uint32_t start = prof_cycles();
     uint64_t waits = lvport_counts.wait;
-    ui_bench_step(scene_ms);
+    if ((unsigned)lvport_scene != 2) { ui_bench_step(scene_ms); }
     lv_timer_handler();
     lv_refr_now(lvport_display);
     lvport_drain();
@@ -182,7 +196,7 @@ static void lvport_report(char *out, size_t capacity)
         "LV %s scene=%s window_ms=%lu frames=%lu fps=%lu.%03lu bands/frame=%lu.%03lu bytes/frame=%lu "
         "render_us=%lu wait_us=%lu swap_us=%lu task_busy_pct=%lu.%01lu idle_pct=%lu demo=%s "
         "pool_used=%lu pool_free=%lu pool_high=%lu stack_free_min=%lu/%u errors=%lu\r\n",
-        lvport_modes[lvport_mode].name, lvport_scene == UI_BENCH_FAN ? "fan" : "full",
+        lvport_modes[lvport_mode].name, (unsigned)lvport_scene == 2 ? "assets" : lvport_scene == UI_BENCH_FAN ? "fan" : "full",
         (unsigned long)ms, (unsigned long)lvport_counts.frames,
         (unsigned long)(s.fps_milli / 1000), (unsigned long)(s.fps_milli % 1000),
         (unsigned long)(s.bands_milli / 1000), (unsigned long)(s.bands_milli % 1000),
@@ -194,6 +208,10 @@ static void lvport_report(char *out, size_t capacity)
         (unsigned long)memory.max_used,
         (unsigned long)(task_status.usStackHighWaterMark * sizeof(StackType_t)),
         LVPORT_STACK_BYTES, (unsigned long)(lvport_errors - lvport_window_errors));
+    if ((unsigned)lvport_scene == 2) {
+        size_t used = strlen(out);
+        snprintf(out + used, capacity - used, "ASSET LV src=%s\r\n", asset_player_source());
+    }
 }
 
 static void lvport_frame_paced(uint32_t origin)
@@ -221,7 +239,7 @@ static void lvport_bench(unsigned seconds)
         ui_demo_set_profile(lvport_scene == UI_BENCH_FAN ? (ui_demo_profile_t)demo : saved_demo);
         for (unsigned mode = 0; mode < LVPORT_MODE_COUNT; ++mode) {
             lvport_set_mode((lvport_mode_t)mode);
-            ui_bench_create(lvport_display, lvport_scene);
+            lvport_scene_create();
             uint32_t origin = lvport_tick();
             while (lvport_tick() - origin < 256) {
                 lvport_frame_paced(origin);
@@ -249,6 +267,18 @@ static void lvport_execute(const lvport_request_t *r)
 {
     strcpy(lvport_response, "LV OK\r\n");
     switch (r->operation) {
+    case LVPORT_ASSET_PAUSE:
+        lvport_asset_was_paused = lvport_paused;
+        lvport_drain(); lvport_paused = 1;
+        lcd_buffers_release(LCD_BUFFERS_LVGL); break;
+    case LVPORT_ASSET_RETURN:
+        if ((unsigned)lvport_scene == 2) { lvport_scene_create(); }
+        if (!r->value) {
+            if (lcd_buffers_claim(LCD_BUFFERS_LVGL)) { ++lvport_errors; break; }
+            lvport_paused = 0;
+            lvport_set_mode(lvport_mode);
+        }
+        break;
     case LVPORT_STATS:
         lvport_report(lvport_response, sizeof(lvport_response)); lvport_reset_counts(); break;
     case LVPORT_PAUSE:
@@ -265,7 +295,11 @@ static void lvport_execute(const lvport_request_t *r)
         break;
     case LVPORT_SCENE:
         lvport_scene = (ui_bench_kind_t)r->value;
-        ui_bench_create(lvport_display, lvport_scene); lvport_reset_counts(); break;
+        lvport_scene_create(); lvport_reset_counts();
+        if (r->value == 2 && (unsigned)lvport_scene != 2) {
+            strcpy(lvport_response, "ERROR asset scene unavailable; select a valid pack/ANIM (frame <=43200 B)\r\n");
+        }
+        break;
     case LVPORT_PERF:
         lvport_perf = (int)r->value;
         if (lvport_perf) {
@@ -277,13 +311,13 @@ static void lvport_execute(const lvport_request_t *r)
     case LVPORT_BENCH: lvport_bench(r->value); break;
     case LVPORT_DEMO:
         ui_demo_set_profile((ui_demo_profile_t)r->value);
-        ui_bench_create(lvport_display, lvport_scene); lvport_reset_counts(); break;
+        lvport_scene_create(); lvport_reset_counts(); break;
     case LVPORT_PROF:
 #if LV_PROF
         if(lvport_paused) { strcpy(lvport_response, "ERROR LV RESUME before LV PROF\r\n"); break; }
         lv_sysmon_hide_performance(lvport_display);
         lv_sysmon_performance_pause(lvport_display);
-        ui_bench_create(lvport_display, lvport_scene);
+        lvport_scene_create();
         {
             uint32_t origin = lvport_tick();
             while(lvport_tick() - origin < 256) lvport_frame_paced(origin);
@@ -375,6 +409,7 @@ static void lvport_submit(const lvport_request_t *r)
 
 int lvport_console_command(const char *line)
 {
+    if (asset_player_command(line)) { return 1; }
     lvport_request_t request;
     int parsed = lvport_parse(line, &request);
     if (parsed < 0) { cc35_console_write("ERROR invalid LV command; HELP\r\n"); return 1; }
@@ -397,7 +432,22 @@ int lvport_console_command(const char *line)
 
 void lvport_help(void)
 {
-    cc35_console_write("LV STATS | LV MODE dtcm8s|dtcm8c|dmem16 | LV SCENE fan|full\r\n"
+    asset_player_help();
+    cc35_console_write("LV STATS | LV MODE dtcm8s|dtcm8c|dmem16 | LV SCENE fan|full|assets\r\n"
         "LV PERF 0|1 | LV PAUSE | LV RESUME | LV BENCH [seconds=5,1..60]\r\n"
         "LV PROF [seconds=5,1..60] | LV DEMO sweep|realistic\r\n");
+}
+
+int lvport_asset_pause(void)
+{
+    if (!lvport_ready) { return -1; }
+    lvport_request_t request = {LVPORT_ASSET_PAUSE, 0};
+    lvport_submit(&request);
+    return lvport_asset_was_paused;
+}
+
+void lvport_asset_return(int was_paused)
+{
+    lvport_request_t request = {LVPORT_ASSET_RETURN, (unsigned)was_paused};
+    lvport_submit(&request);
 }

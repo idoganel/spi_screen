@@ -49,4 +49,20 @@ for options in (("--play", "missing"), ("--play", "a_icon", "--dump-frame", "999
     result = subprocess.run([args.sim, "--pack", str(pack), *options], check=False)
     if result.returncode == 0:
         raise RuntimeError("Invalid playback arguments accepted")
-print("ffmpeg pack -> info -> all decoders -> LVGL/BMP integration PASS")
+for fmt in ('rgb565', 'rgb565s'):
+    for ms in (0, 170):
+        subprocess.run([args.sim, '--scene', 'assets', '--pack', str(pack),
+                        '--dump', str(ms), str(output / f'scene-{fmt}-{ms}.bmp'), '--format', fmt], check=True)
+    if (output / f'scene-{fmt}-0.bmp').read_bytes() == (output / f'scene-{fmt}-170.bmp').read_bytes():
+        raise RuntimeError('Shared asset scene timer did not advance')
+for ms in (0, 170):
+    native = (output / f'scene-rgb565-{ms}.bmp').read_bytes()
+    swapped = (output / f'scene-rgb565s-{ms}.bmp').read_bytes()
+    if native != swapped:
+        raise RuntimeError('Shared asset scene wire/native format mismatch')
+    if bmp_pixel(native, 239, 0) != background or bmp_pixel(native, 140, 120)[0] <= background[0]:
+        raise RuntimeError('Shared scene background/alpha rendering failed')
+    if bmp_pixel(native, 20, 20) == background:
+        raise RuntimeError('Shared scene corner IMAGE missing')
+subprocess.run([args.sim, '--scene', 'assets', '--pack', str(pack), '--bench', '20'], check=True)
+print("ffmpeg pack -> info -> all decoders -> shared LVGL assets scene/BMP integration PASS")

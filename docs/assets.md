@@ -289,3 +289,195 @@ LZ4** (and would need ~2.2 MB/s of PSRAM reads during playback). LZ4 suits
 UI animations, motion graphics and screen-recorded content; natural video
 needs a shorter clip, lower FPS (15 FPS → ~5.5 MB) or a different codec
 (e.g. MJPEG via `LV_USE_TJPGD`). A2/A4 should measure this clip on the board.
+
+## A2 board playback (offline implemented; board measurements pending)
+
+Build the host tools with `scripts/check.ps1 -Clean`, then build/sign with
+`scripts/build-fw.ps1 -Clean`. The wrapper generates `build/assets-test.bin`
+when absent, using the locally built `assetpack.exe` and local ffmpeg. Make
+accepts `ASSET_PACK=<path>`; relative paths are relative to this worktree root.
+The pack is a 32-byte-aligned read-only `.incbin` blob in XIP flash. The link
+and signed-image audit reject app-slot overflow. No generated pack is committed.
+
+At COM17, 115200 8N1, run:
+
+```text
+ASSET SRC flash
+ASSET LIST
+ASSET PLAY v_motion
+ASSET PLAY v_sparse 2
+ASSET COPY
+ASSET SRC psram
+ASSET LIST
+ASSET PLAY v_motion
+ASSET PLAY v_sparse 2
+ASSET ANIM a_icon
+LV SCENE assets
+LV BENCH 5
+LV STATS
+ASSET SRC flash
+LV BENCH 5
+```
+
+`LIST` prints source, pack bytes/count, PSRAM base/capacity/validity and each
+entry's ID/type/dimensions/frames/rational FPS/format/version, packed/raw and
+payload bytes, SKIP/LZ4/RAW block counts. IDs retain their case. Verbs and
+`LV SCENE` are case-insensitive; use `flash`/`psram` as shown. COPY measures
+CPU copy time and decimal MB/s separately from subsequent pack validation.
+COPY does not select PSRAM. A PSRAM source is refused until a validated COPY
+or LOAD exists. The asset screen is recreated when its source/selection changes.
+
+PLAY pauses/drains LVGL through F2's request/reply barrier and exclusively
+claims its existing two DTCM bands. For each non-SKIP band, the CPU decodes into
+the free band while the previous band's 8-bit DMA is in flight, waits before
+setting the next rectangle, then submits wire-order pixels. SKIP does no
+pixel decode and no window/SPI transfer. The final DMA always drains, including
+error exits. Every loop restarts at independent frame zero. Playback restores
+the prior LVGL pause state and invalidates its screen when it resumes.
+
+The 64-bit elapsed clock accumulates unsigned short cycle differences, safely
+crossing CYCCNT wrap during long loops. Rational microsecond frame deadlines
+include the final frame's hold; playback cannot run ahead of its source FPS.
+A frame finishing after its deadline increments `late` and proceeds immediately.
+Late frames are retained to preserve VIDEO SKIP dependencies. No output or
+allocation occurs in VIDEO frame paths. PLAY's end record is shaped as:
+
+```text
+ASSET PLAY v_motion src=flash frames=150 target_fps=30/1 achieved_fps=... late=... decode_us_avg=... decode_us_max=... spi_wait_us/frame=... decoded_bytes/frame=... sent_bytes/frame=... compressed_bytes/frame=... elapsed_us=... errors=0
+```
+
+Decode timing covers non-SKIP decoder calls, including block lookup and CPU
+reads; SPI wait counts blocking completion waits separately. Command/DMA setup
+and pacing remain in elapsed time. Decode and wire overlap, so their times
+must not be added to predict FPS. Reported byte counts are frame averages.
+On an error, counts include attempted work in the failed frame; discard that
+run. Prefetch is not enabled: there is no board evidence yet that a staging
+copy helps. If XIP/PSRAM LZ4 is too slow, compare a CPU staging pass on the board
+before retaining any such extra RAM/pass. Host times cannot choose it.
+
+The shared `ui/ui_assets.c` takes a decoded-frame provider without asset, OS,
+or target headers. An LVGL timer chooses ANIM frames at the entry's rate;
+independent-frame reconstruction permits skipped animation frames when late.
+Only the image widget is invalidated by animation changes. The centered image
+alpha-blends over `0x101b27`, with the first IMAGE in the top-left corner and
+an ID/FPS label below. The target retains two **43,200-byte DMEM** pixel buffers
+(one animated, one still), outside the LVGL heap; entries larger than that
+decoded budget are refused for selection. This supports 120x120 RGB565A8 or
+equivalent byte budgets, including the standard 96x96 fixtures. VIDEO has no
+full-frame buffer. Decode runs in the owning LVGL task after its prior refresh
+and final flush have drained. `LV BENCH` measures this scene in all three
+transport modes and emits `ASSET LV src=...` with the usual render/FPS record.
+`ASSET LIST` includes accumulated animation decode errors.
+
+Simulator examples (same UI file/provider contract):
+
+```powershell
+build/host/Debug/spi_sim.exe --scene assets --pack build/assets-test.bin
+build/host/Debug/spi_sim.exe --scene assets --pack build/assets-test.bin --anim a_icon --dump 1234 build/assets-scene.bmp --format rgb565s
+build/host/Debug/spi_sim.exe --scene assets --pack build/assets-test.bin --bench 1000
+```
+
+The bench prints total host wall microseconds for the requested 16 ms steps,
+including provider decode, LVGL rendering and synchronous panel capture. It
+does not model target memory or SPI. The headless integration test checks frame
+advancement, alpha/background, corner IMAGE and native/swapped equivalence.
+Host tests also exercise the actual VIDEO scheduler with a mock asynchronous
+DMA that detects writes into a pending source, SKIP preservation, loop rewind,
+failure drain, upload bounds/CRC/sequence validation and rational deadlines.
+
+### UART upload and detailed-content reviewer test
+
+PSRAM pack storage is `[0x60001000, 0x60800000)`, **8,384,512 bytes**. The first
+4 KiB is kept out of use because the reference boot chain overwrites it. The
+whole region is NOLOAD and never a host-DMA source. A pack lives until reset
+or replacement; reset always clears validity (no warm-retention promise).
+LOAD invalidates the old PSRAM pack before receiving; an interrupted/bad upload
+leaves it explicitly invalid. The immutable flash pack remains available with
+`ASSET SRC flash`. COPY can also restore PSRAM. No flash writing occurs.
+
+Generate the detailed source locally, encode at **15 FPS**, then upload:
+
+```powershell
+ffmpeg -v error -f lavfi -i "mandelbrot=s=480x480:rate=30" -t 5 -c:v ffv1 -y build/detailed.mkv
+python -B tools/assetpack.py build build/detailed15.bin --exe build/host/Debug/assetpack.exe --video mandel15 build/detailed.mkv --seconds 5 --fps 15 --dither 0
+python -B tools/packload.py --selftest
+# Close the terminal before opening the same port in packload.
+python -B tools/packload.py COM17 build/detailed15.bin
+```
+
+The commands above produced **4,385,242 B**, 75 frames, packed/raw=0.5075,
+largest compressed frame 61,945 B, on this worktree's local ffmpeg build.
+This fits the 8,384,512-byte limit. The reviewer's earlier conversion projected
+about 5.5 MB at 15 FPS; conversion/source details change compression, so trust
+`info` for the generated file. The earlier 30 FPS form was 10.96 MB and is refused.
+The host tool needs an existing local pyserial installation; selftest never
+imports serial or opens hardware. Default transfer is 1 Mbaud, stop-and-wait,
+4096-byte chunks, 12 retries per chunk. This conservatively adapts doom_cc35's
+sequence/CRC/baud-switch loader; its binary telemetry and pipelined windows
+are not dependencies here. Use `--baud 4000000` to compare high-baud throughput.
+At 1 Mbaud, 8N1's payload ceiling is 100 KB/s; roughly 60–95 KB/s is an estimate
+before measurement, excluding potentially substantial final CRC/pack validation.
+The host and board both print achieved decimal KB/s; only board numbers count
+as measurements. `--corrupt-chunk 3` injects one bad payload to test retry.
+
+After the tool closes, reopen COM17 at 115200 and run:
+
+```text
+ASSET SRC psram
+ASSET LIST
+ASSET PLAY mandel15
+ASSET PLAY mandel15 2
+ASSET SRC flash
+LV SCENE assets
+MEM
+```
+
+Expect `ASSET DONE 0 bytes=... crc=... elapsed_us=... KB/s=... naks=... psram_valid=1`
+and a host rate, then LIST with `mandel15`, 75 frames at 15/1, and PLAY with
+75/150 frames, achieved FPS no greater than 15 apart from printed rounding,
+and errors=0. The detailed pack contains only VIDEO; select flash for the
+ANIM/IMAGE demo. Disconnect mid-upload: allow up to 10 seconds for receiver
+and replay timeouts, then reopen 115200. `ASSET SRC psram` must fail; flash
+LIST/PLAY and COPY must still work. Without a panel, record console timings;
+with a panel later, verify colors/alpha, stale bands, trails and loop frame zero.
+
+### Board results to fill (no board access in A2)
+
+| Entry | Source | Decode us avg / max | Achieved FPS | Late frames | SPI wait us/frame | Decoded/sent bytes/frame | Errors |
+|---|---|---|---|---|---|---|---|
+| v_motion | flash | pending | pending | pending | pending | pending | pending |
+| v_motion | psram | pending | pending | pending | pending | pending | pending |
+| v_sparse | flash | pending | pending | pending | pending | pending | pending |
+| v_sparse | psram | pending | pending | pending | pending | pending | pending |
+| mandel15 | psram | pending | pending | pending | pending | pending | pending |
+
+`mandel15` exceeds the app slot, so flash comparison requires a shorter detailed
+clip that fits the image budget, rebuilt via `ASSET_PACK`; do not try to embed
+the whole 5-second detailed pack. Keep that distinction in measurement reports.
+
+| LV assets entry/source | Mode | Render us | Render FPS | Pool high | Stack min free | Errors |
+|---|---|---|---|---|---|---|
+| a_icon + i_logo / flash | dtcm8s / dtcm8c / dmem16 | pending | pending | pending | pending | pending |
+| a_icon + i_logo / psram | dtcm8s / dtcm8c / dmem16 | pending | pending | pending | pending | pending |
+
+Also record COPY bytes/us/MB/s, LOAD baud/bytes/KB/s/NAKs and `MEM` after all runs.
+LVGL render FPS counts redraw events; it can differ from ANIM's source rate.
+
+### A2 offline host samples
+
+MSVC 19.51 Win32 Debug, LV_PROF=0, 2026-11-17, one run (not target timings):
+
+| Content | Host decode us/frame avg | Max | Frames |
+|---|---:|---:|---:|
+| v_motion, standard pack | 329.30 | 405.00 | 150 |
+| v_sparse, standard pack | 77.60 | 357.40 | 150 |
+| mandel15, commands above | 1212.57 | 1393.60 | 75 |
+
+The shared assets scene's 1000 headless 16 ms steps took 124,781.00 host us
+total (124.78 us/requested step), including decode, LVGL and capture; errors=0.
+Requested steps include those with no redraw, so this is not us per actual
+render event. The detailed pack was also checked against the embed tool and
+rejected with `ASSET_PACK cannot fit the application slot`, as expected.
+The timer test drives the owner's actual 16 ms cadence and requires 30 provider
+calls (initial frame plus frames 1..29) by 992 ms. Absolute next-frame deadlines
+avoid the fixed-period rounding drift that would otherwise yield only ~21 FPS.

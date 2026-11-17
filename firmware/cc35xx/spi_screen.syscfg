@@ -13,8 +13,8 @@ var UART2 = scripting.addModule("/ti/drivers/UART2");
 var uart = UART2.addInstance();
 uart.$hardware = system.deviceData.board.components.XDS110UART;
 uart.$name = "CONFIG_UART_CONSOLE";
-// Commands are short; the console runs at 115200 baud.
-uart.rxRingBufferSize = 256;
+// One upload chunk plus USB latency; DMA storage stays in internal SRAM.
+uart.rxRingBufferSize = 8192;
 // Reserve channel 11 (reference chip-limit #6), even without a radio driver.
 uart.uart.dmaTxChannel.$assign = "DMA_CH2";
 uart.uart.dmaRxChannel.$assign = "DMA_CH3";
@@ -53,7 +53,7 @@ var memory = scripting.addModule("/ti/memoryconfig/MemoryConfigurator/Mem_cfg");
 memory.flash_device_type = "IS25WJ032F";
 memory.flash_device_size = 4;
 memory.ota = false;
-// Proven board #2X ET configuration; application does not use PSRAM.
+// Proven board #2X ET configuration; asset pack occupies PSRAM after page zero.
 memory.psram_type = "STACKED_PSRAM_AP_8M";
 
 var action = scripting.addModule("/ti/vendorutils/Action/ActionReq");

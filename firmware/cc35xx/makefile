@@ -14,6 +14,7 @@ override CC35_FLASH := IS25WJ032F
 UART_BAUD := 115200
 EXTRA_SOURCE_DIRS ?=
 EXTRA_INCLUDE_PATHS ?=
+ASSET_PACK ?= $(REPO_DIR)/build/assets-test.bin
 LVGL_FAST_MEM ?= 1
 LVPORT_DEFAULT_MODE ?= dtcm8s
 ifeq ($(filter $(LVPORT_DEFAULT_MODE),dtcm8s dtcm8c dmem16),)
@@ -41,7 +42,7 @@ CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
     -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
     -DSPI_TARGET_CC35=1 -DLV_PROF=$(LV_PROF) -I"$(REPO_DIR)/common" -DLV_CONF_PATH=\"$(REPO_DIR)/config/lv_conf.h\" \
     -DLVGL_FAST_MEM=$(LVGL_FAST_MEM) -DLVPORT_DEFAULT_MODE=\"$(LVPORT_DEFAULT_MODE)\" \
-    -I"$(REPO_DIR)/third_party/lvgl" -I"$(REPO_DIR)/ui" \
+    -I"$(REPO_DIR)/third_party/lvgl" -I"$(REPO_DIR)/ui" -I"$(REPO_DIR)/assets" \
     -DCC35_BUILD_ID=\"$(GIT_SHA)\" -DCC35_HAVE_PSRAM=1 \
     -I"$(REPO_DIR)/platform/cc35xx" -I"$(BUILD_DIR)/syscfg" \
     -I"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" \
@@ -52,12 +53,13 @@ CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
     $(foreach dir,$(EXTRA_INCLUDE_PATHS),-I"$(dir)") \
     $(addprefix @,$(wildcard $(BUILD_DIR)/syscfg/*.opt))
 SOURCES := $(FW_DIR)/app/main_app.c \
+    $(wildcard $(REPO_DIR)/assets/*.c) \
     $(wildcard $(REPO_DIR)/platform/cc35xx/*.c) \
     $(wildcard $(REPO_DIR)/ui/*.c) $(wildcard $(REPO_DIR)/common/*.c) $(LVGL_SOURCES) \
     $(foreach dir,$(EXTRA_SOURCE_DIRS),$(wildcard $(dir)/*.c)) \
     $(wildcard $(BUILD_DIR)/syscfg/*.c)
 object_name = $(if $(findstring /third_party/lvgl/,$(1)),lvgl_$(subst /,_,$(patsubst $(REPO_DIR)/third_party/lvgl/src/%,%,$(1:.c=.obj))),$(notdir $(1:.c=.obj)))
-OBJECTS := $(foreach source,$(SOURCES),$(BUILD_DIR)/$(call object_name,$(source)))
+OBJECTS := $(foreach source,$(SOURCES),$(BUILD_DIR)/$(call object_name,$(source))) $(BUILD_DIR)/asset_blob.obj
 
 .PHONY: all configure compile images FORCE
 all: configure
@@ -67,6 +69,10 @@ configure:
 	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)"
 	$(SYSCFG_CMD) --output "$(BUILD_DIR)/syscfg" "$(FW_DIR)/spi_screen.syscfg"
 	python -B "$(REPO_DIR)/tools/lvgl_sources.py"
+
+$(BUILD_DIR)/asset_blob.obj: FORCE
+	python -B "$(REPO_DIR)/tools/embed_assets.py" "$(ASSET_PACK)" "$(BUILD_DIR)/asset_blob.s"
+	$(CC) -mcpu=cortex-m33 -c "$(BUILD_DIR)/asset_blob.s" -o "$@"
 define C_RULE
 $(BUILD_DIR)/$(call object_name,$(1)): $(1) FORCE
 	@echo Compiling $(notdir $(1))

@@ -16,7 +16,7 @@ static void cc35_app(void *arg)
     (void)arg;
     cc35_console_init();
     snprintf(banner, sizeof(banner),
-        "\r\nSPI SCREEN F2 build=%s %s %s board=#2X ET PSRAM=1 (unused) flash=IS25WJ032F UART1=115200\r\n",
+        "\r\nSPI SCREEN A2 build=%s %s %s board=#2X ET PSRAM=1 assets flash=IS25WJ032F UART1=115200\r\n",
         CC35_BUILD_ID, __DATE__, __TIME__);
     cc35_console_write(banner);
     cc35_memory_report();
