@@ -19,3 +19,31 @@ placement hooks. Host uses `LV_OS_WINDOWS` (required by the vendored Windows
 driver) and host-only keyboard/textarea/buttonmatrix IME dependencies; CC35
 uses `LV_OS_NONE` with those widgets disabled. See README for the S1 spec
 deviation and headless transport measurement conventions.
+
+## Phase 2 (proposed 2026-11-18)
+
+Phase 1 proved the display path end to end: LVGL at 50–60 FPS with 72–77%
+CPU idle, 30 FPS full-screen video, 484 KB/s Wi-Fi pack upload. Phase 2 turns
+the POC into the base of the product. Ordered by dependency; sizes are rough.
+
+| ID | Task | Why | Size | Depends on |
+|---|---|---|---|---|
+| V1 | Visual check on the Adafruit 1.54" panel (owner wiring 2026-11-18): `LCD TEST`, three `LV MODE`s, video, anim; fix MADCTL/offset/inversion defaults | Only thing in phase 1 not seen on a screen | S | — |
+| P1 | Pack survives a soft reset: validity header + CRC for the PSRAM pack at `0x60001000` (boot chain only rewrites the first 4 KiB, doom #13) | Uploaded content isn't lost on `RESET`/watchdog | S | A3 |
+| P2 | Packs survive power-off: A/B flash pack store (~1.2 MB carved from the 1.43 MB free app-slot space, like doom's vendor region), commit after radio stop via NOINIT handoff + soft reset (doom #7, `boot_settings`/`standalone_store` pattern), boot loads the newest valid slot | Boot logo / UI art / animations must persist; 4.4 MB video won't fit, ≤1.2 MB packs will | M | P1 |
+| W1 | Wi-Fi usability: credentials saved in flash (A/B, before radio start), auto-join at boot, board URL as an on-screen QR (`lv_qrcode`), small upload web page (drag-and-drop a pack from a phone/PC) | No serial cable needed to update content | M | P2 (shares flash store) |
+| U1 | Product UI v1 in the simulator: screen set (home, settings, Wi-Fi/update, about), boot animation from the pack, sleep/screensaver, consistent theme; keep F2b's render budget | Real UI instead of the demo | M | V1 |
+| U2 | Skins: UI images/icons/backgrounds loaded from the pack (LVGL image descriptors pointing into flash/PSRAM pack data) | Change the look by uploading a pack, no reflash | M | P2, U1 |
+| H1 | Backlight PWM on the Adafruit `Lite` pin (a free 3.3 V GPIO) + panel sleep (ST7789 SLPIN/DISPOFF) | Dimming, power | S | V1 |
+| H2 | Fan hardware I/O: motor speed output (PWM/tach), heater control, temperature sensor, safety interlocks; a control loop task separate from the UI | The actual dryer fan | L | owner's hardware choices |
+| O1 | Firmware OTA over Wi-Fi (SDK `ota=true` dual slots; doom measured a 1.07 MB slot with OTA + PSRAM, our Wi-Fi image is 1.68 MB → needs size cuts or a different layout) | Field updates of the firmware itself | L | P2 layout decisions |
+| C1 | Natural-video codec (MJPEG via LVGL's TJPGD) only if camera-like clips are needed: LZ4 gives 63% on detailed content (5 s @ 30 FPS = 11 MB) | Optional | M | owner decision |
+
+Suggested order: V1 → P1 → P2 → W1 → U1 → U2/H1, with H2 as soon as the
+fan's hardware is chosen. O1 and C1 only on demand.
+
+Open questions for the owner:
+1. H2 hardware: motor type (DC brushed / BLDC with its own driver / AC), heater (relay/triac/MOSFET), temperature sensor (NTC/thermocouple/digital), any safety cutoffs. Should safety-critical control live on the CC35 or on a separate small MCU?
+2. Input on the product: one EC11 knob (F3), touch, or buttons?
+3. Content: is "≤1.2 MB of persistent animations + larger clips streamed into PSRAM on demand" enough, or must long video persist (→ external flash/SD, or C1)?
+4. Firmware OTA (O1): needed for this project, or is cable flashing fine?
