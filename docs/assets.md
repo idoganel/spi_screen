@@ -631,3 +631,18 @@ board (estimate, not measured): about 0.4 to 0.8 s for the 1,464,598-byte test
 pack and 1.2 to 2.4 s for the 4,385,242-byte `mandel15` pack, i.e. a fraction of
 the 4 MB/s upload rate. The real figure is the `ms=` field of the boot line. The
 check is never skipped.
+
+## P1 board results (2026-11-18, board #2X, Wi-Fi image)
+
+| Test | Result |
+|---|---|
+| Upload test pack, `RESET` | `ASSET RESTORED bytes=1464598 crc=ca770ab0 seq=2 ms=600`; `ASSET LIST src=psram restored=1`; `ASSET PLAY v_motion` 30 FPS, late 0 |
+| Upload 4.4 MB `mandel15`, `RESET` | `ASSET RESTORED bytes=4385242 seq=3 ms=1786`; repeated resets restore again |
+| Upload aborted at 327 KB (client killed, 5 s stall timeout), `RESET` | `last_upload ok=false`, `psram_valid=false`, src=flash; boot: `ASSET RESTORE invalid reason=interrupted_upload ms=0` |
+| `ASSET FORGET`, `RESET` | `ASSET RESTORE none reason=no_header ms=0` |
+| Upload speed with the table CRC | 730–740 KB/s (was 484) |
+
+Known limits: `RESET` typed during an upload is only processed after the upload
+ends; Wi-Fi isn't rejoined after a reset (W1); `/status` reported
+`pbuf_used`/`pbuf_max` as wrapped negative numbers once (stats bug, harmless).
+A power cycle loses PSRAM (P2).

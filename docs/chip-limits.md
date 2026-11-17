@@ -61,3 +61,13 @@ Do not treat an offline build as a hardware measurement.
   hardware evidence so far; this project's board test is in `docs/tasks/P1.md`.
 - **Wish:** same as #13: a documented list of RAM/PSRAM ranges the boot ROM/BL2
   touch on watchdog and fault resets, not only on `Power_reset()`.
+
+## 3. The SDK's whole-D-cache flush must run with interrupts masked
+
+- **When / task:** 2026-11-18, P1 board test (board #2X, Wi-Fi image).
+- **Scenario:** flush the D-cache so the retained PSRAM pack header reaches the PSRAM array (PSRAM is write-back cached; `driverlib/dcache.h` only offers whole-cache flush/invalidate).
+- **Limit:** calling `DCacheFlush()` with interrupts enabled while Wi-Fi is active hung the board solid (console and HTTP dead): once at the start of a `POST /pack` upload, once in `RESET` right before `Power_reset()`. The SDK's own XMEM users and doom_cc35 always call it under `HwiP_disable()`/`HwiP_restore()` (doom `docs/udma.md`); the TRM/driverlib don't state the requirement.
+- **Cost:** two board hangs and reflashes during review.
+- **What we did:** one wrapper, `cc35_cache_flush()` in `platform/cc35xx/bringup.c`, masks interrupts around `DCacheFlush()`; every caller (retain begin/commit/forget, `RESET`) uses it. No raw `DCacheFlush()` calls remain.
+- **Evidence:** board #2X 2026-11-18: hang reproduced on upload and on `RESET`; with the wrapper, uploads (730–740 KB/s) and `RESET` → `ASSET RESTORED ... ms=600` work.
+- **Wish:** documented interrupt/ordering rules for the D-cache maintenance functions.

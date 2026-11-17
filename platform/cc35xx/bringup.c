@@ -11,6 +11,7 @@ static SemaphoreHandle_t cc35_console_mutex;
 #include <ti/drivers/Board.h>
 #include <ti/drivers/GPIO.h>
 #include <ti/drivers/Power.h>
+#include <ti/drivers/dpl/HwiP.h>
 #include <ti/devices/DeviceFamily.h>
 #include DeviceFamily_constructPath(driverlib/dcache.h)
 #include <ti/drivers/UART2.h>
@@ -111,7 +112,15 @@ void cc35_delay_ms(uint32_t ms)
     vTaskDelay(pdMS_TO_TICKS(ms) + 1);
 }
 
-void cc35_cache_flush(void) { DCacheFlush(); }
+void cc35_cache_flush(void)
+{
+    /* Whole-D-cache flush must not race interrupt handlers that touch cached
+     * memory (Wi-Fi HIF, UART, SPI callbacks): the SDK's own XMEM users and
+     * doom_cc35 always run it under HwiP_disable (doom docs/udma.md). */
+    uintptr_t key = HwiP_disable();
+    DCacheFlush();
+    HwiP_restore(key);
+}
 
 void cc35_system_reset(void)
 {
@@ -119,9 +128,10 @@ void cc35_system_reset(void)
      * 16-byte TX FIFO needs ~1.4 ms more at 115200 baud, and there is no flush call. */
     cc35_console_write("RESET soft reset via Power_reset\r\n");
     cc35_delay_ms(20);
-    /* Dirty PSRAM lines would be lost: the retained pack must reach the array. */
-    DCacheFlush();
-    taskDISABLE_INTERRUPTS();
+    /* Dirty PSRAM lines would be lost: the retained pack must reach the array.
+     * Same interrupt-masked flush as everywhere else (an unmasked DCacheFlush
+     * with Wi-Fi running hung the board on 2026-11-18). */
+    cc35_cache_flush();
     /* Power_reset() is RSTCTL.SOCAON, the reset doom_cc35 proved keeps PSRAM above
      * the first 4 KiB (chip-limits #13). CMSIS NVIC_SystemReset would only request
      * a core reset and its effect on the PSRAM controller is unverified. */
