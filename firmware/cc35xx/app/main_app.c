@@ -3,20 +3,28 @@
 #include "st7789.h"
 #include "lcd_console.h"
 #include "lvport.h"
+#include "wifi_join.h"
+#if CC35_WIFI
+#include "wifi.h"
+#include "asset_service.h"
+#endif
 #include <stdio.h>
 #include <ctype.h>
 #include <string.h>
+#include <FreeRTOS.h>
+#include <task.h>
 
 static void cc35_app(void *arg)
 {
-    char banner[192], line[128];
+    char banner[192], line[256];
     size_t used = 0;
     int overflow = 0;
+    uint32_t last_byte = 0;
     uint8_t byte;
     (void)arg;
     cc35_console_init();
     snprintf(banner, sizeof(banner),
-        "\r\nSPI SCREEN A2 build=%s %s %s board=#2X ET PSRAM=1 assets flash=IS25WJ032F UART1=115200\r\n",
+        "\r\nSPI SCREEN A3 build=%s %s %s board=#2X ET PSRAM=1 assets flash=IS25WJ032F UART1=115200\r\n",
         CC35_BUILD_ID, __DATE__, __TIME__);
     cc35_console_write(banner);
     cc35_memory_report();
@@ -26,34 +34,55 @@ static void cc35_app(void *arg)
     cc35_console_write(banner);
     cc35_console_write(st7789_init(&st7789_panel_240x240) == 0 ? "LCD INIT OK\r\n" : "LCD INIT ERROR\r\n");
     if (lvport_start() != 0) { cc35_console_write("LV START ERROR\r\n"); }
+#if CC35_WIFI
+    if (asset_service_init() || wifi_init()) { cc35_console_write("WIFI INIT ERROR\r\n"); }
+    cc35_console_write("WIFI JOIN <ssid> <password> | STATUS | STATS | LEAVE (input not echoed)\r\n");
+#endif
     cc35_memory_report();
     lcd_console_help();
     lvport_help();
     cc35_console_write("> ");
     for (;;) {
+#if CC35_WIFI
+        asset_service_poll();
+#endif
+        uint32_t now = (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS;
+        if ((used || overflow) && now - last_byte >= 5000) {
+            wifi_join_zero(line, sizeof(line)); used = 0; overflow = 0;
+            cc35_console_write("ERROR incomplete line cleared\r\n> ");
+        }
         if (!cc35_console_read(&byte)) { cc35_delay_ms(1); continue; }
+        last_byte = now;
         if (byte == '\r' || byte == '\n') {
             if (used || overflow) {
                 cc35_console_write("\r\n");
                 line[used] = '\0';
                 if (overflow) { cc35_console_write("ERROR line too long\r\n"); }
-                else if (!lvport_console_command(line)) {
+                else if (
+#if CC35_WIFI
+                    asset_service_upload_pending()) { cc35_console_write("ERROR upload busy\r\n"); }
+                else if (wifi_command(line)) { }
+                else if (
+#endif
+                    !lvport_console_command(line)) {
                     for (char *p = line; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
                     int help = strstr(line, "HELP") != NULL;
                     lcd_console_command(line);
                     if (help) { lvport_help(); }
                 }
+#if CC35_WIFI
+                if (!asset_service_upload_pending()) { asset_service_refresh(); }
+#endif
+                wifi_join_zero(line, sizeof(line));
                 used = 0;
                 overflow = 0;
                 cc35_console_write("> ");
             }
         } else if (byte == 8 || byte == 127) {
-            if (used && !overflow) { --used; cc35_console_write("\b \b"); }
+            if (used && !overflow) { line[--used] = 0; }
         } else if (byte >= 32 && byte < 127 && !overflow) {
             if (used + 1 < sizeof(line)) {
-                char echo[2] = {(char)byte, 0};
                 line[used++] = (char)byte;
-                cc35_console_write(echo);
             } else { overflow = 1; }
         }
     }

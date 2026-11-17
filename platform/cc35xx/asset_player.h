@@ -6,4 +6,10 @@ int asset_player_command(const char *line);
 int asset_player_scene(lv_display_t *display);
 const char *asset_player_source(void);
 void asset_player_help(void);
+#if CC35_WIFI
+/* Console-task only, with LVGL paused for mutations. */
+void *asset_player_receive_begin(void);
+int asset_player_receive_finish(uint32_t size, uint32_t *crc, uint32_t *entries);
+size_t asset_player_snapshot(char *out, size_t capacity);
+#endif
 #endif

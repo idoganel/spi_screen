@@ -1,0 +1,108 @@
+#include "asset_service.h"
+#include "asset_player.h"
+#include "lvport.h"
+#include "asset_pack.h"
+#include <FreeRTOS.h>
+#include <task.h>
+#include <queue.h>
+#include <semphr.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct { unsigned operation; uint32_t size, loops; char id[32]; } asset_service_request_t;
+static QueueHandle_t asset_service_queue;
+static SemaphoreHandle_t asset_service_done, asset_service_lock;
+static _Atomic int asset_service_pending;
+static char asset_service_snapshot[ASSET_SERVICE_JSON];
+static int asset_service_paused, asset_service_active, asset_service_result;
+static void *asset_service_destination;
+static uint32_t asset_service_crc, asset_service_entries;
+
+void asset_service_refresh(void)
+{
+    if (!asset_service_lock) { return; }
+    xSemaphoreTake(asset_service_lock, portMAX_DELAY);
+    if (!asset_player_snapshot(asset_service_snapshot, sizeof(asset_service_snapshot))) {
+        strcpy(asset_service_snapshot, "{\"error\":\"snapshot overflow\",\"entries\":[]}");
+    }
+    xSemaphoreGive(asset_service_lock);
+}
+int asset_service_init(void)
+{
+    asset_service_queue = xQueueCreate(4, sizeof(asset_service_request_t));
+    asset_service_done = xSemaphoreCreateBinary(); asset_service_lock = xSemaphoreCreateMutex();
+    if (!asset_service_queue || !asset_service_done || !asset_service_lock) { return -1; }
+    asset_service_refresh(); return 0;
+}
+int asset_service_upload_pending(void) { return atomic_load(&asset_service_pending); }
+size_t asset_service_json(char *out, size_t capacity)
+{
+    xSemaphoreTake(asset_service_lock, portMAX_DELAY);
+    int n = snprintf(out, capacity, "%s", asset_service_snapshot);
+    xSemaphoreGive(asset_service_lock);
+    return n > 0 && (size_t)n < capacity ? (size_t)n : 0;
+}
+void *asset_service_begin(void)
+{
+    asset_service_request_t r = {0}; r.operation = 1;
+    atomic_store(&asset_service_pending, 1);
+    xQueueSend(asset_service_queue, &r, portMAX_DELAY);
+    xSemaphoreTake(asset_service_done, portMAX_DELAY);
+    if (!asset_service_destination) { atomic_store(&asset_service_pending, 0); }
+    return asset_service_destination;
+}
+int asset_service_finish(uint32_t size, int cancel, uint32_t *crc, uint32_t *entries)
+{
+    asset_service_request_t r = {0}; r.operation = cancel ? 3U : 2U; r.size = size;
+    xQueueSend(asset_service_queue, &r, portMAX_DELAY); xSemaphoreTake(asset_service_done, portMAX_DELAY);
+    *crc = asset_service_crc; *entries = asset_service_entries;
+    return asset_service_result;
+}
+int asset_service_play(const char *id, uint32_t loops)
+{
+    if (asset_service_upload_pending()) { return 409; }
+    char pattern[80];
+    snprintf(pattern, sizeof(pattern), "\"id\":\"%s\",\"type\":", id);
+    xSemaphoreTake(asset_service_lock, portMAX_DELAY);
+    const char *entry = strstr(asset_service_snapshot, pattern);
+    unsigned type = entry ? (unsigned)(entry[strlen(pattern)] - '0') : 0;
+    const char *playable = entry ? strstr(entry, "\"playable\":true") : NULL;
+    const char *end = entry ? strchr(entry, '}') : NULL;
+    int valid = playable && end && playable < end && (type == ASSET_VIDEO || type == ASSET_ANIM);
+    xSemaphoreGive(asset_service_lock);
+    if (!valid) { return 404; }
+    asset_service_request_t r = {0}; r.operation = type == ASSET_VIDEO ? 4U : 5U; r.loops = loops;
+    strcpy(r.id, id);
+    return xQueueSend(asset_service_queue, &r, 0) == pdTRUE ? 202 : 409;
+}
+void asset_service_poll(void)
+{
+    if (!asset_service_queue) { return; }
+    asset_service_request_t r;
+    if (xQueueReceive(asset_service_queue, &r, 0) != pdTRUE) { return; }
+    if (r.operation == 1) {
+        asset_service_paused = lvport_asset_pause();
+        asset_service_destination = asset_service_paused < 0 ? NULL : asset_player_receive_begin();
+        asset_service_active = asset_service_destination != NULL;
+        asset_service_refresh(); xSemaphoreGive(asset_service_done);
+    } else if (r.operation == 2 || r.operation == 3) {
+        asset_service_crc = asset_service_entries = 0;
+        asset_service_result = r.operation == 2 && asset_service_active ?
+            asset_player_receive_finish(r.size, &asset_service_crc, &asset_service_entries) : ASSET_ERR_BOUNDS;
+        if (asset_service_active) { lvport_asset_return(asset_service_paused); }
+        asset_service_active = 0; asset_service_destination = NULL;
+        atomic_store(&asset_service_pending, 0);
+        asset_service_refresh(); xSemaphoreGive(asset_service_done);
+    } else {
+        /* Queued IDs belong to the source snapshot at acceptance. Uploads
+         * preempt them rather than accidentally playing a replacement ID. */
+        if (asset_service_upload_pending()) { return; }
+        char command[96];
+        if (r.operation == 4) { snprintf(command, sizeof(command), "ASSET PLAY %s %lu", r.id, (unsigned long)r.loops); }
+        else { snprintf(command, sizeof(command), "ASSET ANIM %s", r.id); }
+        (void)asset_player_command(command);
+        if (r.operation == 5) { (void)lvport_console_command("LV SCENE assets"); }
+        asset_service_refresh();
+    }
+}

@@ -1,12 +1,16 @@
 # F2/F2b firmware: built, host-measured; board confirmation pending
 
+The default A3 image now links station Wi-Fi and an HTTP pack uploader;
+see [wifi.md](wifi.md) for its memory/flash budgets, endpoints and reviewer
+procedure. `CC35_WIFI=0` builds the offline A2 variant described below.
+
 For the A2 asset additions, memory reservations, protocol and reviewer procedure,
 see [A2 asset playback](#a2-asset-playback). Earlier F1/F2 figures below are
 historical baselines.
 
 This application boots the shared LVGL 9.6 fan UI and contains a UART line
 console, ST7789 driver, LVGL comparison bench and F1 transport benchmark.
-No game, application Wi-Fi/network, audio,
+In the historical/offline variant no game, application Wi-Fi/network, audio,
 WAD, standalone state, raw/tune diagnostic or memory-controller uDMA path is
 linked. The proven TI boot packaging still includes TI's separate WSOC image;
 that is distinct from linking a Wi-Fi driver into the application map.
@@ -24,9 +28,9 @@ powershell -ExecutionPolicy Bypass -File scripts/flash.ps1 -DryRun
 The fixed configuration is board #2X, PSRAM=1, IS25WJ032F, OTA disabled,
 115200 baud. Tool locations are in `firmware/cc35xx/paths.mk`; environment
 variables or `-MakeVariables NAME=value` override tool paths. The board
-configuration is intentionally not selectable in F1. There is no need for
-the reference `configure-memory.ps1`: SysConfig already contains the one
-fixed proven configuration.
+configuration is intentionally fixed. A3's `configure-wifi.ps1` generates a
+worktree-local SysConfig input with the optional SDK kernel/crypto settings;
+the board pin/memory/signing template stays shared.
 
 The build wrapper validates that `build/` and `build/fw/` are regular directories
 inside this worktree before cleaning, and confines TEMP/TMP to `build/fw/temp`.

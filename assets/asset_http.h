@@ -1,0 +1,22 @@
+#ifndef ASSET_HTTP_H
+#define ASSET_HTTP_H
+#include "asset_pack.h"
+#define ASSET_HTTP_HEADERS 2048U
+typedef enum { ASSET_HTTP_PACK = 1, ASSET_HTTP_STATUS, ASSET_HTTP_PLAY } asset_http_route_t;
+typedef struct {
+    char header[ASSET_HTTP_HEADERS];
+    size_t used;
+    uint32_t length, loops;
+    char id[32];
+    asset_http_route_t route;
+    int ready, error;
+} asset_http_t;
+void asset_http_init(asset_http_t *request);
+/* Stops precisely after headers. Errors are HTTP status codes, never input text. */
+int asset_http_headers(asset_http_t *request, const void *data, size_t size,
+                       size_t *consumed, uint32_t capacity);
+typedef struct { uint8_t *data; uint32_t size, received; } asset_http_cursor_t;
+int asset_http_begin(asset_http_cursor_t *cursor, void *data, uint32_t capacity, uint32_t size);
+int asset_http_write(asset_http_cursor_t *cursor, const void *data, size_t size);
+asset_error_t asset_http_finish(asset_http_cursor_t *cursor, asset_pack_t *pack);
+#endif

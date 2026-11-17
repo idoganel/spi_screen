@@ -16,11 +16,15 @@ def audit():
     assert regions['TCM_DRAM_NON_SECURE']['size'] == 0xffff, 'Unexpected ET DTCM size'
     assert regions['PSRAM']['size'] == 8 * 1024 * 1024, 'Unexpected PSRAM size'
     assert regions['PSRAM']['used'] == 8 * 1024 * 1024, 'Asset reservation changed'
-    assert not re.search(r'(lwip|wifi_stack|wifi_host_driver|hostap|nimble|doom\w*|audio\w*)\.(?:a|obj)', text, re.I), 'Unwanted application objects'
+    wifi = bool(re.search(r'^\s*\.wifi_ram\s', text, re.M))
+    capacity = 8 * 1024 * 1024 - 4096 - (327680 if wifi else 0)
+    assert not re.search(r'(doom\w*|audio\w*)\.(?:a|obj)', text, re.I), 'Unwanted application objects'
+    if not wifi:
+        assert not re.search(r'(lwip|wifi_stack|wifi_host_driver|hostap|nimble)\.a', text, re.I), 'Wi-Fi in disabled build'
     # TI map's output section header may span a newline and contain a * marker.
     allocation = text.split('SECTION ALLOCATION MAP', 1)[1].split('GLOBAL SYMBOLS', 1)[0]
     sections = {}
-    for name in ('.dtcm_dma', '.internalRAM.bss', '.asset_flash', '.asset_psram'):
+    for name in ('.dtcm_dma', '.internalRAM.bss', '.asset_flash', '.asset_psram') + (('.wifi_ram', '.externalRAM.rtos_heap') if wifi else ()):
         match = re.search(re.escape(name) + r'\s+\*?\s*0\s+([0-9a-f]{8})\s+([0-9a-f]{8})', allocation)
         assert match, f'Missing section {name}'
         sections[name] = (int(match[1], 16), int(match[2], 16))
@@ -30,7 +34,25 @@ def audit():
         address, size = sections[name]
         assert region['origin'] <= address and address + size <= region['origin'] + region['size'], f'{name} misplaced'
     assert sections['.dtcm_dma'][1] == 32640, 'DTCM ping-pong size changed'
-    assert sections['.asset_psram'] == (0x60001000, 8 * 1024 * 1024 - 4096), 'PSRAM pack bounds'
+    assert sections['.asset_psram'] == (0x60001000, capacity), 'PSRAM pack bounds'
+    wifi_placements = {}
+    if wifi:
+        assert sections['.externalRAM.rtos_heap'] == (0x607b0000, 327680), 'Shared Wi-Fi heap overlaps pack'
+        assert sections['.asset_psram'][0] + capacity == 0x607b0000, 'PSRAM pack/heap boundary'
+        wifi_address, wifi_size = sections['.wifi_ram']
+        assert dmem['origin'] <= wifi_address and wifi_address + wifi_size <= dmem['origin'] + dmem['size'], 'Wi-Fi state must stay internal'
+        for symbol, minimum, pattern in (
+                ('ram_heap', 80095, r'\(\.common:ram_heap\)'),
+                ('g_hif_staging_buffer', 16384, r'hif\.obj\s+\(\.internalRAM\)')):
+            match = re.search(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+.*' + pattern, allocation, re.M)
+            assert match, f'Missing {symbol} memory evidence'
+            address, size = int(match[1], 16), int(match[2], 16)
+            assert size >= minimum and dmem['origin'] <= address and address + size <= dmem['origin'] + dmem['size'], f'{symbol} must be DMEM'
+            wifi_placements[symbol] = {'address': address, 'bytes': size}
+        assert 'TI_POSIX_FREERTOS_MEMORY_ENABLEADV' in (build / 'syscfg/ti_freertos_config.c').read_text(), 'malloc must share RTOS heap'
+        assert not re.search(r'\b(NVOCMP|NVS_init|HOSTwrite|HOSTgetenv)\b|C\$\$IO\$\$', text), 'Persistence/CIO unexpectedly linked'
+        assert 'wifi_hif_read' in text and 'wifi_xmem_read' in text and 'wifi_xmem_write' in text, 'CPU HIF bounce adapters missing'
+        assert regions['DRAM']['free'] >= 16384, 'Insufficient DMEM static margin'
     address, size = sections['.asset_flash']
     assert address % 32 == 0 and 0x14002400 <= address and address + size <= 0x14002400 + regions['FLASH']['size'], 'Flash pack placement'
     blob = re.search(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+asset_blob\.obj\s+\(\.asset_flash\)', allocation, re.M)
@@ -68,7 +90,7 @@ def audit():
     assert external['internal']['itcm'] == 32, 'Wrong CRAM size'
     rtos = (build / 'syscfg/FreeRTOSConfig.h').read_text()
     heap = re.search(r'#define\s+configTOTAL_HEAP_SIZE\s+\(\(size_t\)\((0x[0-9a-fA-F]+|\d+)\)\)', rtos)
-    assert heap and int(heap[1], 0) == 16384, 'Unexpected FreeRTOS heap reservation'
+    assert heap and int(heap[1], 0) == (327680 if wifi else 16384), 'Unexpected FreeRTOS heap reservation'
     swap = re.search(r'\b([0-9a-f]{8})\s+st7789_swap_inplace\b', text)
     assert swap and int(swap[1], 16) < 0x8000, 'Swap loop must run from CRAM'
     # Generated linker slot is authoritative for the fixed, OTA-disabled layout.
@@ -93,7 +115,8 @@ def audit():
               'app_slot_bytes': slot,
               'app_slot_headroom': slot - image_size,
               'asset_pack_bytes': pack_bytes,
-              'asset_psram_capacity': 8 * 1024 * 1024 - 4096,
+              'wifi': wifi, 'wifi_placements': wifi_placements,
+              'asset_psram_capacity': capacity,
               'signed_image_bytes': (build / 'toolbox/primary_vendor_image.sign.bin').stat().st_size,
               'lvgl_flash_bytes': sum(code + ro for name, (code, ro, rw) in modules.items() if name.startswith('lvgl_')),
               'font_flash_bytes': fonts,
@@ -101,7 +124,7 @@ def audit():
               'lvgl_pool_bytes': 65536, 'lvgl_stack_bytes': 12288, 'console_stack_bytes': 4096,
               'freertos_heap_bytes': int(heap[1], 0)}
     (build / 'memory.json').write_text(json.dumps(report, indent=2) + '\n')
-    print('A2 audit passed: flash blob, PSRAM pack bounds, shared DMA pairs, DMEM assets/pool/stack, image fits')
+    print('A3 audit passed: pack/heap bounds, internal DMA and Wi-Fi storage, channels, pool/stacks, signed image fits')
     print(json.dumps(report, indent=2))
 
 
