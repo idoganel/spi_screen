@@ -1,0 +1,6 @@
+build/
+*.pyc
+__pycache__/
+secrets/
+.vs/
+*.user
