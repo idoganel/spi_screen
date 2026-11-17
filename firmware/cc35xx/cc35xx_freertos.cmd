@@ -1,0 +1,97 @@
+/*
+ * Copyright (c) 2022-2026 Texas Instruments Incorporated
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ * * Redistributions of source code must retain the above copyright notice,
+ *   this list of conditions and the following disclaimer.
+ * * Redistributions in binary form must reproduce the above copyright notice,
+ *   this list of conditions and the following disclaimer in the documentation
+ *   and/or other materials provided with the distribution.
+ * * Neither the name of Texas Instruments Incorporated nor the names of its
+ *   contributors may be used to endorse or promote products derived from this
+ *   software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+/* Adapted from doom_cc35/SDK empty linker layout. ET PSRAM mode has 64 KiB
+ * nonsecure DTCM (SDK template length 0xffff) and 512 KiB internal DRAM. */
+#include "ti_build_linker.cmd.toolbox"
+--stack_size=2048
+--heap_size=0
+--entry_point resetISR
+--retain "*(.resetVecs)"
+--diag_suppress=10063,16011,16012
+--diag_remark=10068
+MEMORY
+{
+    FLASH_INT_VEC (RWX) : origin = 0x14000000, length = 0x2400
+    FLASH (RX) : origin = 0x14002400, length = build_linker_toolbox_FLASH_SIZE - 0x2400
+    CRAM (RWX) : origin = 0, length = 0x8000
+    TCM_DRAM_NON_SECURE (RW) : origin = 0x20000000, length = 0xffff
+    CONNECTIVITY_SHARED_MEM (RW) : origin = 0x28000000, length = 0x100
+    BOOT_REPORT_SHARED_MEM (RW) : origin = 0x28000100, length = 0xcb0
+    DRAM (RWX) : origin = 0x28000db0, length = 0x80000 - 0xdb0
+    PSRAM (RW) : origin = 0x60000000, length = build_linker_toolbox_PSRAM_SIZE
+    LOG_DATA (R) : origin = 0x90000000, length = 0x40000
+    LOG_PTR (R) : origin = 0x94000008, length = 0x40000
+}
+st7789_dtcm_begin = start(TCM_DRAM_NON_SECURE);
+st7789_dtcm_end = end(TCM_DRAM_NON_SECURE);
+st7789_dmem_begin = start(DRAM);
+st7789_dmem_end = end(DRAM);
+/* Ordered groups below export actual extents for the runtime MEM command. */
+SECTIONS
+{
+    GROUP {
+        .reserved: { . += 0x2000; } (NOLOAD)
+        .resetVecs: {} PALIGN(4)
+    } > FLASH_INT_VEC
+    .text : > FLASH PALIGN(4)
+    .text.__TI : { *(.text.__TI*) } > FLASH PALIGN(4)
+    .const : > FLASH PALIGN(4)
+    .constdata : > FLASH PALIGN(4)
+    .rodata : > FLASH PALIGN(4)
+    .binit : > FLASH PALIGN(4)
+    .cinit : > FLASH PALIGN(4)
+    .pinit : > FLASH PALIGN(4)
+    .init_array : > FLASH PALIGN(4)
+    .emb_text : > FLASH PALIGN(4)
+    .boot_report_shared_section: { _Boot_report_address = start(BOOT_REPORT_SHARED_MEM); } > BOOT_REPORT_SHARED_MEM, type = NOLOAD
+    .connectivity_shared_status_section : {} > CONNECTIVITY_SHARED_MEM, type = NOINIT
+    .ramVecs : > CRAM, type = NOLOAD, ALIGN(512)
+    .TI.ramfunc : {} load=FLASH, run=CRAM, table(BINIT)
+    GROUP {
+        .dtcm_dma : {} type = NOINIT, ALIGN(32)
+        .bss : {} ALIGN(4)
+        .data : {} ALIGN(4)
+    } > TCM_DRAM_NON_SECURE, RUN_END(st7789_dtcm_alloc_end)
+    GROUP {
+        .internalRAM : {} ALIGN(4)
+        .internalRAM.bss : { *(.internalRAM.bss*) } ALIGN(32)
+        .internalRAM.data : {} ALIGN(4)
+        .sysmem : {}
+        .cio : {}
+        .ARM.exidx : {}
+        .vtable : {}
+        .args : {}
+        .stack : {} ALIGN(8)
+    } > DRAM, RUN_END(st7789_dmem_alloc_end)
+    .externalRAM : > PSRAM
+    .externalRAM.bss : > PSRAM
+    .externalRAM.data : > PSRAM
+    .log_data : > LOG_DATA, type = COPY
+    .log_ptr : { *(.log_ptr*) } > LOG_PTR ALIGN(4), type = COPY
+}

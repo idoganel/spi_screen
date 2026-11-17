@@ -1,0 +1,73 @@
+// @cliArgs --board /ti/boards/LP_EM_CC35X1ET --rtos freertos
+// Kernel configuration and board bindings follow SDK empty and uart2echo.
+system.getScript("kernel_config_release.syscfg.js");
+var Power = scripting.addModule("/ti/drivers/Power");
+var GPIO = scripting.addModule("/ti/drivers/GPIO");
+[["LED_RED", "CONFIG_LED_RED"], ["LED_GREEN", "CONFIG_LED_GREEN"],
+ ["LED_BLUE", "CONFIG_LED_BLUE"]].forEach(function (led) {
+    var gpio = GPIO.addInstance();
+    gpio.$hardware = system.deviceData.board.components[led[0]];
+    gpio.$name = led[1];
+});
+var UART2 = scripting.addModule("/ti/drivers/UART2");
+var uart = UART2.addInstance();
+uart.$hardware = system.deviceData.board.components.XDS110UART;
+uart.$name = "CONFIG_UART_CONSOLE";
+// Commands are short; the console runs at 115200 baud.
+uart.rxRingBufferSize = 256;
+// Reserve channel 11 (reference chip-limit #6), even without a radio driver.
+uart.uart.dmaTxChannel.$assign = "DMA_CH2";
+uart.uart.dmaRxChannel.$assign = "DMA_CH3";
+
+// Avoid LP_SPI1's POCI=GPIO15: the soldered panel uses GPIO15 for DC.
+var SPI = scripting.addModule("/ti/drivers/SPI");
+var lcd_spi = SPI.addInstance();
+lcd_spi.$name = "CONFIG_SPI_LCD";
+lcd_spi.mode = "Four Pin CS Active Low";
+lcd_spi.spi.$assign = "SPI1";
+// Reserve 11 for the Wi-Fi library even in images built without Wi-Fi.
+lcd_spi.spi.dmaTxChannel.$assign = "DMA_CH0";
+lcd_spi.spi.dmaRxChannel.$assign = "DMA_CH1";
+lcd_spi.spi.sclkPin.$assign = "boosterpack.8";
+lcd_spi.spi.picoPin.$assign = "boosterpack.13";
+lcd_spi.spi.pociPin.$assign = "boosterpack.9";
+lcd_spi.spi.csnPin.$assign = "boosterpack.12";
+// These deliberately replace the board component's default pin ownership.
+["sclkPin", "picoPin", "pociPin", "csnPin"].forEach(function (pin) {
+    scripting.suppress("Connected to hardware.*", lcd_spi.spi, pin);
+});
+// RES moved from BP.25 (GPIO4): on the LaunchPad that header pin is the ADC4
+// buffer path, so GPIO4 can't drive it (measured 0.9 V on board #1X).
+// BP.3 = GPIO18 is routed straight to the CC35.
+[["CONFIG_LCD_DC", "boosterpack.11"],
+ ["CONFIG_LCD_RES", "boosterpack.3"]].forEach(function (pin) {
+    var gpio = GPIO.addInstance();
+    gpio.$name = pin[0];
+    gpio.mode = "Output";
+    gpio.initialOutputState = "High";
+    gpio.gpioPin.$assign = pin[1];
+    scripting.suppress("Connected to hardware.*", gpio, "gpioPin");
+});
+
+var memory = scripting.addModule("/ti/memoryconfig/MemoryConfigurator/Mem_cfg");
+memory.flash_device_type = "IS25WJ032F";
+memory.flash_device_size = 4;
+memory.ota = false;
+// Proven board #2X ET configuration; application does not use PSRAM.
+memory.psram_type = "STACKED_PSRAM_AP_8M";
+
+var action = scripting.addModule("/ti/vendorutils/Action/ActionReq");
+action.activation_type = "sdk_example_key";
+action.fuse_programming_instruction_update = false;
+action.flash_factory_reset = false;
+action.protected_storage = false;
+action.tbl_image_rollback_enabled = false;
+action.wsoc_image_rollback_enabled = false;
+action.vendor_image_rollback_enabled = false;
+action.vendor_bl3_rollback_enabled = false;
+// Permit a later authenticated nonsecure CCS attach; no validation bypasses.
+action.debug_bypass_enable = true;
+action.full_open_vendors_all_ns_debug = true;
+
+var rtos = scripting.addModule("/freertos/FreeRTOS");
+rtos.heapSize = 16384;

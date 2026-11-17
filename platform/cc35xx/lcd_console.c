@@ -1,0 +1,88 @@
+#include "lcd_console.h"
+#include "lcd_test.h"
+#include "st7789.h"
+#include "bringup.h"
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void lcd_console_help(void)
+{
+    cc35_console_write("HELP | MEM | LCD INIT | LCD TEST | LCD FILL <rgb565hex>\r\n"
+        "LCD SRC dmem16|dtcm8|dtcm8c | LCD BENCH [frames=30,1..1000]\r\n"
+        "LCD MADCTL <hex> | LCD INVERT 0|1 | LCD OFFSET <x> <y>\r\n"
+        "LCD SPEED <hz=100000..40000000>\r\n");
+}
+
+static int lcd_console_number(const char *text, int base, unsigned maximum, unsigned *value)
+{
+    char *end;
+    unsigned long n;
+    if (!text || !isxdigit((unsigned char)*text)) { return -1; }
+    n = strtoul(text, &end, base);
+    if (*end || n > maximum) { return -1; }
+    *value = (unsigned)n;
+    return 0;
+}
+
+void lcd_console_command(char *line)
+{
+    char *args[6], *token;
+    unsigned argc = 0, a = 0, b = 0;
+    int status = -1;
+    char report[192];
+    const st7789_config_t *current = st7789_current_panel();
+    st7789_config_t config = current ? *current : st7789_panel_240x240;
+    for (char *p = line; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
+    for (token = strtok(line, " \t"); token && argc < 6; token = strtok(NULL, " \t")) {
+        args[argc++] = token;
+    }
+    if (!argc) { return; }
+    if (argc == 1 && strcmp(args[0], "HELP") == 0) { lcd_console_help(); return; }
+    if (argc == 1 && strcmp(args[0], "MEM") == 0) { cc35_memory_report(); return; }
+    if (argc >= 2 && strcmp(args[0], "LCD") == 0) {
+        if (argc == 2 && strcmp(args[1], "INIT") == 0) {
+            status = st7789_init(&st7789_panel_240x240);
+        } else if (argc == 2 && strcmp(args[1], "TEST") == 0) {
+            status = lcd_test_draw(LCD_TEST_DMEM16);
+        } else if (argc == 3 && strcmp(args[1], "FILL") == 0 &&
+                   lcd_console_number(args[2], 16, 65535, &a) == 0) {
+            status = st7789_fill((uint16_t)a);
+        } else if (argc == 3 && strcmp(args[1], "SRC") == 0) {
+            const char *names[] = {"DMEM16", "DTCM8", "DTCM8C"};
+            for (unsigned mode = 0; mode < 3; ++mode) {
+                if (strcmp(args[2], names[mode]) == 0) { status = lcd_test_draw((lcd_test_source_t)mode); }
+            }
+        } else if ((argc == 2 || argc == 3) && strcmp(args[1], "BENCH") == 0) {
+            a = 30;
+            if (argc == 2 || lcd_console_number(args[2], 10, 1000, &a) == 0) { status = lcd_test_bench(a); }
+        } else if (argc == 3 && strcmp(args[1], "SPEED") == 0 &&
+                   lcd_console_number(args[2], 10, 40000000, &a) == 0) {
+            status = st7789_set_spi_hz(a);
+        } else if (argc == 3 && strcmp(args[1], "MADCTL") == 0 &&
+                   lcd_console_number(args[2], 16, 255, &a) == 0) {
+            config.madctl = (uint8_t)a;
+            status = st7789_init(&config);
+        } else if (argc == 3 && strcmp(args[1], "INVERT") == 0 &&
+                   lcd_console_number(args[2], 10, 1, &a) == 0) {
+            config.invert = (uint8_t)a;
+            status = st7789_init(&config);
+        } else if (argc == 4 && strcmp(args[1], "OFFSET") == 0 &&
+                   lcd_console_number(args[2], 10, 320, &a) == 0 &&
+                   lcd_console_number(args[3], 10, 320, &b) == 0) {
+            config.x_offset = (uint16_t)a;
+            config.y_offset = (uint16_t)b;
+            status = st7789_init(&config);
+        }
+    }
+    current = st7789_current_panel();
+    if (status || !current) {
+        cc35_console_write("ERROR invalid command/parameters or LCD transfer failed; HELP / LCD INIT\r\n");
+        return;
+    }
+    snprintf(report, sizeof(report), "LCD OK 240x240 madctl=%02x invert=%u offset=%u,%u actual_hz=%lu switch_us=%lu\r\n",
+        current->madctl, current->invert, current->x_offset, current->y_offset,
+        (unsigned long)st7789_actual_hz(), (unsigned long)st7789_switch_us());
+    cc35_console_write(report);
+}

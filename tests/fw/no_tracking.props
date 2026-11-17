@@ -1,0 +1,7 @@
+<Project>
+  <ItemDefinitionGroup>
+    <ClCompile><MinimalRebuildFromTracking>false</MinimalRebuildFromTracking></ClCompile>
+    <Lib><MinimalRebuildFromTracking>false</MinimalRebuildFromTracking></Lib>
+    <Link><MinimalRebuildFromTracking>false</MinimalRebuildFromTracking></Link>
+  </ItemDefinitionGroup>
+</Project>
