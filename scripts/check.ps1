@@ -119,6 +119,11 @@ finally {
     }
     Pop-Location
 }
+if ($exit_code -eq 0) {
+    # Firmware's platform-independent helpers have their own standalone CTest project.
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test-fw-host.ps1')
+    if ($LASTEXITCODE -ne 0) { $exit_code = 1; Write-Host 'CHECK error: firmware host tests failed' }
+}
 if ($exit_code -eq 0) { Write-Host "CHECK PASS ($Config, Win32; our sources /W4 /WX)" }
 else { Write-Host 'CHECK FAIL' }
 exit $exit_code
