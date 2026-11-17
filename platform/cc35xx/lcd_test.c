@@ -1,0 +1,99 @@
+/* Adapted from doom_cc35 lcd_test.c band rendering/Power policy handling. */
+#include "lcd_test.h"
+#include "st7789.h"
+#include "bringup.h"
+#include "prof.h"
+#include <stdio.h>
+#include <ti/drivers/Power.h>
+
+#define LCD_TEST_ROWS ST7789_BAND_ROWS
+#define LCD_TEST_PIXELS ST7789_BAND_PIXELS
+static uint16_t lcd_test_dmem[2][LCD_TEST_PIXELS]
+    __attribute__((section(".internalRAM.bss.bands"), aligned(32)));
+static uint16_t lcd_test_dtcm[2][LCD_TEST_PIXELS]
+    __attribute__((section(".dtcm_dma"), aligned(32)));
+
+const char *lcd_test_source_name(lcd_test_source_t source)
+{
+    static const char *names[] = {"dmem16", "dtcm8", "dtcm8c"};
+    return names[source];
+}
+
+static int lcd_test_frame(lcd_test_source_t source, int gradient,
+                          uint64_t *render_cycles, uint64_t *swap_cycles)
+{
+    unsigned band = 0;
+    if (st7789_set_window(0, 0, ST7789_WIDTH, ST7789_HEIGHT) != 0) { return -1; }
+    for (unsigned y0 = 0; y0 < ST7789_HEIGHT; y0 += LCD_TEST_ROWS, ++band) {
+        unsigned rows = ST7789_HEIGHT - y0;
+        uint16_t *out = source == LCD_TEST_DMEM16 ? lcd_test_dmem[band & 1u] : lcd_test_dtcm[band & 1u];
+        uint32_t start;
+        if (rows > LCD_TEST_ROWS) { rows = LCD_TEST_ROWS; }
+        start = prof_cycles();
+        for (unsigned y = 0; y < rows; ++y) {
+            for (unsigned x = 0; x < ST7789_WIDTH; ++x) {
+                uint16_t color = st7789_test_pixel(x, y0 + y, gradient);
+                /* Model a renderer writing wire order directly, without a
+                 * separate buffer pass, for the dtcm8 path. */
+                out[y * ST7789_WIDTH + x] = source == LCD_TEST_DTCM8 ?
+                    (uint16_t)((color << 8) | (color >> 8)) : color;
+            }
+        }
+        *render_cycles += prof_cycles() - start;
+        if (source == LCD_TEST_DTCM8C) {
+            start = prof_cycles();
+            st7789_swap_inplace(out, rows * ST7789_WIDTH);
+            *swap_cycles += prof_cycles() - start;
+        }
+        /* The other buffer is still in flight during render/swap above.
+         * Drain before submitting: one SDK transaction at a time. */
+        if (st7789_wait() != 0 || st7789_write_async(out, rows * ST7789_WIDTH,
+                source == LCD_TEST_DMEM16 ? ST7789_ORDER_NATIVE : ST7789_ORDER_WIRE) != 0) {
+            (void)st7789_wait();
+            return -1;
+        }
+    }
+    return st7789_wait();
+}
+
+int lcd_test_draw(lcd_test_source_t source)
+{
+    uint64_t render = 0, swap = 0;
+    return lcd_test_frame(source, 0, &render, &swap);
+}
+
+int lcd_test_bench(unsigned frames)
+{
+    char line[256];
+    bool policy;
+    int status = 0;
+    if (frames == 0 || frames > 1000 || prof_hz() == 0) { return -1; }
+    /* Tickless idle/power sleep would invalidate SysTick/DWT while waiting
+     * for DMA. Restore the original policy on both success and failure. */
+    policy = Power_disablePolicy();
+    cc35_delay_ms(2);
+    for (unsigned mode = 0; mode < 3 && status == 0; ++mode) {
+        uint64_t total = 0, render = 0, swap = 0, switches = 0;
+        for (unsigned frame = 0; frame < frames; ++frame) {
+            uint32_t start = prof_cycles();
+            status = lcd_test_frame((lcd_test_source_t)mode, 1, &render, &swap);
+            total += prof_cycles() - start;
+            switches += st7789_switch_us();
+            if (status != 0) { break; }
+        }
+        if (status == 0) {
+            uint32_t us = (uint32_t)(total * 1000000u / prof_hz() / frames);
+            uint32_t rate = us ? (uint32_t)(UINT64_C(115200000) / us) : 0;
+            snprintf(line, sizeof(line),
+                "BENCH %s frames=%u band_rows=%u frame_us=%lu MB/s=%lu.%03lu render_us=%lu swap_us=%lu switch_us=%lu actual_hz=%lu\r\n",
+                lcd_test_source_name((lcd_test_source_t)mode), frames, LCD_TEST_ROWS,
+                (unsigned long)us, (unsigned long)(rate / 1000u), (unsigned long)(rate % 1000u),
+                (unsigned long)(render * 1000000u / prof_hz() / frames),
+                (unsigned long)(swap * 1000000u / prof_hz() / frames),
+                (unsigned long)(switches / frames), (unsigned long)st7789_actual_hz());
+            cc35_console_write(line);
+        }
+    }
+    if (policy) { Power_enablePolicy(); }
+    return status;
+}

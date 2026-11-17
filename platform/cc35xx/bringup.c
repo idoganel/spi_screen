@@ -1,0 +1,90 @@
+/* Adapted from doom_cc35 bringup.c: one task and DMEM-staged UART I/O. */
+#include "bringup.h"
+#include <stdio.h>
+#include <string.h>
+#include <FreeRTOS.h>
+#include <task.h>
+#include <ti/drivers/Board.h>
+#include <ti/drivers/GPIO.h>
+#include <ti/drivers/UART2.h>
+#include "ti_drivers_config.h"
+
+static UART2_Handle cc35_uart;
+static char cc35_tx[256] __attribute__((section(".internalRAM.bss"), aligned(4)));
+static uint8_t cc35_rx __attribute__((section(".internalRAM.bss"), aligned(4)));
+extern unsigned char st7789_dtcm_begin[], st7789_dtcm_end[], st7789_dtcm_alloc_end[];
+extern unsigned char st7789_dmem_begin[], st7789_dmem_end[], st7789_dmem_alloc_end[];
+
+static void cc35_fail(void)
+{
+    GPIO_write(CONFIG_LED_RED, CONFIG_GPIO_LED_ON);
+    taskDISABLE_INTERRUPTS();
+    for (;;) { }
+}
+
+void cc35_start(void (*task)(void *))
+{
+    Board_init();
+    GPIO_init();
+    if (xTaskCreate(task, "lcd_console", 4096 / sizeof(StackType_t), NULL, 1, NULL) != pdPASS) {
+        cc35_fail();
+    }
+    vTaskStartScheduler();
+    cc35_fail();
+}
+
+void cc35_console_init(void)
+{
+    UART2_Params params;
+    UART2_Params_init(&params);
+    params.baudRate = 115200;
+    params.writeMode = UART2_Mode_BLOCKING;
+    params.readMode = UART2_Mode_NONBLOCKING;
+    cc35_uart = UART2_open(CONFIG_UART_CONSOLE, &params);
+    if (cc35_uart == NULL) { cc35_fail(); }
+    UART2_rxEnable(cc35_uart);
+}
+
+void cc35_console_write(const char *text)
+{
+    size_t remaining = strlen(text);
+    while (remaining) {
+        size_t n = remaining < sizeof(cc35_tx) ? remaining : sizeof(cc35_tx);
+        size_t sent = 0;
+        memcpy(cc35_tx, text, n);
+        if (UART2_write(cc35_uart, cc35_tx, n, &sent) != UART2_STATUS_SUCCESS || sent == 0) {
+            cc35_fail();
+        }
+        text += sent;
+        remaining -= sent;
+    }
+}
+
+int cc35_console_read(uint8_t *byte)
+{
+    size_t count = 0;
+    (void)UART2_read(cc35_uart, &cc35_rx, 1, &count);
+    if (count) { *byte = cc35_rx; }
+    return count != 0;
+}
+
+void cc35_delay_ms(uint32_t ms)
+{
+    /* An extra tick covers the partial first tick of hardware reset delays. */
+    vTaskDelay(pdMS_TO_TICKS(ms) + 1);
+}
+
+void cc35_memory_report(void)
+{
+    char text[240];
+    uintptr_t dtcm_used = (uintptr_t)st7789_dtcm_alloc_end - (uintptr_t)st7789_dtcm_begin;
+    uintptr_t dmem_used = (uintptr_t)st7789_dmem_alloc_end - (uintptr_t)st7789_dmem_begin;
+    snprintf(text, sizeof(text),
+        "MEM DTCM used=%lu free=%lu DMEM used=%lu free=%lu heap_free=%lu heap_min=%lu\r\n",
+        (unsigned long)dtcm_used,
+        (unsigned long)((uintptr_t)st7789_dtcm_end - (uintptr_t)st7789_dtcm_alloc_end),
+        (unsigned long)dmem_used,
+        (unsigned long)((uintptr_t)st7789_dmem_end - (uintptr_t)st7789_dmem_alloc_end),
+        (unsigned long)xPortGetFreeHeapSize(), (unsigned long)xPortGetMinimumEverFreeHeapSize());
+    cc35_console_write(text);
+}
