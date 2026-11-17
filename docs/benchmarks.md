@@ -267,3 +267,27 @@ ISR time can be charged to idle). Full must remain eight bands/115200 B per
 frame, below the 43.4 FPS wire ceiling. Require errors=0, positive pool/heap
 free space, pool high-water below 65536 and LVGL stack minimum free >=1024 B.
 Record timing/idle and runtime memory before accepting the board result.
+
+## F2b board confirmation (2026-11-17, board #2X, normal build, `LV BENCH 10`)
+
+| Demo | Mode | FPS | render µs | wait µs | swap µs | LVGL busy | system idle |
+|---|---|---:|---:|---:|---:|---:|---:|
+| sweep | dtcm8s | 61.9 | 7,597 | 958 | 0 | 64.4% | 37% |
+| sweep | dtcm8c | 61.8 | 7,575 | 962 | 145 | 65.1% | 37% |
+| sweep | dmem16 | 60.7 | 7,877 | 929 | 0 | 68.9% | 32% |
+| realistic | dtcm8s | 51.0 | 4,356 | 526 | 0 | 25.6% | 77% |
+| realistic | dtcm8c | 51.0 | 4,354 | 526 | 44 | 25.8% | 76% |
+| realistic | dmem16 | 50.9 | 4,459 | 515 | 0 | 27.5% | 73% |
+
+Sweep render 12,313 → 7,597 µs/frame (**−38%**, host predicted −37.5%); FPS is
+now at the 16 ms `LV_DEF_REFR_PERIOD` cap (62.5). Realistic leaves **77% of
+the CPU idle**. Runtime: pool high-water 8,032 B, LVGL stack min free 8,624 /
+12,288 B, DTCM free 11,707 B, errors 0.
+
+`LV PROF 10` on the board (LV_PROF=1 build) still shows `lv_draw_arc` at
+~2.8 ms/frame inclusive in **realistic** mode, where the arc value changes only
+once a second: the spinning fan icon sits over the arc's area, so the arc is
+re-rendered under it every frame. `lv_obj_redraw` self time (~2.5 ms sweep,
+~1.2 ms realistic) is LVGL object/style overhead. Both are candidates if more
+idle CPU is needed (e.g. move the icon off the arc, or give it an opaque
+backing like the text island).
