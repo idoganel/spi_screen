@@ -83,3 +83,26 @@ signals are in VIO1; keep the ET's VIO2/PSRAM supply and LCD wiring as above.
 Four phase transitions produce one detent. If rotation feels reversed, swap
 A/B while unpowered. Filter efficacy, detents and polarity still need board
 confirmation; the driver does not claim to detect a disconnected encoder.
+
+## Panel: Adafruit 1.54" 240x240 ST7789 (product 3787) — verified 2026-11-18
+
+Breakout silkscreen (left to right on the header): `Lite CCS D/C RST TCS SI SO SCK Gnd 3v3 Vin`.
+It has its own 3.3 V LDO and a 3/5 V level shifter.
+
+| Breakout pin | LaunchPad | CC35 GPIO | Notes |
+|---|---|---|---|
+| Vin | BP.1 (3V3) | — | |
+| Gnd | BP.20 | — | |
+| SCK | BP.8 | GPIO14 | spi1_clk |
+| SI | BP.13 | GPIO13 | spi1_mosi |
+| TCS | BP.12 | GPIO12 | spi1_cs1 |
+| D/C | BP.11 | GPIO15 | |
+| RST | BP.3 | GPIO18 | |
+| Lite | not connected | — | pulled high on the breakout: backlight on (H1: PWM later) |
+| SO (MISO) | **not connected** | — | 3.3 V output; the firmware's POCI is GPIO33 on the 1.8 V VIO2 bank |
+| CCS (SD CS), 3v3 (LDO out) | not connected | — | |
+
+Panel settings confirmed with `LCD TEST` on board #2X: MADCTL `0x00`,
+inversion ON, offsets 0/0, SPI mode 0 at 40 MHz (the firmware defaults).
+Colour bars red/green/blue/white/black and border correct; fan UI upright.
+Phone photos make the dark UI look washed out; the panel itself is fine.
