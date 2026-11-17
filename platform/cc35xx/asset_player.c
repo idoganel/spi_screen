@@ -1,0 +1,332 @@
+#include "asset_player.h"
+#include "asset_runtime.h"
+#include "asset_video.h"
+#include "asset_anim.h"
+#include "asset_playback.h"
+#include "bringup.h"
+#include "lcd_buffers.h"
+#include "lvport.h"
+#include "prof.h"
+#include "st7789.h"
+#include "ui_assets.h"
+#include <ctype.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <FreeRTOS.h>
+#include <task.h>
+
+#define ASSET_FRAME_CAPACITY (120U * 120U * 3U)
+extern const uint8_t asset_flash_begin[], asset_flash_end[];
+static uint8_t asset_player_psram[ASSET_PSRAM_CAPACITY]
+    __attribute__((section(".asset_psram"), aligned(4096)));
+static uint8_t asset_player_pixels[ASSET_FRAME_CAPACITY]
+    __attribute__((section(".internalRAM.bss.assets"), aligned(32)));
+static uint8_t asset_player_still[ASSET_FRAME_CAPACITY]
+    __attribute__((section(".internalRAM.bss.assets"), aligned(32)));
+static asset_wire_t asset_player_wire __attribute__((section(".internalRAM.bss.assets")));
+static uint8_t asset_player_input[512] __attribute__((section(".internalRAM.bss.assets")));
+static asset_pack_t asset_player_flash, asset_player_ram;
+static asset_entry_t asset_player_animation;
+static asset_anim_t asset_player_decoder;
+static int asset_player_initialized, asset_player_in_ram;
+static char asset_player_id[32];
+static uint32_t asset_player_anim_errors;
+
+const char *asset_player_source(void) { return asset_player_in_ram ? "psram" : "flash"; }
+static asset_pack_t *asset_player_pack(void)
+{
+    if (!asset_player_initialized) {
+        asset_player_initialized = 1;
+        asset_error_t error = asset_pack_open(&asset_player_flash, asset_flash_begin,
+            (size_t)((uintptr_t)asset_flash_end - (uintptr_t)asset_flash_begin));
+        if (error) { cc35_console_write("ASSET ERROR embedded pack invalid\r\n"); }
+    }
+    return asset_player_in_ram ? &asset_player_ram : &asset_player_flash;
+}
+
+static uint64_t asset_player_us(uint64_t cycles) { return cycles * 1000000U / prof_hz(); }
+static uint32_t asset_player_ms(void) { return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS; }
+
+static void asset_player_list(void)
+{
+    asset_pack_t *pack = asset_player_pack();
+    char text[256];
+    snprintf(text, sizeof(text), "ASSET LIST src=%s bytes=%lu entries=%lu psram_base=0x%08lx capacity=%u valid=%u anim_errors=%lu\r\n",
+        asset_player_source(), (unsigned long)pack->size, (unsigned long)pack->count,
+        (unsigned long)(uintptr_t)asset_player_psram, ASSET_PSRAM_CAPACITY,
+        asset_player_ram.count != 0, (unsigned long)asset_player_anim_errors);
+    cc35_console_write(text);
+    for (uint32_t i = 0; i < pack->count; ++i) {
+        asset_entry_t e;
+        asset_pack_entry(pack, i, &e);
+        uint32_t codecs[3] = {0}, payload = 0;
+        for (uint32_t f = 0; f < e.frames; ++f) {
+            for (uint32_t b = 0; b < e.blocks_per_frame; ++b) {
+                asset_block_t block;
+                asset_entry_block(&e, f, b, &block);
+                ++codecs[block.codec]; payload += block.size;
+            }
+        }
+        snprintf(text, sizeof(text), "%s type=%s %lux%lu frames=%lu fps=%lu/%lu format=%lu version=%lu packed=%lu raw=%lu payload=%lu skip/lz4/raw=%lu/%lu/%lu\r\n",
+            e.name, e.type == ASSET_VIDEO ? "VIDEO" : e.type == ASSET_ANIM ? "ANIM" : "IMAGE",
+            (unsigned long)e.width, (unsigned long)e.height, (unsigned long)e.frames,
+            (unsigned long)e.fps_num, (unsigned long)e.fps_den, (unsigned long)e.format,
+            (unsigned long)e.version, (unsigned long)e.size, (unsigned long)(e.frame_bytes * e.frames),
+            (unsigned long)payload, (unsigned long)codecs[0], (unsigned long)codecs[1], (unsigned long)codecs[2]);
+        cc35_console_write(text);
+    }
+}
+
+static int asset_player_copy(void)
+{
+    (void)asset_player_pack();
+    if (!asset_player_flash.count || asset_player_flash.size > sizeof(asset_player_psram)) { return -1; }
+    memset(&asset_player_ram, 0, sizeof(asset_player_ram));
+    uint32_t start = prof_cycles();
+    memcpy(asset_player_psram, asset_player_flash.data, asset_player_flash.size);
+    uint32_t elapsed = prof_cycles() - start;
+    asset_error_t error = asset_pack_open(&asset_player_ram, asset_player_psram, asset_player_flash.size);
+    char text[160];
+    uint64_t us = asset_player_us(elapsed);
+    snprintf(text, sizeof(text), "ASSET COPY %s bytes=%lu copy_us=%llu MB/s=%lu.%03lu psram_valid=%u\r\n",
+        asset_error_string(error), (unsigned long)asset_player_flash.size, (unsigned long long)us,
+        (unsigned long)(us ? asset_player_flash.size / us : 0),
+        (unsigned long)(us ? (uint64_t)asset_player_flash.size * 1000 / us % 1000 : 0), !error);
+    cc35_console_write(text);
+    return error ? -1 : 0;
+}
+
+static uint32_t asset_player_clock(void *context) { (void)context; return prof_cycles(); }
+static int asset_player_wait(void *context) { (void)context; return st7789_wait(); }
+static int asset_player_send(void *context, unsigned band, const void *pixels, uint32_t bytes)
+{
+    (void)context;
+    return st7789_set_window(0, (uint16_t)(band * ASSET_BAND_ROWS), 240,
+        (uint16_t)(band == 7 ? 2 : ASSET_BAND_ROWS)) ||
+        st7789_write_async(pixels, bytes / 2, ST7789_ORDER_WIRE);
+}
+
+static int asset_player_play(const char *id, uint32_t loops)
+{
+    asset_entry_t e;
+    if (!prof_hz() || asset_pack_find(asset_player_pack(), id, &e) || e.type != ASSET_VIDEO ||
+        lcd_buffers_claim(LCD_BUFFERS_BENCH)) { return -1; }
+    uint64_t decode = 0, wait = 0, clock = 0, decoded = 0, sent = 0, compressed = 0;
+    uint32_t maximum = 0, frames = 0, late = 0, errors = 0, previous = prof_cycles();
+    asset_pipeline_t pipeline;
+    asset_pipeline_begin(&pipeline);
+    asset_playback_io_t io = {{(uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, 0, 0),
+                              (uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, 0, 1)},
+        asset_player_clock, asset_player_wait, asset_player_send, NULL};
+    for (uint32_t loop = 0; loop < loops && !errors; ++loop) {
+        asset_video_t video;
+        asset_video_begin(&video, &e);
+        for (uint32_t f = 0; f < e.frames && !errors; ++f) {
+            asset_playback_frame_t stats;
+            if (asset_playback_frame(&video, &pipeline, &io, &stats)) { ++errors; }
+            wait += stats.wait; decode += stats.decode;
+            compressed += stats.compressed; decoded += stats.decoded; sent += stats.sent;
+            if (stats.decode > maximum) { maximum = stats.decode; }
+            if (errors) { break; }
+            ++frames;
+            uint32_t now = prof_cycles();
+            clock += (uint32_t)(now - previous); previous = now;
+            uint64_t deadline = asset_frame_deadline(frames, e.fps_num, e.fps_den);
+            if (asset_player_us(clock) > deadline) { ++late; }
+            while (asset_player_us(clock) < deadline) {
+                uint64_t remaining = deadline - asset_player_us(clock);
+                if (remaining > 2000) { vTaskDelay(pdMS_TO_TICKS((uint32_t)(remaining / 1000 - 1))); }
+                now = prof_cycles(); clock += (uint32_t)(now - previous); previous = now;
+            }
+            taskYIELD();
+        }
+    }
+    (void)st7789_wait();
+    lcd_buffers_release(LCD_BUFFERS_BENCH);
+    uint64_t us = asset_player_us(clock);
+    uint32_t fps = us ? (uint32_t)((uint64_t)frames * 1000000000U / us) : 0;
+    char text[512];
+    snprintf(text, sizeof(text), "ASSET PLAY %s src=%s frames=%lu target_fps=%lu/%lu achieved_fps=%lu.%03lu late=%lu decode_us_avg=%llu decode_us_max=%llu spi_wait_us/frame=%llu decoded_bytes/frame=%llu sent_bytes/frame=%llu compressed_bytes/frame=%llu elapsed_us=%llu errors=%lu\r\n",
+        e.name, asset_player_source(), (unsigned long)frames, (unsigned long)e.fps_num, (unsigned long)e.fps_den,
+        (unsigned long)(fps / 1000), (unsigned long)(fps % 1000), (unsigned long)late,
+        (unsigned long long)(frames ? asset_player_us(decode) / frames : 0),
+        (unsigned long long)asset_player_us(maximum), (unsigned long long)(frames ? asset_player_us(wait) / frames : 0),
+        (unsigned long long)(frames ? decoded / frames : 0), (unsigned long long)(frames ? sent / frames : 0),
+        (unsigned long long)(frames ? compressed / frames : 0), (unsigned long long)us, (unsigned long)errors);
+    cc35_console_write(text);
+    return errors ? -1 : 0;
+}
+
+static int asset_player_provide(void *context, uint32_t frame)
+{
+    (void)context;
+    asset_error_t error = asset_anim_decode(&asset_player_decoder, frame, asset_player_pixels, sizeof(asset_player_pixels));
+    if (error) { ++asset_player_anim_errors; }
+    return error == ASSET_OK;
+}
+
+static void asset_player_descriptor(lv_image_dsc_t *d, const asset_entry_t *e, const uint8_t *data)
+{
+    memset(d, 0, sizeof(*d));
+    d->header.magic = LV_IMAGE_HEADER_MAGIC;
+    d->header.cf = e->format == ASSET_RGB565A8 ? LV_COLOR_FORMAT_RGB565A8 : LV_COLOR_FORMAT_RGB565;
+    d->header.w = e->width; d->header.h = e->height; d->header.stride = e->width * 2;
+    d->data_size = e->frame_bytes; d->data = data;
+}
+
+int asset_player_scene(lv_display_t *display)
+{
+    asset_pack_t *pack = asset_player_pack();
+    asset_entry_t e;
+    int found = asset_player_id[0] && !asset_pack_find(pack, asset_player_id, &asset_player_animation);
+    if (!found) {
+        for (uint32_t i = 0; i < pack->count; ++i) {
+            asset_pack_entry(pack, i, &e);
+            if (e.type == ASSET_ANIM && e.frame_bytes <= ASSET_FRAME_CAPACITY) {
+                asset_player_animation = e; found = 1; break;
+            }
+        }
+    }
+    if (!found || asset_player_animation.type == ASSET_VIDEO ||
+        asset_player_animation.frame_bytes > ASSET_FRAME_CAPACITY) { return -1; }
+    asset_anim_begin(&asset_player_decoder, &asset_player_animation);
+    ui_assets_source_t source = {0};
+    source.id = asset_player_animation.name;
+    source.frames = asset_player_animation.frames;
+    source.fps_num = asset_player_animation.fps_num; source.fps_den = asset_player_animation.fps_den;
+    source.provide = asset_player_provide;
+    asset_player_descriptor(&source.animation, &asset_player_animation, asset_player_pixels);
+    for (uint32_t i = 0; i < pack->count; ++i) {
+        asset_pack_entry(pack, i, &e);
+        if (e.type == ASSET_IMAGE && e.frame_bytes <= sizeof(asset_player_still)) {
+            asset_anim_t still;
+            asset_anim_begin(&still, &e);
+            if (asset_anim_decode(&still, 0, asset_player_still, sizeof(asset_player_still))) { return -1; }
+            asset_player_descriptor(&source.image, &e, asset_player_still);
+            break;
+        }
+    }
+    return ui_assets_create(display, &source);
+}
+
+static void asset_player_ack(uint32_t sequence, unsigned status)
+{
+    char text[80];
+    snprintf(text, sizeof(text), "ASSET ACK %lu %u\r\n", (unsigned long)sequence, status);
+    cc35_console_write(text);
+}
+
+static int asset_player_load(uint32_t size, uint32_t crc, uint32_t baud)
+{
+    asset_upload_t upload;
+    if (!prof_hz() || !asset_region_fits((uint32_t)(uintptr_t)asset_player_psram, size) ||
+        asset_upload_begin(&upload, asset_player_psram, sizeof(asset_player_psram), size, crc)) { return -1; }
+    /* A single region cannot retain an old upload: invalidate before any write. */
+    memset(&asset_player_ram, 0, sizeof(asset_player_ram));
+    memset(&asset_player_wire, 0, sizeof(asset_player_wire));
+    char text[192];
+    snprintf(text, sizeof(text), "ASSET BAUD %lu\r\n", (unsigned long)baud);
+    cc35_console_write(text);
+    if (cc35_console_reopen(baud)) { (void)cc35_console_reopen(115200); return -1; }
+    cc35_delay_ms(150);
+    cc35_console_write("ASSET READY\r\n");
+    uint32_t last = asset_player_ms(), previous = prof_cycles(), naks = 0;
+    uint64_t cycles = 0;
+    while (upload.received < upload.size && asset_player_ms() - last < 5000) {
+        size_t count = cc35_console_read_bytes(asset_player_input, sizeof(asset_player_input));
+        if (!count) { cc35_delay_ms(1); }
+        else { last = asset_player_ms(); }
+        for (size_t i = 0; i < count; ++i) {
+            uint32_t sequence; unsigned status;
+            if (asset_wire_feed(&asset_player_wire, &upload, asset_player_input[i], &sequence, &status)) {
+                if (status) { ++naks; }
+                asset_player_ack(sequence, status);
+            }
+        }
+        uint32_t now = prof_cycles(); cycles += (uint32_t)(now - previous); previous = now;
+    }
+    /* Include full transport CRC + pack validation in the reported rate. */
+    asset_error_t error = asset_upload_finish(&upload, &asset_player_ram);
+    uint32_t now = prof_cycles(); cycles += (uint32_t)(now - previous);
+    uint64_t us = asset_player_us(cycles);
+    snprintf(text, sizeof(text), "ASSET DONE %u bytes=%lu crc=%08lx elapsed_us=%llu KB/s=%lu naks=%lu psram_valid=%u\r\n",
+        (unsigned)error, (unsigned long)upload.received, (unsigned long)crc,
+        (unsigned long long)us, (unsigned long)(us ? (uint64_t)upload.received * 1000 / us : 0),
+        (unsigned long)naks, !error);
+    cc35_console_write(text);
+    /* Wait for host confirmation; replay DONE for a retransmitted final chunk. */
+    last = asset_player_ms();
+    uint8_t byte;
+    while (asset_player_ms() - last < 5000) {
+        if (!cc35_console_read(&byte)) { cc35_delay_ms(1); continue; }
+        if (!asset_player_wire.used && byte == 'X') { break; }
+        uint32_t sequence; unsigned status;
+        if (asset_wire_feed(&asset_player_wire, &upload, byte, &sequence, &status)) {
+            asset_player_ack(sequence, status); cc35_console_write(text);
+        }
+    }
+    (void)cc35_console_reopen(115200);
+    return error ? -1 : 0;
+}
+
+static int asset_player_number(const char *s, int base, uint32_t maximum, uint32_t *out)
+{
+    char *end;
+    if (!s || !isxdigit((unsigned char)*s)) { return -1; }
+    errno = 0;
+    unsigned long n = strtoul(s, &end, base);
+    if (errno || *end || n > maximum) { return -1; }
+    *out = (uint32_t)n; return 0;
+}
+
+int asset_player_command(const char *line)
+{
+    char command[128], *args[7]; unsigned count = 0;
+    while (isspace((unsigned char)*line)) { ++line; }
+    if (strlen(line) >= sizeof(command)) { return 0; }
+    strcpy(command, line);
+    for (char *t = strtok(command, " \t"); t && count < 7; t = strtok(NULL, " \t")) { args[count++] = t; }
+    if (!count) { return 0; }
+    for (char *p = args[0]; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
+    if (strcmp(args[0], "ASSET")) { return 0; }
+    if (count < 2) { asset_player_help(); return 1; }
+    for (char *p = args[1]; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
+    int was_paused = lvport_asset_pause();
+    if (was_paused < 0) { cc35_console_write("ASSET ERROR LVGL unavailable\r\n"); return 1; }
+    int status = -1;
+    uint32_t a = 0, b = 0, baud = 1000000;
+    if (count == 2 && !strcmp(args[1], "LIST")) { asset_player_list(); status = 0; }
+    else if (count == 2 && !strcmp(args[1], "COPY")) { status = asset_player_copy(); }
+    else if (count == 3 && !strcmp(args[1], "SRC")) {
+        for (char *p = args[2]; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
+        if (!strcmp(args[2], "FLASH")) { asset_player_in_ram = 0; status = 0; }
+        else if (!strcmp(args[2], "PSRAM") && asset_player_ram.count) {
+            asset_player_in_ram = 1; status = 0;
+        }
+    } else if ((count == 3 || count == 4) && !strcmp(args[1], "PLAY")) {
+        a = 1;
+        if ((count == 3 || !asset_player_number(args[3], 10, 1000, &a)) && a) { status = asset_player_play(args[2], a); }
+    } else if (count == 3 && !strcmp(args[1], "ANIM")) {
+        asset_entry_t e;
+        if (!asset_pack_find(asset_player_pack(), args[2], &e) && e.type != ASSET_VIDEO && e.frame_bytes <= ASSET_FRAME_CAPACITY) {
+            strcpy(asset_player_id, e.name); status = 0;
+        }
+    } else if ((count == 4 || count == 5) && !strcmp(args[1], "LOAD")) {
+        if (!asset_player_number(args[2], 10, ASSET_PSRAM_CAPACITY, &a) &&
+            !asset_player_number(args[3], 16, UINT32_MAX, &b) &&
+            (count == 4 || !asset_player_number(args[4], 10, 4000000, &baud)) && baud >= 115200) {
+            status = asset_player_load(a, b, baud);
+        }
+    }
+    lvport_asset_return(was_paused);
+    cc35_console_write(status ? "ASSET ERROR invalid command/id/source/size, decode or transfer; PSRAM may be invalid; ASSET SRC flash\r\n" : "ASSET OK\r\n");
+    return 1;
+}
+
+void asset_player_help(void)
+{
+    cc35_console_write("ASSET LIST | COPY | SRC flash|psram | PLAY <id> [loops=1] | ANIM <id>\r\n"
+        "ASSET LOAD <bytes> <crc32hex> [baud=1000000] (tools/packload.py)\r\n");
+}

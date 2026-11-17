@@ -46,6 +46,7 @@ int lvport_parse(const char *line, lvport_request_t *request)
         request->operation = LVPORT_SCENE;
         if (strcmp(words[2], "FAN") == 0) { return 1; }
         if (strcmp(words[2], "FULL") == 0) { request->value = 1; return 1; }
+        if (strcmp(words[2], "ASSETS") == 0) { request->value = 2; return 1; }
     } else if (strcmp(words[1], "PERF") == 0) {
         request->operation = LVPORT_PERF;
         if (strcmp(words[2], "0") == 0) { return 1; }

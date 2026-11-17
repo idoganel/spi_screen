@@ -8,6 +8,7 @@
 #include "ui_demo.h"
 #include "draw_prof.h"
 #include "sim_assets.h"
+#include "sim_assets_scene.h"
 
 #define SIM_WIDTH 240U
 #define SIM_HEIGHT 240U
@@ -354,6 +355,8 @@ static void sim_quiet_crashes(int argc, char **argv)
 int main(int argc, char **argv)
 {
     sim_quiet_crashes(argc, argv);
+    int scene_result = sim_assets_scene_main(argc, argv);
+    if (scene_result >= 0) return scene_result;
     int asset_result = sim_assets_main(argc, argv);
     if(asset_result >= 0) return asset_result;
     sim_options_t options;

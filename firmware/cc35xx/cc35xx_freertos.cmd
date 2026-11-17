@@ -64,6 +64,7 @@ SECTIONS
     .const : > FLASH PALIGN(4)
     .constdata : > FLASH PALIGN(4)
     .rodata : > FLASH PALIGN(4)
+    .asset_flash : {} > FLASH PALIGN(32)
     .binit : > FLASH PALIGN(4)
     .cinit : > FLASH PALIGN(4)
     .pinit : > FLASH PALIGN(4)
@@ -89,6 +90,9 @@ SECTIONS
         .args : {}
         .stack : {} ALIGN(8)
     } > DRAM, RUN_END(st7789_dmem_alloc_end)
+    /* The boot chain overwrites page zero; the pack is never a DMA source. */
+    .psram_boot_scratch : { . += 4096; } > 0x60000000, type = NOLOAD
+    .asset_psram : {} > 0x60001000, type = NOLOAD, ALIGN(4096)
     .externalRAM : > PSRAM
     .externalRAM.bss : > PSRAM
     .externalRAM.data : > PSRAM

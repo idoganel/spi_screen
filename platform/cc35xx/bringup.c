@@ -12,6 +12,7 @@
 static UART2_Handle cc35_uart;
 static char cc35_tx[256] __attribute__((section(".internalRAM.bss"), aligned(4)));
 static uint8_t cc35_rx __attribute__((section(".internalRAM.bss"), aligned(4)));
+static uint8_t cc35_rx_bulk[512] __attribute__((section(".internalRAM.bss"), aligned(4)));
 extern unsigned char st7789_dtcm_begin[], st7789_dtcm_end[], st7789_dtcm_alloc_end[];
 extern unsigned char st7789_dmem_begin[], st7789_dmem_end[], st7789_dmem_alloc_end[];
 
@@ -35,14 +36,30 @@ void cc35_start(void (*task)(void *))
 
 void cc35_console_init(void)
 {
+    if (cc35_console_reopen(115200) != 0) { cc35_fail(); }
+}
+
+int cc35_console_reopen(uint32_t baud)
+{
     UART2_Params params;
     UART2_Params_init(&params);
-    params.baudRate = 115200;
+    if (cc35_uart) { UART2_close(cc35_uart); cc35_uart = NULL; }
+    params.baudRate = baud;
     params.writeMode = UART2_Mode_BLOCKING;
     params.readMode = UART2_Mode_NONBLOCKING;
     cc35_uart = UART2_open(CONFIG_UART_CONSOLE, &params);
-    if (cc35_uart == NULL) { cc35_fail(); }
+    if (cc35_uart == NULL) { return -1; }
     UART2_rxEnable(cc35_uart);
+    return 0;
+}
+
+size_t cc35_console_read_bytes(void *bytes, size_t capacity)
+{
+    size_t count = 0;
+    if (capacity > sizeof(cc35_rx_bulk)) { capacity = sizeof(cc35_rx_bulk); }
+    (void)UART2_read(cc35_uart, cc35_rx_bulk, capacity, &count);
+    memcpy(bytes, cc35_rx_bulk, count);
+    return count;
 }
 
 void cc35_console_write(const char *text)
