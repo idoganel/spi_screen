@@ -11,6 +11,8 @@
 #include "idle.h"
 #include "asset_player.h"
 #include "ui_assets.h"
+#include "input_lvgl.h"
+#include "ui_fan.h"
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -29,6 +31,8 @@ static uint8_t lvport_request_storage[sizeof(lvport_request_t)], lvport_reply_st
 static QueueHandle_t lvport_requests, lvport_replies;
 static TaskHandle_t lvport_task_handle;
 static lv_display_t *lvport_display;
+static input_event_t lvport_injection;
+static bool lvport_input_query;
 static lvport_mode_t lvport_mode;
 static ui_bench_kind_t lvport_scene;
 static int lvport_paused, lvport_perf, lvport_recover;
@@ -203,7 +207,7 @@ static void lvport_report(char *out, size_t capacity)
         (unsigned long)s.bytes, (unsigned long)s.render_us, (unsigned long)s.wait_us,
         (unsigned long)s.swap_us, (unsigned long)(s.busy_permille / 10),
         (unsigned long)(s.busy_permille % 10),
-        (unsigned long)lvport_idle_percent(), ui_demo_get_profile() == UI_DEMO_SWEEP ? "sweep" : "realistic",
+        (unsigned long)lvport_idle_percent(), ui_demo_name(),
         (unsigned long)(memory.total_size - memory.free_size), (unsigned long)memory.free_size,
         (unsigned long)memory.max_used,
         (unsigned long)(task_status.usStackHighWaterMark * sizeof(StackType_t)),
@@ -227,6 +231,7 @@ static void lvport_frame_paced(uint32_t origin)
 
 static void lvport_bench(unsigned seconds)
 {
+    ui_ctrl_t saved_control = *ui_fan_control();
     lvport_mode_t saved_mode = lvport_mode;
     ui_demo_profile_t saved_demo = ui_demo_get_profile();
     if (lvport_paused) {
@@ -256,6 +261,7 @@ static void lvport_bench(unsigned seconds)
         strcat(lvport_response, "Full comparison: LV SCENE full then LV BENCH\r\n");
     }
     ui_demo_set_profile(saved_demo);
+    ui_fan_set_control(&saved_control);
     lvport_set_mode(saved_mode);
     if (lvport_perf) {
         lv_sysmon_performance_resume(lvport_display);
@@ -278,6 +284,9 @@ static void lvport_execute(const lvport_request_t *r)
             lvport_paused = 0;
             lvport_set_mode(lvport_mode);
         }
+        break;
+    case LVPORT_INPUT:
+        input_lvgl_execute(lvport_injection, lvport_input_query, lvport_response, sizeof(lvport_response));
         break;
     case LVPORT_STATS:
         lvport_report(lvport_response, sizeof(lvport_response)); lvport_reset_counts(); break;
@@ -369,6 +378,11 @@ static void lvport_task(void *arg)
     lv_sysmon_hide_performance(lvport_display);
     lv_sysmon_performance_pause(lvport_display);
     ui_bench_create(lvport_display, UI_BENCH_FAN);
+    if(input_lvgl_start() != 0) {
+        strcpy(lvport_response, "ERROR input initialization\r\n");
+        xQueueSend(lvport_replies, &done, portMAX_DELAY);
+        vTaskSuspend(NULL);
+    }
     snprintf(lvport_response, sizeof(lvport_response),
         "LVGL %d.%d.%d mode=%s pool=%u stack=%u DMEM band_rows=34 buffers=2\r\n",
         LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH,
@@ -411,6 +425,16 @@ int lvport_console_command(const char *line)
 {
     if (asset_player_command(line)) { return 1; }
     lvport_request_t request;
+    int input_parsed = input_parse(line, &lvport_injection, &lvport_input_query);
+    if(input_parsed) {
+        if(input_parsed < 0) cc35_console_write("ERROR INPUT [+1..1000|-1..1000|CLICK|LONG]\r\n");
+        else if(!lvport_ready) cc35_console_write("ERROR LVGL unavailable\r\n");
+        else {
+            request.operation = LVPORT_INPUT; request.value = 0;
+            lvport_submit(&request);
+        }
+        return 1;
+    }
     int parsed = lvport_parse(line, &request);
     if (parsed < 0) { cc35_console_write("ERROR invalid LV command; HELP\r\n"); return 1; }
     if (parsed) {
@@ -435,7 +459,8 @@ void lvport_help(void)
     asset_player_help();
     cc35_console_write("LV STATS | LV MODE dtcm8s|dtcm8c|dmem16 | LV SCENE fan|full|assets\r\n"
         "LV PERF 0|1 | LV PAUSE | LV RESUME | LV BENCH [seconds=5,1..60]\r\n"
-        "LV PROF [seconds=5,1..60] | LV DEMO sweep|realistic\r\n");
+        "LV PROF [seconds=5,1..60] | LV DEMO off|sweep|realistic\r\n"
+        "INPUT [+1..1000|-1..1000|CLICK|LONG] (alone: input and setpoint state)\r\n");
 }
 
 int lvport_asset_pause(void)

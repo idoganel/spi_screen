@@ -2,6 +2,14 @@
 #include "ui_fan.h"
 
 static ui_demo_profile_t ui_demo_profile;
+static uint32_t ui_demo_last_ms;
+static uint32_t ui_demo_rotation;
+
+const char *ui_demo_name(void)
+{
+    return ui_demo_profile == UI_DEMO_OFF ? "off" :
+           ui_demo_profile == UI_DEMO_SWEEP ? "sweep" : "realistic";
+}
 
 void ui_demo_set_profile(ui_demo_profile_t profile)
 {
@@ -15,6 +23,15 @@ ui_demo_profile_t ui_demo_get_profile(void)
 
 void ui_demo_step(uint32_t now_ms)
 {
+    uint32_t elapsed = now_ms - ui_demo_last_ms;
+    ui_demo_last_ms = now_ms;
+    if(ui_demo_profile == UI_DEMO_OFF) {
+        /* Carry fractional degrees; speed changes never reset the icon angle. */
+        ui_demo_rotation = (uint32_t)((ui_demo_rotation +
+            (uint64_t)elapsed * ui_fan_control()->speed_pct * 720U) % 36000000U);
+        ui_fan_set_phase((uint16_t)(ui_demo_rotation / 100000U));
+        return;
+    }
     /* An 8-second triangle, integrated analytically for reproducible rotation. */
     uint32_t t = now_ms % 8000U;
     uint32_t sample = ui_demo_profile == UI_DEMO_REALISTIC ? t / 1000U * 1000U : t;
@@ -35,5 +52,7 @@ void ui_demo_step(uint32_t now_ms)
         integral = (uint64_t)prefix[t / 1000U] * 1000U * 40U +
                    (uint64_t)ramp * (t % 1000U);
     }
-    ui_fan_set_phase((uint16_t)((integral * 720U / 4000000U) % 360U));
+    uint16_t angle = (uint16_t)((integral * 720U / 4000000U) % 360U);
+    ui_demo_rotation = (uint32_t)angle * 100000U;
+    ui_fan_set_phase(angle);
 }

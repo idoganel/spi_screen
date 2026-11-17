@@ -9,6 +9,8 @@
 #include "draw_prof.h"
 #include "sim_assets.h"
 #include "sim_assets_scene.h"
+#include "ui_fan.h"
+#include "input_core.h"
 
 #define SIM_WIDTH 240U
 #define SIM_HEIGHT 240U
@@ -24,6 +26,8 @@ typedef struct {
     uint32_t band_rows;
     const char *output;
     ui_bench_kind_t scene;
+    const char *input;
+    bool print_state;
 } sim_options_t;
 
 static uint16_t sim_frame[SIM_WIDTH * SIM_HEIGHT];
@@ -84,8 +88,11 @@ static bool sim_parse(int argc, char **argv, sim_options_t *options)
         if(!sim_parse_number(argv[2], 1000000U, &options->count) || options->count == 0) return false;
         index = 3;
     }
-    else return false;
+    else index = 1;
     while(index < argc) {
+        if(strcmp(argv[index], "--print-state") == 0) {
+            options->print_state = true; ++index; continue;
+        }
         if(index + 1 >= argc) return false;
         const char *key = argv[index++];
         const char *value = argv[index++];
@@ -97,6 +104,7 @@ static bool sim_parse(int argc, char **argv, sim_options_t *options)
         else if(strcmp(key, "--demo") == 0) {
             if(strcmp(value, "sweep") == 0) options->demo = UI_DEMO_SWEEP;
             else if(strcmp(value, "realistic") == 0) options->demo = UI_DEMO_REALISTIC;
+            else if(strcmp(value, "off") == 0) options->demo = UI_DEMO_OFF;
             else return false;
         }
         else if(strcmp(key, "--format") == 0) {
@@ -107,9 +115,40 @@ static bool sim_parse(int argc, char **argv, sim_options_t *options)
         else if(strcmp(key, "--band-rows") == 0 && options->bench) {
             if(!sim_parse_number(value, SIM_HEIGHT, &options->band_rows) || options->band_rows == 0) return false;
         }
+        else if(strcmp(key, "--input") == 0) options->input = value;
         else return false;
     }
+    if((options->input || options->print_state) && (!options->dump || options->scene != UI_BENCH_FAN)) return false;
     return true;
+}
+
+static bool sim_input_script(const char *script)
+{
+    if(!script) return true;
+    if(!*script) return false;
+    while(*script) {
+        char command[32] = "INPUT ";
+        size_t n = 6;
+        while(*script && *script != ',') {
+            if(n == sizeof(command) - 1) return false;
+            command[n++] = *script++;
+        }
+        command[n] = 0;
+        input_event_t event;
+        bool query;
+        if(input_parse(command, &event, &query) != 1 || query) return false;
+        ui_fan_input(event.steps, event.click);
+        if(*script == ',' && !*++script) return false;
+    }
+    return true;
+}
+
+static void sim_print_state(void)
+{
+    const ui_ctrl_t *ctrl = ui_fan_control();
+    printf("STATE speed=%u mode=%u heat=%u focus=%s demo=%s\n",
+        ctrl->speed_pct, ctrl->mode, ctrl->heat_level,
+        ctrl->focus == UI_CTRL_SPEED ? "speed" : ctrl->focus == UI_CTRL_MODE ? "mode" : "heat", ui_demo_name());
 }
 
 static void sim_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *pixels)
@@ -210,6 +249,10 @@ static int sim_headless(const sim_options_t *options)
     lv_sysmon_hide_performance(disp);
     lv_sysmon_performance_pause(disp);
     ui_bench_create(disp, options->scene);
+    if(!sim_input_script(options->input)) {
+        fprintf(stderr, "Invalid input script\n");
+        lv_display_delete(disp); free(buffer_a); free(buffer_b); return 2;
+    }
     sim_render(disp, 0);
     int result = 0;
     if(options->dump) {
@@ -266,7 +309,7 @@ static int sim_headless(const sim_options_t *options)
                    (unsigned)options->band_rows, minimum, sum / options->count, maximum,
                    (unsigned long long)sim_bands, (double)sim_bands / options->count,
                    (unsigned long long)sim_bytes, (double)sim_bytes / options->count,
-                   options->demo == UI_DEMO_SWEEP ? "sweep" : "realistic", LV_PROF);
+                   ui_demo_name(), LV_PROF);
 #if LV_PROF
             if(options->prof) {
                 char report[2048];
@@ -281,6 +324,7 @@ static int sim_headless(const sim_options_t *options)
         fprintf(stderr, "Invalid flush area or stride\n");
         result = 1;
     }
+    if(options->print_state) sim_print_state();
     lv_display_delete(disp);
     free(buffer_a);
     free(buffer_b);
@@ -290,6 +334,7 @@ static int sim_headless(const sim_options_t *options)
 static void sim_key(lv_event_t *event)
 {
     uint32_t key = lv_event_get_key(event);
+    ui_fan_key(key);
     lv_display_t *disp = lv_event_get_user_data(event);
     if(key == 'p' || key == 'P') {
         sim_perf = !sim_perf;
@@ -299,6 +344,8 @@ static void sim_key(lv_event_t *event)
     else if(key == 'b' || key == 'B') {
         sim_window_scene = sim_window_scene == UI_BENCH_FAN ? UI_BENCH_FULL : UI_BENCH_FAN;
         ui_bench_create(disp, sim_window_scene);
+        lv_indev_t *keypad = lv_windows_acquire_keypad_indev(disp);
+        lv_indev_set_group(keypad, sim_window_scene == UI_BENCH_FAN ? ui_fan_group() : lv_group_get_default());
     }
 }
 
@@ -314,8 +361,8 @@ static int sim_window(void)
         lv_unlock();
         return 1;
     }
-    lv_indev_set_group(keypad, lv_group_get_default());
     ui_bench_create(disp, UI_BENCH_FAN);
+    lv_indev_set_group(keypad, ui_fan_group());
     lv_obj_t *screen = lv_display_get_screen_active(disp);
     lv_group_add_obj(lv_group_get_default(), screen);
     lv_obj_add_event_cb(screen, sim_key, LV_EVENT_KEY, disp);
@@ -362,7 +409,8 @@ int main(int argc, char **argv)
     sim_options_t options;
     if(!sim_parse(argc, argv, &options)) {
         fprintf(stderr, "Usage: spi_sim [--dump time_ms out.bmp | --bench frames | --prof frames] "
-                        "[--scene fan|full] [--demo sweep|realistic] [--format rgb565|rgb565s] [--band-rows 1..240 (bench)]\n");
+                        "[--scene fan|full] [--demo off|sweep|realistic] [--format rgb565|rgb565s] [--band-rows 1..240 (bench)] "
+                        "[--input +5,click,-1 --print-state (fan dump)]\n");
         return 2;
     }
     ui_demo_set_profile(options.demo);

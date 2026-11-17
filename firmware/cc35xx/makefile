@@ -34,13 +34,17 @@ SYSCFG_CMD = "$(SYSCONFIG_TOOL)" --compiler ticlang --product "$(SIMPLELINK_WIFI
 # for third_party/lvgl objects only. Flash has ample room (see docs/firmware.md).
 LVGL_OPT ?= -Oz
 LV_PROF ?= 0
+CC35_ENCODER ?= 0
+ifeq ($(filter $(CC35_ENCODER),0 1),)
+$(error CC35_ENCODER must be 0 or 1)
+endif
 ifeq ($(filter $(LV_PROF),0 1),)
 $(error LV_PROF must be 0 or 1)
 endif
 CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
     -include "$(REPO_DIR)/platform/cc35xx/idle.h" \
     -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
-    -DSPI_TARGET_CC35=1 -DLV_PROF=$(LV_PROF) -I"$(REPO_DIR)/common" -DLV_CONF_PATH=\"$(REPO_DIR)/config/lv_conf.h\" \
+    -DSPI_TARGET_CC35=1 -DCC35_ENCODER=$(CC35_ENCODER) -DLV_PROF=$(LV_PROF) -I"$(REPO_DIR)/common" -DLV_CONF_PATH=\"$(REPO_DIR)/config/lv_conf.h\" \
     -DLVGL_FAST_MEM=$(LVGL_FAST_MEM) -DLVPORT_DEFAULT_MODE=\"$(LVPORT_DEFAULT_MODE)\" \
     -I"$(REPO_DIR)/third_party/lvgl" -I"$(REPO_DIR)/ui" -I"$(REPO_DIR)/assets" \
     -DCC35_BUILD_ID=\"$(GIT_SHA)\" -DCC35_HAVE_PSRAM=1 \
