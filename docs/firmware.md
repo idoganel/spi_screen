@@ -63,9 +63,11 @@ the linker removes unused sections. A linker command file avoids Windows' comman
 length limit. Vendored LVGL is unchanged.
 
 `LVPORT_DEFAULT_MODE=dtcm8s|dtcm8c|dmem16` selects the boot transport.
-`LVGL_FAST_MEM=0|1` defaults to 0; enabled fast-code annotations map to
-`.TI.ramfunc`, BINIT-copied into CRAM. CRAM overflow fails the link. Default
-LVGL fast-code cost is **zero extra CRAM bytes**. Pass overrides through
+`LVGL_FAST_MEM=0|1` defaults to **1** (board-measured, see
+`docs/benchmarks.md`): fast-code annotations map to `.TI.ramfunc`,
+BINIT-copied into CRAM. CRAM overflow fails the link. Cost: CRAM use
+2,208 -> 14,280 B of 32,768 B. `LVGL_OPT` (default `-Oz`) sets LVGL's own
+optimisation level; `-O2` measured no gain. Pass overrides through
 `scripts/build-fw.ps1 -MakeVariables NAME=value`.
 
 The audit checks the signed image against SysConfig's physical app slot:
@@ -468,8 +470,8 @@ Runtime MEM reports DMEM used=152,864/free=367,920 because it includes the
 16-byte leading alignment gap. DTCM map/runtime counts agree. The
 console task stack is charged to the RTOS heap above, not counted twice. Runtime
 LVGL pool and both stack high-water values still require board measurement.
-The optional `LVGL_FAST_MEM=1` placement is provided but its RAM cost and
-performance have not been measured; the checked build uses 0.
+`LVGL_FAST_MEM=1` was measured on board #2X afterwards and is now the
+default (`docs/benchmarks.md`).
 
 Win32 Debug host bench, **120 measured frames, 34-row bands, two buffers**:
 

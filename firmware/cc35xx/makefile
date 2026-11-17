@@ -14,7 +14,7 @@ override CC35_FLASH := IS25WJ032F
 UART_BAUD := 115200
 EXTRA_SOURCE_DIRS ?=
 EXTRA_INCLUDE_PATHS ?=
-LVGL_FAST_MEM ?= 0
+LVGL_FAST_MEM ?= 1
 LVPORT_DEFAULT_MODE ?= dtcm8s
 ifeq ($(filter $(LVPORT_DEFAULT_MODE),dtcm8s dtcm8c dmem16),)
 $(error LVPORT_DEFAULT_MODE must be dtcm8s, dtcm8c or dmem16)
@@ -29,6 +29,9 @@ export TMP := $(BUILD_DIR)/temp
 export PYTHONDONTWRITEBYTECODE := 1
 export CCS_HOST_OS := win32
 SYSCFG_CMD = "$(SYSCONFIG_TOOL)" --compiler ticlang --product "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/.metadata/product.json" --product "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)/.metadata/product.json"
+# LVGL's software renderer is the hot path; the later -O flag overrides -Oz
+# for third_party/lvgl objects only. Flash has ample room (see docs/firmware.md).
+LVGL_OPT ?= -Oz
 CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
     -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
     -DSPI_TARGET_CC35=1 -DLV_CONF_PATH=\"$(REPO_DIR)/config/lv_conf.h\" \
@@ -62,7 +65,7 @@ configure:
 define C_RULE
 $(BUILD_DIR)/$(call object_name,$(1)): $(1) FORCE
 	@echo Compiling $(notdir $(1))
-	@$(CC) $(CFLAGS) $(if $(findstring /third_party/lvgl/,$(1)),-w,) $(if $(filter ti_drivers_config.c,$(notdir $(1))),-fno-common,) -c "$$<" -o "$$@"
+	@$(CC) $(CFLAGS) $(if $(findstring /third_party/lvgl/,$(1)),-w $(LVGL_OPT),) $(if $(filter ti_drivers_config.c,$(notdir $(1))),-fno-common,) -c "$$<" -o "$$@"
 endef
 $(foreach source,$(SOURCES),$(eval $(call C_RULE,$(source))))
 compile: $(OBJECTS)
