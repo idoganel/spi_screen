@@ -5,6 +5,8 @@
 #define CHECK(x) do { if(!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while(0)
 static ui_fan_state_t test_state;
 static uint16_t test_phase;
+static ui_ctrl_t test_ctrl;
+const ui_ctrl_t *ui_fan_control(void) { return &test_ctrl; }
 void ui_fan_set_state(const ui_fan_state_t *state) { test_state = *state; }
 void ui_fan_set_phase(uint16_t phase) { test_phase = phase; }
 int main(void)
@@ -27,6 +29,13 @@ int main(void)
     CHECK(test_state.speed_pct == 0 && test_phase == 0);
     ui_demo_step(9500);
     CHECK(test_state.speed_pct == 25 && test_phase == 90);
+    ui_demo_set_profile(UI_DEMO_OFF);
+    test_ctrl.speed_pct = 50;
+    ui_demo_step(9600);
+    CHECK(test_phase == 126);
+    test_ctrl.speed_pct = 0;
+    ui_demo_step(9700);
+    CHECK(test_phase == 126);
     puts("demo profiles: held values, integrated rotation and absolute time passed");
     return 0;
 }

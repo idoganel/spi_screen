@@ -51,3 +51,35 @@ powershell -ExecutionPolicy Bypass -File scripts/flash.ps1 -Serial LS4205DO
 The F1 implementation session did not access hardware, COM ports, or a probe.
 Flashing this minimal layout replaces the prior application and boot layout;
 it is not a preservation procedure for the reference project's stored data.
+
+## F3 knob and buttons
+
+The two LaunchPad buttons need no external wiring. SysConfig configures them
+as inputs with pull-downs: **pressed = high**, released = low.
+
+| Input | GPIO | BoosterPack | Action |
+|---|---:|---:|---|
+| BTN-1 | 2 | 19 | Short release: +1; hold at least 600 ms: click |
+| BTN-2 | 36 | 40 | Short release: -1; hold at least 600 ms: click |
+| EC11 A / PHA | 10 | 5 | GPT1 channel 0; internal pull-up |
+| EC11 B / PHB | 11 | 6 | GPT1 channel 1; internal pull-up |
+| EC11 common | GND | 20 | Common for the two phase contacts |
+| EC11 push | 17 | 4 | Switch between GPIO17 and GND; internal pull-up |
+
+EC11 is **disabled by default** (`CC35_ENCODER=0`); GPIO10/11 are not remuxed
+and GPT1 is not powered by the application. Enable only after removing the
+**J15/J18 shunts** and wiring A/B/common. Follow the shunt-removal instructions
+in [doom hardware-mods](../../../doom_cc35/docs/hardware-mods.md). GPT1 uses
+IOSEL 9, not the contradictory summary-table value 10 (reference chip-limit #14).
+GPIO17 is free in this project, which has no I2S or UART0 peripheral; this
+assignment must not be copied into a reference DOOM image using I2S DIN there.
+Leave GPIO0/BP.2 out of this wiring: it is not connected by default and shares
+the slow-clock pad. The reference's newer push plan supersedes its older GPIO0
+proposal. No resistor/buffer modification is needed for GPIO17/BP.4 here.
+
+Use a bare-contact EC11 (common to GND); do not power a module with 5 V
+pull-ups. Optional push may be left disconnected: it reads released. All these
+signals are in VIO1; keep the ET's VIO2/PSRAM supply and LCD wiring as above.
+Four phase transitions produce one detent. If rotation feels reversed, swap
+A/B while unpowered. Filter efficacy, detents and polarity still need board
+confirmation; the driver does not claim to detect a disconnected encoder.

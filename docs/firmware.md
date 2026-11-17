@@ -225,7 +225,7 @@ Commands are case-insensitive and reject extra/invalid arguments.
 | `LV MODE dtcm8s\|dtcm8c\|dmem16` | Drain/switch buffers and format; invalidate; reset stats |
 | `LV SCENE fan\|full` | Recreate shared scene; reset stats |
 | `LV PERF 0\|1` | Hide/pause or show/resume sysmon; reset stats |
-| `LV DEMO sweep\|realistic` | Select deterministic demo profile; recreate scene/reset stats |
+| `LV DEMO off\|sweep\|realistic` | Hold current setpoints, or select deterministic demo profile; recreate scene/reset stats |
 | `LV PROF [seconds]` | Default 5, range 1..60; warm up/reset/capture current scene/profile and print top 15 tags; requires `LV_PROF=1` |
 | `LV PAUSE` | Drain and release LCD/buffers |
 | `LV RESUME` | Reclaim LCD/buffers; redraw in selected mode |
@@ -236,6 +236,159 @@ Commands are case-insensitive and reject extra/invalid arguments.
 `TIMEBASE source=... hz=...`, `LCD INIT OK`, and
 `LVGL 9.6.0 mode=dtcm8s pool=65536 stack=12288 DMEM band_rows=34 buffers=2`.
 The animated fan appears immediately.
+
+## F3 input and interactive setpoints
+
+Boot remains `sweep` for comparable benchmarks. Turn changes the focused
+value directly; click cycles **speed -> mode -> heat -> speed**. Speed is
+clamped to 0..100%, heat to 0..3; mode cycles OFF/COOL/WARM/HOT in either
+direction. These are independent POC setpoints, not heater safety logic.
+`ui_ctrl` contains the LVGL-free clamping/cycling rules; `ui_fan` owns and
+renders the active model. Demo frames supply setpoints through the same
+renderer. The first input keeps the displayed values and switches demo off;
+the icon continues at the selected speed (720 degrees/s at 100%). At 0% it
+stops. In manual operation the selected speed/mode label is teal; heat focus
+adds a teal border inside the three small heat segments. Demo styling stays
+unchanged for the render comparison. Temperature is the last demo value,
+not a sensor reading. The setpoints have no persistent storage in F3.
+
+The LVGL group contains the arc, mode label and first heat segment. The fan
+implements direct edits and click-next itself, so users do not have to toggle
+LVGL's usual navigate/edit mode. Windows arrow keys and Enter reach this same
+group using a single bubbling key handler. P toggles the performance overlay,
+B changes the scene, as before. Target input is a registered
+`LV_INDEV_TYPE_ENCODER`: its read callback drains events in the LVGL task and
+applies that same policy, returning a neutral LVGL sample to prevent duplicate
+default encoder handling.
+
+The priority-1 input task samples every 5 ms, independently of rendering or
+LCD pause. Each button requires 25 ms of stable level. A short release gives
+one step; a held press gives exactly one click after 600 ms of debounced hold
+and no release step or auto-repeat. Simultaneous buttons are independent.
+The EC11 switch gives one click on short release or at the hold threshold.
+There are no GPIO ISRs and no LVGL calls in the input task.
+
+All events enter one 16-entry SPSC ring using C11 release/acquire atomics;
+the target build asserts that unsigned atomics are always lock-free. Console
+injection uses static RTOS request/reply mailboxes to the input task, keeping
+it the sole producer. Overflow drops the newest event and increments a counter;
+an injected event that cannot be queued returns ERROR. Input during LCD pause
+waits in the ring until resume (an INPUT query explicitly drains it). Live
+input also stops a running demo during a bench/profile capture; discard such
+captures. Use INPUT for setpoint state, LV STATS for timing. Querying alone
+does not stop the demo.
+
+| Console command | Result |
+|---|---|
+| `INPUT` | Encoder enable/raw count/double-transition flag, raw button and push levels, queue depth, lifetime accepted/consumed/dropped, input task stack watermark, followed by STATE |
+| `INPUT +<n>` / `INPUT -<n>` | One signed turn event, n = 1..1000; reports state after consumption |
+| `INPUT CLICK` | Move focus once and disable demo |
+| `INPUT LONG` | Alias for CLICK, matching a physical long press |
+| `LV DEMO off` | Stop changing values; continue the icon at the current speed |
+
+Commands are case-insensitive; extra arguments, zero steps and out-of-range
+steps are errors. `INPUT` state ends in e.g.
+`STATE speed=10 mode=3 heat=2 focus=speed demo=off`.
+`raw` is the unsigned hardware counter (wraps at the detected counter width),
+not a detent total. Counters are cumulative modulo 2^32. At a quiet console
+expect queued=0, accepted=consumed, dropped=0 and buttons=0,0 / push=0.
+
+EC11 is opt-in because J15/J18 may still be fitted. With the wiring in
+[hardware.md](hardware.md), build:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -Clean -MakeVariables CC35_ENCODER=1
+```
+
+Default `CC35_ENCODER=0` ignores the phases/push entirely; on-board buttons and
+INPUT still work. No electrical presence detection is attempted. GPT1's QDEC
+setup is adapted from doom's register driver because the SDK timer driver
+has no QDEC support (already documented in reference chip-limit #14). The
+1 MHz sampler and requested 256-sample filter are retained; the TRM only
+guarantees the filter in capture mode, so QDEC filtering is unverified. Four
+counts per detent is a starting value to verify with the actual EC11.
+
+Simulator examples (Win32 Debug, built by check.ps1):
+
+```powershell
+build/host/Debug/spi_sim.exe --demo off
+build/host/Debug/spi_sim.exe --dump 1234 build/input.bmp --demo off --input '+5,+5,click,-1,click,+2,click' --print-state
+```
+
+The second command prints exactly
+`STATE speed=10 mode=3 heat=2 focus=speed demo=off`. Script steps are applied
+in order at time zero, before the first demo frame; malformed scripts fail.
+
+### F3 board review (implementation used no hardware)
+
+After reviewing/flashing the default signed image with the existing procedure,
+open **COM17 at 115200 baud, 8N1, no flow control**, reset, and leave the
+physical controls untouched during this remote test:
+
+```text
+LV PERF 0
+LV SCENE fan
+LV DEMO off
+INPUT -1000
+INPUT +5
+INPUT +5
+INPUT CLICK
+INPUT
+```
+
+Read `mode=m` in that STATE row. Send `INPUT -1` for m=1, `INPUT -2` for
+m=2, `INPUT -3` for m=3, or `INPUT +4` for m=0. This one event sets mode=0.
+Continue:
+
+```text
+INPUT -1
+INPUT CLICK
+INPUT -1000
+INPUT +2
+INPUT CLICK
+INPUT
+LV STATS
+```
+
+After reset focus starts at speed. The -1000 commands normalize speed/heat;
+mode arithmetic wraps, so its normalization uses the query above. Expected final state is
+`speed=10 mode=3 heat=2 focus=speed demo=off`, with encoder=0, raw=0, double=0,
+buttons=0,0, push=0, queued=0, accepted=consumed=10, dropped=0. The fan rotates
+slowly; speed stays 10. Wait two seconds before LV STATS: require demo=off,
+positive frames/render time, errors=0, positive pool_free, pool_high<65536 and
+LVGL stack_free_min>=1024. With PERF hidden and no input, each changed-icon
+frame is one 40x40 rectangle: **bands/frame=1.000, bytes/frame=3200** after
+the initial full/input redraw window is cleared by the first STATS query.
+Query STATS again after two seconds for that settled window. At very low
+speeds some 16 ms intervals may have no integer-angle change.
+
+Then send `INPUT -1000`, query LV STATS to clear the change, wait two seconds,
+and query again: speed=0, frames=0, fps=0, bands/bytes=0 (no overlay/touch input).
+`INPUT +1000` clamps speed to 100; `INPUT CLICK` focuses mode. Test
+`INPUT +0`, `INPUT +1001`, `INPUT CLICK extra`: all must print ERROR without
+altering state. `LV DEMO realistic`, then `INPUT +1` must switch demo off;
+subsequent INPUT queries show stable values. `LV DEMO sweep` restarts animation.
+
+For someone at the board, repeat the remote normalization sequence through
+the final INPUT, then send `INPUT -1000`: speed=0, mode=3, heat=2, focus=speed.
+Record accepted count C. Short-press BTN-1 twice and BTN-2 once (at least
+25 ms down/up): INPUT must show speed=1, accepted=consumed=C+3, dropped=0.
+Hold either button for at least 650 ms and release: focus=mode, with exactly
+one further event and no speed step. Short BTN-2 now cycles mode 3->2.
+Long-press once more focuses heat; short BTN-1 raises heat 2->3. Check the
+highlight moves and the icon never resets on clicks. Both raw button levels
+return to 0 after release.
+
+With an EC11-enabled image, INPUT reports encoder=1. Turning one detent should
+produce one step (reverse wiring swaps direction); raw changes by four phase
+counts, including across wrap. The push switch gives exactly one click on a
+short press or long hold. Unplugging the contacts leaves pull-ups high and
+must not generate events. Test while rendering and during LCD pause/resume;
+verify queue overflow is counted if the pause is deliberately filled. Check
+MEM and both task/stack margins before accepting hardware. No exact M33
+render-time or runtime-memory guarantee is inferred from host results. INPUT
+reports the new input task's minimum free stack bytes out of 2048; require
+at least 512 free bytes there as well as the existing LVGL/console margins.
 
 ## F2 board test procedure for Claude
 

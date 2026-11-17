@@ -10,6 +10,21 @@ var GPIO = scripting.addModule("/ti/drivers/GPIO");
     gpio.$name = led[1];
 });
 var UART2 = scripting.addModule("/ti/drivers/UART2");
+var encoder_push = GPIO.addInstance();
+encoder_push.$name = "CONFIG_INPUT_PUSH";
+encoder_push.mode = "Input";
+encoder_push.pull = "Pull Up";
+encoder_push.gpioPin.$assign = "boosterpack.4";
+scripting.suppress("Connected to hardware.*", encoder_push, "gpioPin");
+[["CONFIG_INPUT_PLUS", "boosterpack.19"],
+ ["CONFIG_INPUT_MINUS", "boosterpack.40"]].forEach(function (pin) {
+    var gpio = GPIO.addInstance();
+    gpio.$name = pin[0];
+    gpio.mode = "Input";
+    gpio.pull = "Pull Down";
+    gpio.gpioPin.$assign = pin[1];
+    scripting.suppress("Connected to hardware.*", gpio, "gpioPin");
+});
 var uart = UART2.addInstance();
 uart.$hardware = system.deviceData.board.components.XDS110UART;
 uart.$name = "CONFIG_UART_CONSOLE";

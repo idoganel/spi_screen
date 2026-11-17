@@ -1,6 +1,7 @@
 #ifndef UI_FAN_H
 #define UI_FAN_H
 #include "lvgl.h"
+#include "ui_ctrl.h"
 
 typedef struct {
     uint8_t speed_pct;
@@ -13,4 +14,10 @@ typedef struct {
 void ui_fan_create(lv_display_t *disp);
 void ui_fan_set_state(const ui_fan_state_t *state);
 void ui_fan_set_phase(uint16_t angle_deg);
+lv_group_t *ui_fan_group(void);
+const ui_ctrl_t *ui_fan_control(void);
+void ui_fan_set_control(const ui_ctrl_t *ctrl);
+void ui_fan_input(int32_t steps, bool click);
+/* Forward a group key from the simulator's existing bubbling key handler. */
+void ui_fan_key(uint32_t key);
 #endif

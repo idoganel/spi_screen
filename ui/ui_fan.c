@@ -1,5 +1,6 @@
 #include "ui_fan.h"
 #include "ui_fan_atlas.h"
+#include "ui_demo.h"
 
 static lv_obj_t *ui_fan_arc;
 static lv_obj_t *ui_fan_speed;
@@ -10,6 +11,77 @@ static lv_obj_t *ui_fan_icon;
 static ui_fan_state_t ui_fan_previous;
 static bool ui_fan_valid;
 static uint16_t ui_fan_phase;
+static lv_group_t *ui_fan_focus_group;
+static lv_obj_t *ui_fan_items[UI_CTRL_FOCUS_COUNT];
+static ui_ctrl_t ui_fan_ctrl;
+static void ui_fan_focus(lv_group_t *group);
+
+lv_group_t *ui_fan_group(void) { return ui_fan_focus_group; }
+const ui_ctrl_t *ui_fan_control(void) { return &ui_fan_ctrl; }
+
+void ui_fan_set_control(const ui_ctrl_t *ctrl)
+{
+    ui_fan_ctrl = *ctrl;
+    ui_ctrl_set(&ui_fan_ctrl, ctrl->speed_pct, ctrl->mode, ctrl->heat_level);
+    if((unsigned)ui_fan_ctrl.focus >= UI_CTRL_FOCUS_COUNT) ui_fan_ctrl.focus = UI_CTRL_SPEED;
+    if(!ui_fan_focus_group || lv_group_get_obj_count(ui_fan_focus_group) != UI_CTRL_FOCUS_COUNT) return;
+    lv_group_focus_obj(ui_fan_items[ui_fan_ctrl.focus]);
+    ui_fan_focus(ui_fan_focus_group);
+    ui_fan_state_t state = {ui_fan_ctrl.speed_pct, ui_fan_previous.temp_c_x10,
+                            ui_fan_ctrl.heat_level, ui_fan_ctrl.mode};
+    ui_fan_set_state(&state);
+}
+
+static void ui_fan_focus(lv_group_t *group)
+{
+    lv_obj_t *focused = lv_group_get_focused(group);
+    for(unsigned i = 0; i < UI_CTRL_FOCUS_COUNT; ++i) {
+        if(focused == ui_fan_items[i]) ui_fan_ctrl.focus = (ui_ctrl_focus_t)i;
+    }
+    /* Keep the benchmark's draw styles unchanged until a user takes control. */
+    if(ui_demo_get_profile() != UI_DEMO_OFF) return;
+    /* Focus styling is confined to labels and the tiny heat segments. */
+    lv_obj_set_style_text_color(ui_fan_speed,
+        lv_color_hex(ui_fan_ctrl.focus == UI_CTRL_SPEED ? 0x50dcca : 0xe8f2f7), 0);
+    lv_obj_set_style_text_color(ui_fan_mode,
+        lv_color_hex(ui_fan_ctrl.focus == UI_CTRL_MODE ? 0x50dcca : 0xe8f2f7), 0);
+    for(unsigned i = 0; i < 3; ++i) {
+        lv_obj_set_style_border_color(ui_fan_heat[i], lv_color_hex(0x50dcca), 0);
+        lv_obj_set_style_border_width(ui_fan_heat[i], ui_fan_ctrl.focus == UI_CTRL_HEAT ? 1 : 0, 0);
+    }
+}
+
+void ui_fan_input(int32_t steps, bool click)
+{
+    bool takeover = ui_demo_get_profile() != UI_DEMO_OFF;
+    ui_demo_set_profile(UI_DEMO_OFF);
+    if(!ui_fan_focus_group || lv_group_get_obj_count(ui_fan_focus_group) != UI_CTRL_FOCUS_COUNT) return;
+    lv_obj_t *focused = lv_group_get_focused(ui_fan_focus_group);
+    for(unsigned i = 0; i < UI_CTRL_FOCUS_COUNT; ++i) {
+        if(focused == ui_fan_items[i] && ui_fan_ctrl.focus != (ui_ctrl_focus_t)i) {
+            ui_fan_ctrl.focus = (ui_ctrl_focus_t)i;
+            takeover = true;
+        }
+    }
+    if(click) {
+        ui_ctrl_click(&ui_fan_ctrl);
+        lv_group_focus_obj(ui_fan_items[ui_fan_ctrl.focus]);
+    }
+    if(takeover || click) ui_fan_focus(ui_fan_focus_group);
+    ui_ctrl_turn(&ui_fan_ctrl, steps);
+    ui_fan_state_t state = ui_fan_previous;
+    state.speed_pct = ui_fan_ctrl.speed_pct;
+    state.mode = ui_fan_ctrl.mode;
+    state.heat_level = ui_fan_ctrl.heat_level;
+    ui_fan_set_state(&state);
+}
+
+void ui_fan_key(uint32_t key)
+{
+    if(key == LV_KEY_RIGHT || key == LV_KEY_UP) ui_fan_input(1, false);
+    else if(key == LV_KEY_LEFT || key == LV_KEY_DOWN) ui_fan_input(-1, false);
+    else if(key == LV_KEY_ENTER) ui_fan_input(0, true);
+}
 
 static lv_obj_t *ui_fan_label(lv_obj_t *parent, int32_t y, const lv_font_t *font)
 {
@@ -75,6 +147,7 @@ void ui_fan_create(lv_display_t *disp)
     lv_obj_set_style_bg_color(content, lv_color_hex(0x101b27), 0);
     lv_obj_set_style_bg_opa(content, LV_OPA_COVER, 0);
     lv_obj_set_scrollable(content, false);
+    lv_obj_set_event_bubble(content, true);
 
     lv_label_set_text(ui_fan_label(content, 2, &lv_font_montserrat_14), "DRYER / FAN");
     ui_fan_speed = ui_fan_label(content, 21, &lv_font_montserrat_48);
@@ -97,7 +170,20 @@ void ui_fan_create(lv_display_t *disp)
     lv_obj_add_event_cb(ui_fan_icon, ui_fan_draw, LV_EVENT_DRAW_MAIN, NULL);
     ui_fan_phase = 0;
     ui_fan_valid = false;
-    ui_fan_state_t initial = {0, 220, 0, 0};
+    if(!ui_fan_focus_group) ui_fan_focus_group = lv_group_create();
+    lv_group_set_focus_cb(ui_fan_focus_group, NULL);
+    lv_group_remove_all_objs(ui_fan_focus_group);
+    ui_fan_items[UI_CTRL_SPEED] = ui_fan_arc;
+    ui_fan_items[UI_CTRL_MODE] = ui_fan_mode;
+    ui_fan_items[UI_CTRL_HEAT] = ui_fan_heat[0];
+    for(unsigned i = 0; i < UI_CTRL_FOCUS_COUNT; ++i) {
+        lv_obj_set_event_bubble(ui_fan_items[i], true);
+        lv_group_add_obj(ui_fan_focus_group, ui_fan_items[i]);
+    }
+    lv_group_focus_obj(ui_fan_items[ui_fan_ctrl.focus]);
+    lv_group_set_editing(ui_fan_focus_group, true);
+    ui_fan_focus(ui_fan_focus_group);
+    ui_fan_state_t initial = {ui_fan_ctrl.speed_pct, 220, ui_fan_ctrl.heat_level, ui_fan_ctrl.mode};
     ui_fan_set_state(&initial);
 }
 
@@ -109,6 +195,7 @@ void ui_fan_set_state(const ui_fan_state_t *state)
     if(next.speed_pct > 100) next.speed_pct = 100;
     if(next.heat_level > 3) next.heat_level = 3;
     if(next.mode > 3) next.mode = 3;
+    ui_ctrl_set(&ui_fan_ctrl, next.speed_pct, next.mode, next.heat_level);
     if(!ui_fan_valid || next.speed_pct != ui_fan_previous.speed_pct) {
         lv_arc_set_value(ui_fan_arc, next.speed_pct);
         lv_label_set_text_fmt(ui_fan_speed, "%u", (unsigned)next.speed_pct);
