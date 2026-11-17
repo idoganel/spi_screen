@@ -29,7 +29,7 @@ the POC into the base of the product. Ordered by dependency; sizes are rough.
 | ID | Task | Why | Size | Depends on |
 |---|---|---|---|---|
 | V1 | Visual check on the Adafruit 1.54" panel (owner wiring 2026-11-18): `LCD TEST`, three `LV MODE`s, video, anim; fix MADCTL/offset/inversion defaults | Only thing in phase 1 not seen on a screen | S | — |
-| P1 | Pack survives a soft reset: validity header + CRC for the PSRAM pack at `0x60001000` (boot chain only rewrites the first 4 KiB, doom #13) | Uploaded content isn't lost on `RESET`/watchdog | S | A3 |
+| P1 | Pack survives a soft reset: validity header + CRC for the PSRAM pack at `0x60001000` (boot chain only rewrites the first 4 KiB, doom #13) — **in progress** | Uploaded content isn't lost on `RESET`/watchdog | S | A3 |
 | P2 | Packs survive power-off: A/B flash pack store (~1.2 MB carved from the 1.43 MB free app-slot space, like doom's vendor region), commit after radio stop via NOINIT handoff + soft reset (doom #7, `boot_settings`/`standalone_store` pattern), boot loads the newest valid slot | Boot logo / UI art / animations must persist; 4.4 MB video won't fit, ≤1.2 MB packs will | M | P1 |
 | W1 | Wi-Fi usability: credentials saved in flash (A/B, before radio start), auto-join at boot, board URL as an on-screen QR (`lv_qrcode`), small upload web page (drag-and-drop a pack from a phone/PC) | No serial cable needed to update content | M | P2 (shares flash store) |
 | U1 | Product UI v1 in the simulator: screen set (home, settings, Wi-Fi/update, about), boot animation from the pack, sleep/screensaver, consistent theme; keep F2b's render budget | Real UI instead of the demo | M | V1 |
