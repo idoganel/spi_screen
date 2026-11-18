@@ -857,3 +857,17 @@ warnings** and passing audits. Signed sizes are **1,689,736 B** (Wi-Fi) and
 **542,260 B** (offline), leaving **116,600 B** and **1,264,076 B** in the
 1,806,336-byte payload budget. The [memory report](memory-map.md) contains both
 regenerated maps and the P1/P2 comparison. No board measurements were made.
+
+## P2 board results (2026-11-18, board #2X, Wi-Fi image)
+
+| Test | Result |
+|---|---|
+| Push `p2-test.bin` (62 KB) over Wi-Fi, `ASSET SAVE` | Reset handoff, then `ASSET SAVED bytes=62358 crc=df3ea75f seq=1 erase_ms=404 write_ms=68 verify_ms=15` |
+| `ASSET FORGET`, `RESET` | `ASSET STORE loaded bytes=62358 seq=1 capacity=1310656`, `src=store`; `ASSET PLAY v_motion` 30.0 FPS, late 0 |
+| USB unplugged and replugged (power cycle) | `ASSET LIST src=store valid=0` (PSRAM lost, flash pack used) |
+| `ASSET ERASE` | `staged; reset in 2 s`, then on boot `ASSET ERASED`, `ASSET STORE unavailable reason=header`, `ASSET BOOT src=builtin` |
+| `ASSET SAVE` of the 1.46 MB test pack | Refused: `pack exceeds store capacity=1310656` |
+
+Not tested: a power cut in the middle of a save (by design it leaves no stored
+pack, so the boot falls back to the built-in pack). The boot banner still says
+`A3`; it should show the real build tag.
