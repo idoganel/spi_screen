@@ -1,7 +1,7 @@
 # A5 video with audio
 
-Offline implementation for board #2X. Hardware acceptance and listening results
-are pending; host timing and generated clocks are not M33 or scope measurements.
+Implemented and board-tested on board #2X (results below). Host timing and
+generated clocks are not M33 or scope measurements.
 
 ## Wiring
 
@@ -258,14 +258,37 @@ firmware builds sign and pass the extended audit with **0 project and 0
 SDK/generated compiler warnings**. Final `build/fw` is Wi-Fi=1 with the legacy
 short built-in pack; this task did not access hardware, network or secrets.
 
-Board results remain pending:
+## Board results (2026-11-18, board #2X, Wi-Fi image `5855be4`, WeAct PCM5100A)
 
-| Source/load | Clip/rate/codec | Underruns/min_ring | Offset min/avg/max ms | Late/drop | Video/audio decode us | I2S errors/recoveries | Idle % | Listening |
-|---|---|---|---|---|---|---|---|---|
-| flash / idle | pending | pending | pending | pending | pending | pending | pending | pending |
-| PSRAM / idle | pending | pending | pending | pending | pending | pending | pending | pending |
-| P1 restore / idle | pending | pending | pending | pending | pending | pending | pending | pending |
-| PSRAM / polls | pending | pending | pending | pending | pending | pending | pending | pending |
+Pack `build/av.bin` (4,698,192 B) pushed over Wi-Fi at 654 KB/s, then restored by
+P1 after a reset (`src=psram restored=1`). The built-in flash pack has no audio
+clips, so the flash-source row is not applicable.
+
+| Source/load | Clip/rate/codec | Underruns/min_ring | Offset min/avg/max ms | Late/drop | Video decode avg/max us, audio us/frame | I2S errors/recoveries | Idle % |
+|---|---|---|---|---|---|---|---|
+| P1 restore / idle | av_sync 44.1k stereo PCM | 0/3 | 0/2/26 | 0/0 | 591/9077, 1467 | 0/0 | 93 |
+| P1 restore / idle | av_motion 44.1k stereo PCM | 0/3 | 21/24/27 | 0/0 | 11239/13543, 1534 | 0/0 | 60 |
+| P1 restore / idle | av_sync_cheap 22.05k mono ADPCM | 0/3 | 0/2/26 | 0/0 | 597/10033, 1013 | 0/0 | 93 |
+| P1 restore / idle | av_motion_cheap 22.05k mono ADPCM | 0/3 | 21/24/28 | 0/0 | 11077/13675, 1046 | 0/0 | 62 |
+| PSRAM / HTTP polls | av_sync | 0/3 | 0/2/28 | 0/0 | 738/14577, 1778 | 0/0 | 81 |
+| PSRAM / HTTP polls | av_motion | 0/3 | 21/24/27 | 0/0 | 11311/13377, 1543 | 0/0 | 60 |
+| PSRAM / HTTP polls | av_sync_cheap | 0/3 | 0/2/26 | 0/0 | 585/9229, 1007 | 0/0 | 94 |
+| PSRAM / HTTP polls | av_motion_cheap | 0/3 | 21/24/28 | 0/0 | 11118/13082, 1061 | 0/0 | 61 |
+
+- `AUDIO TONE 1000 2000`: tone heard, position 44100, 0 underruns, 0 errors.
+- Listening: the owner saw the white flash with each of the 5 clicks of `av_sync`.
+- Repeated plays (play, play; tone, stop, play) work.
+- The ADPCM audio track is 57 KB per 5 s against 884 KB for 44.1k stereo PCM, at
+  about two thirds of the per-frame audio cost.
+- **Bug (A5b):** `AUDIO TONE` left running while Wi-Fi joins gives 29 underruns and
+  29 recoveries (stalls of more than 100 ms during the join). The next
+  `ASSET PLAY` with audio then hangs the console for good (HTTP and ping still
+  work). Suspect: the SDK `I2S_close` spins on a non-zero I2S pointer left by the
+  recovery drain. Recovery needs a reflash or a power cycle.
+- The HTTP server times out one connection after about 300 status polls at
+  10 ms intervals, with or without playback (`rx_failed` rises, `lwip_min`
+  drops to 1.3 KB), then recovers. This predates A5; it is a W1 topic.
+- The console stack's minimum free space is 800/4096 B after A/V playback.
 
 Open risks: DAC PLL lock at 22.05 kHz; I2S/SPI/Wi-Fi bus and interrupt contention;
 combined audio/video PSRAM reads; acoustic/scanout latency beyond the software
