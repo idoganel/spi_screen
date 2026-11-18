@@ -11,8 +11,11 @@ void lcd_console_help(void)
 {
     cc35_console_write("HELP | MEM | LCD INIT | LCD TEST | LCD FILL <rgb565hex>\r\n"
         "LCD SRC dmem16|dtcm8|dtcm8c | LCD BENCH [frames=30,1..1000]\r\n"
+        "LCD RAW [frames=30,1..1000]\r\n"
+        "LCD COUNTERS RESET\r\n"
         "LCD MADCTL <hex> | LCD INVERT 0|1 | LCD OFFSET <x> <y>\r\n"
-        "LCD SPEED <hz=100000..40000000>\r\n");
+        "LCD SPEED <hz=100000..40000000>\r\n"
+        "LCD HZ <hz> (alias of SPEED)\r\n");
 }
 
 static int lcd_console_number(const char *text, int base, unsigned maximum, unsigned *value)
@@ -31,7 +34,7 @@ void lcd_console_command(char *line)
     char *args[6], *token;
     unsigned argc = 0, a = 0, b = 0;
     int status = -1;
-    char report[192];
+    char report[256];
     const st7789_config_t *current = st7789_current_panel();
     st7789_config_t config = current ? *current : st7789_panel_240x240;
     for (char *p = line; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
@@ -42,7 +45,10 @@ void lcd_console_command(char *line)
     if (argc == 1 && strcmp(args[0], "HELP") == 0) { lcd_console_help(); return; }
     if (argc == 1 && strcmp(args[0], "MEM") == 0) { cc35_memory_report(); return; }
     if (argc >= 2 && strcmp(args[0], "LCD") == 0) {
-        if (argc == 2 && strcmp(args[1], "INIT") == 0) {
+        if (argc == 3 && strcmp(args[1], "COUNTERS") == 0 && strcmp(args[2], "RESET") == 0) {
+            st7789_window_stats_reset();
+            status = 0;
+        } else if (argc == 2 && strcmp(args[1], "INIT") == 0) {
             status = st7789_init(&st7789_panel_240x240);
         } else if (argc == 2 && strcmp(args[1], "TEST") == 0) {
             status = lcd_test_draw(LCD_TEST_DMEM16);
@@ -57,7 +63,10 @@ void lcd_console_command(char *line)
         } else if ((argc == 2 || argc == 3) && strcmp(args[1], "BENCH") == 0) {
             a = 30;
             if (argc == 2 || lcd_console_number(args[2], 10, 1000, &a) == 0) { status = lcd_test_bench(a); }
-        } else if (argc == 3 && strcmp(args[1], "SPEED") == 0 &&
+        } else if ((argc == 2 || argc == 3) && strcmp(args[1], "RAW") == 0) {
+            a = 30;
+            if (argc == 2 || lcd_console_number(args[2], 10, 1000, &a) == 0) { status = lcd_test_raw(a); }
+        } else if (argc == 3 && (strcmp(args[1], "SPEED") == 0 || strcmp(args[1], "HZ") == 0) &&
                    lcd_console_number(args[2], 10, 40000000, &a) == 0) {
             status = st7789_set_spi_hz(a);
         } else if (argc == 3 && strcmp(args[1], "MADCTL") == 0 &&
@@ -81,8 +90,10 @@ void lcd_console_command(char *line)
         cc35_console_write("ERROR invalid command/parameters or LCD transfer failed; HELP / LCD INIT\r\n");
         return;
     }
-    snprintf(report, sizeof(report), "LCD OK 240x240 madctl=%02x invert=%u offset=%u,%u actual_hz=%lu switch_us=%lu\r\n",
+    st7789_window_stats_t windows = st7789_window_stats();
+    snprintf(report, sizeof(report), "LCD OK 240x240 madctl=%02x invert=%u offset=%u,%u actual_hz=%lu switch_us=%lu windows_cmd=%lu windows_continued=%lu\r\n",
         current->madctl, current->invert, current->x_offset, current->y_offset,
-        (unsigned long)st7789_actual_hz(), (unsigned long)st7789_switch_us());
+        (unsigned long)st7789_actual_hz(), (unsigned long)st7789_switch_us(),
+        (unsigned long)windows.windows_cmd, (unsigned long)windows.windows_continued);
     cc35_console_write(report);
 }

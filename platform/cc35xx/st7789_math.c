@@ -1,5 +1,35 @@
 #include "st7789_math.h"
 
+void st7789_stream_invalidate(st7789_stream_t *stream, st7789_invalidation_t reason)
+{
+    (void)reason;
+    stream->valid = 0;
+}
+
+int st7789_window_plan(const st7789_stream_t *stream, size_t remaining,
+    uint16_t panel_width, uint16_t panel_height, uint16_t x, uint16_t y,
+    uint16_t width, uint16_t height, st7789_window_plan_t *plan)
+{
+    if (!width || !height || (uint32_t)x + width > panel_width ||
+        (uint32_t)y + height > panel_height) { return -1; }
+    plan->continued = stream->valid && !remaining && stream->width == width &&
+        stream->x == x && stream->bottom == panel_height && y >= stream->y &&
+        stream->pixels % width == 0 &&
+        stream->pixels / width == (size_t)(y - stream->y) &&
+        y < stream->bottom;
+    if (plan->continued) { plan->stream = *stream; }
+    else { plan->stream = (st7789_stream_t){x, y, width, panel_height, 0, 1}; }
+    return 0;
+}
+
+st7789_poll_t st7789_poll_step(unsigned *budget, int rx_empty, int tx_empty, int busy)
+{
+    if (rx_empty && tx_empty && !busy) { return ST7789_POLL_DONE; }
+    if (!*budget) { return ST7789_POLL_ERROR; }
+    --*budget;
+    return ST7789_POLL_AGAIN;
+}
+
 static int st7789_contains(uintptr_t address, size_t bytes, uintptr_t begin, uintptr_t end)
 {
     return address >= begin && address < end && bytes <= end - address;

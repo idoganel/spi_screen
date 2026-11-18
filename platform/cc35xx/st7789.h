@@ -14,6 +14,9 @@ int st7789_init(const st7789_config_t *config);
 int st7789_set_spi_hz(uint32_t hz);
 uint32_t st7789_actual_hz(void);
 uint32_t st7789_switch_us(void);
+typedef struct { uint32_t windows_cmd, windows_continued; } st7789_window_stats_t;
+st7789_window_stats_t st7789_window_stats(void);
+void st7789_window_stats_reset(void);
 int st7789_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h);
 /* Single task owner; n counts pixels. One outstanding write; keep px alive
  * and unchanged until wait. Native = CPU RGB565, wire = high byte first.

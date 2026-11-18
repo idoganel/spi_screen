@@ -5,6 +5,63 @@
 
 int main(void)
 {
+    st7789_stream_t stream = {0};
+    st7789_window_plan_t plan;
+    CHECK(st7789_window_plan(&stream, 0, 240, 240, 10, 0, 100, 34, &plan) == 0);
+    CHECK(!plan.continued && plan.stream.y == 0 && plan.stream.bottom == 240);
+    stream = plan.stream;
+    stream.pixels = 3400;
+    CHECK(st7789_window_plan(&stream, 0, 240, 240, 10, 34, 100, 34, &plan) == 0 && plan.continued);
+    CHECK(st7789_window_plan(&stream, 1, 240, 240, 10, 34, 100, 34, &plan) == 0 && !plan.continued);
+    CHECK(st7789_window_plan(&stream, 0, 240, 240, 11, 34, 100, 34, &plan) == 0 && !plan.continued);
+    CHECK(st7789_window_plan(&stream, 0, 240, 240, 10, 34, 99, 34, &plan) == 0 && !plan.continued);
+    CHECK(st7789_window_plan(&stream, 0, 240, 240, 10, 68, 100, 34, &plan) == 0 && !plan.continued);
+    ++stream.pixels;
+    CHECK(st7789_window_plan(&stream, 0, 240, 240, 10, 34, 100, 34, &plan) == 0 && !plan.continued);
+    stream.pixels = 23800;
+    CHECK(st7789_window_plan(&stream, 0, 240, 240, 10, 238, 100, 2, &plan) == 0 && plan.continued);
+    stream.pixels = 24000;
+    CHECK(st7789_window_plan(&stream, 0, 240, 240, 10, 0, 100, 34, &plan) == 0 && !plan.continued);
+    CHECK(st7789_window_plan(&stream, 0, 240, 240, 10, 240, 100, 1, &plan) == -1);
+    CHECK(st7789_window_plan(&stream, 0, 240, 240, 10, 239, 100, 2, &plan) == -1);
+    CHECK(st7789_window_plan(&stream, 0, 240, 240, 239, 0, 2, 1, &plan) == -1);
+    CHECK(st7789_window_plan(&stream, 0, 240, 240, 0, 0, 0, 1, &plan) == -1);
+    /* A full frame must use one command then seven continuations, with no
+     * implicit wrap continuation into the next frame. */
+    stream.valid = 0;
+    for (unsigned y = 0; y < 240; y += 34) {
+        unsigned rows = y < 238 ? 34 : 2;
+        CHECK(st7789_window_plan(&stream, 0, 240, 240, 0, (uint16_t)y, 240,
+            (uint16_t)rows, &plan) == 0);
+        CHECK(plan.continued == (y != 0));
+        stream = plan.stream;
+        stream.pixels += rows * 240;
+    }
+    CHECK(stream.pixels == 57600);
+    CHECK(st7789_window_plan(&stream, 0, 240, 240, 0, 0, 240, 34, &plan) == 0 && !plan.continued);
+    stream = (st7789_stream_t){5, 90, 23, 240, 23 * 10, 1};
+    CHECK(st7789_window_plan(&stream, 0, 240, 240, 5, 100, 23, 140, &plan) == 0 && plan.continued);
+    CHECK(st7789_window_plan(&stream, 23, 240, 240, 5, 100, 23, 140, &plan) == 0 && !plan.continued);
+    CHECK(st7789_window_plan(&stream, 0, 240, 240, 5, 89, 23, 10, &plan) == 0 && !plan.continued);
+    for (unsigned reason = ST7789_INVALID_COMMAND; reason <= ST7789_INVALID_SHORT_WRITE; ++reason) {
+        stream = (st7789_stream_t){0, 0, 240, 240, 8160, 1};
+        st7789_stream_invalidate(&stream, (st7789_invalidation_t)reason);
+        CHECK(st7789_window_plan(&stream, 0, 240, 240, 0, 34, 240, 34, &plan) == 0 && !plan.continued);
+    }
+    {
+        unsigned budget = 3;
+        CHECK(st7789_poll_step(&budget, 0, 1, 0) == ST7789_POLL_AGAIN);
+        CHECK(st7789_poll_step(&budget, 1, 0, 0) == ST7789_POLL_AGAIN);
+        CHECK(st7789_poll_step(&budget, 1, 1, 1) == ST7789_POLL_AGAIN);
+        CHECK(budget == 0);
+        CHECK(st7789_poll_step(&budget, 0, 1, 0) == ST7789_POLL_ERROR);
+        CHECK(st7789_poll_step(&budget, 1, 1, 0) == ST7789_POLL_DONE);
+        budget = ST7789_POLL_LIMIT;
+        for (unsigned i = 0; i < ST7789_POLL_LIMIT; ++i) {
+            CHECK(st7789_poll_step(&budget, 0, 0, 1) == ST7789_POLL_AGAIN);
+        }
+        CHECK(st7789_poll_step(&budget, 1, 0, 1) == ST7789_POLL_ERROR);
+    }
     size_t left = 57600, chunks = 0, total = 0;
     CHECK(st7789_chunk_pixels(0) == 0);
     CHECK(st7789_chunk_pixels(8191) == 8191);

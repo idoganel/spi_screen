@@ -3,6 +3,8 @@
 #include "prof.h"
 #include <ti/drivers/GPIO.h>
 #include <ti/drivers/SPI.h>
+#include <ti/drivers/Power.h>
+#include <ti/drivers/power/PowerWFF3.h>
 #include <ti/drivers/spi/SPIWFF3DMA.h>
 #include <ti/drivers/dpl/ClockP.h>
 #include <ti/drivers/dpl/HwiP.h>
@@ -26,6 +28,8 @@ static SPI_Handle st7789_spi;
 static st7789_config_t st7789_config;
 static uint32_t st7789_clock;
 static size_t st7789_remaining;
+static st7789_stream_t st7789_stream;
+static st7789_window_stats_t st7789_windows;
 static int st7789_ready;
 
 /* The transaction must outlive SPI_transfer(), including an immediate callback. */
@@ -76,6 +80,8 @@ static int st7789_select_bits(unsigned bits)
 }
 
 uint32_t st7789_switch_us(void) { return prof_cycles_to_us(st7789_async.switch_cycles); }
+st7789_window_stats_t st7789_window_stats(void) { return st7789_windows; }
+void st7789_window_stats_reset(void) { st7789_windows = (st7789_window_stats_t){0}; }
 
 extern unsigned char st7789_dtcm_begin[], st7789_dtcm_end[];
 extern unsigned char st7789_dmem_begin[], st7789_dmem_end[];
@@ -106,6 +112,7 @@ static void st7789_callback(SPI_Handle handle, SPI_Transaction *transaction)
 
 static int st7789_error(void)
 {
+    st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_ERROR);
     st7789_remaining = 0;
     st7789_ready = 0;
     st7789_async.left = 0;
@@ -164,6 +171,10 @@ int st7789_wait(void)
             st7789_async.transaction.count != st7789_async.frames) {
             return st7789_error();
         }
+        /* Count only completed pixels, never merely queued or failed jobs. */
+        if (st7789_stream.valid) {
+            st7789_stream.pixels += st7789_async.frames * (st7789_async.bits / 8) / 2;
+        }
         /* Split and stage only in task context, never in the callback. */
         if (st7789_async.left != 0 && st7789_start_chunk() != 0) { return -1; }
     }
@@ -175,19 +186,99 @@ static int st7789_transfer(size_t bytes)
     return st7789_start(st7789_tx, bytes) == 0 ? st7789_wait() : -1;
 }
 
+static int st7789_fifo_idle(uint32_t base)
+{
+    unsigned budget = ST7789_POLL_LIMIT;
+    /* At the minimum 100 kHz, even 32 queued 16-bit FIFO words take only
+     * 5.12 ms. 2^20 iterations at 160 MHz allow at least 6.55 ms even at
+     * an impossible one cycle/iteration, yet bound stuck BUSY/RX/TX.
+     * Interrupts remain enabled; preemption may extend wall time. */
+    for (;;) {
+        uint32_t status = HWREG(base + SPI_O_STA);
+        st7789_poll_t poll = st7789_poll_step(&budget, (status & SPI_STA_RFE) != 0,
+            (status & SPI_STA_TFE) != 0, (status & SPI_STA_BUSY) != 0);
+        if (poll == ST7789_POLL_DONE) { return 0; }
+        if (poll == ST7789_POLL_ERROR) { return st7789_error(); }
+        if (!(status & SPI_STA_RFE)) { (void)HWREG(base + SPI_O_RXDATA); }
+    }
+}
+
+static void st7789_fifo_bits(uint32_t base, unsigned bits)
+{
+    uint32_t start = prof_systick_cycles();
+    uint32_t ctl1 = HWREG(base + SPI_O_CTL1);
+    /* Like SDK configSPI, change DSS only with EN=0. Preserve HWCSN,
+     * clocks and the SDK object's dataSize/DMA width; no transaction uses
+     * this temporary command width. The idle panel retains RAMWR over CS. */
+    HWREG(base + SPI_O_CTL1) = ctl1 & ~SPI_CTL1_EN_M;
+    HWREG(base + SPI_O_CTL0) = (HWREG(base + SPI_O_CTL0) & ~SPI_CTL0_DSS_M) | (bits - 1u);
+    HWREG(base + SPI_O_CTL1) = ctl1;
+    st7789_async.switch_cycles += prof_systick_cycles() - start;
+}
+
+static int st7789_fifo_write(uint32_t base, const uint8_t *data, size_t n)
+{
+    for (size_t i = 0; i < n; ++i) {
+        unsigned budget = ST7789_POLL_LIMIT;
+        for (;;) {
+            uint32_t status = HWREG(base + SPI_O_STA);
+            st7789_poll_t poll = st7789_poll_step(&budget, 1, (status & SPI_STA_TNF) != 0, 0);
+            if (poll == ST7789_POLL_DONE) { break; }
+            if (poll == ST7789_POLL_ERROR) { return st7789_error(); }
+        }
+        HWREG(base + SPI_O_TXDATA) = data[i];
+    }
+    return st7789_fifo_idle(base);
+}
+
 static int st7789_command(uint8_t command, const uint8_t *data, size_t n)
 {
-    uint8_t *bytes = (uint8_t *)st7789_tx;
-    if (st7789_select_bits(8) != 0) { return -1; }
-    GPIO_write(CONFIG_LCD_DC, 0);
-    bytes[0] = command;
-    if (st7789_transfer(1) != 0) { return -1; }
-    GPIO_write(CONFIG_LCD_DC, 1);
-    if (n != 0) {
-        for (size_t i = 0; i < n; ++i) { bytes[i] = data[i]; }
-        return st7789_transfer(n);
+    const SPIWFF3DMA_HWAttrs *attrs;
+    uint32_t base, mask;
+    int status = -1;
+    st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_COMMAND);
+    if (st7789_wait() != 0 || st7789_spi == NULL || n > 4) { return st7789_error(); }
+    attrs = st7789_spi->hwAttrs;
+    base = attrs->baseAddr;
+    Power_setConstraint(PowerWFF3_DISALLOW_SLEEP);
+    mask = HWREG(base + SPI_O_IMASK);
+    HWREG(base + SPI_O_IMASK) = 0;
+    /* SDK hwiFxn disables both request enables before posting the callback.
+     * Its DMA/RXOVF interrupt masks remain set. Mask locally so polled RX
+     * cannot enter the driver's headPtr-dependent ISR. Never steal live DMA. */
+    if (HWREG(base + SPI_O_DMACR) & (SPI_DMACR_TXEN | SPI_DMACR_RXEN)) {
+        (void)st7789_error();
+        goto done;
     }
-    return 0;
+    if (st7789_fifo_idle(base) != 0) { goto done; }
+    if (st7789_async.bits != 8) { st7789_fifo_bits(base, 8); }
+    if (!(HWREG(base + SPI_O_CTL1) & SPI_CTL1_EN)) {
+        /* Match SDK enableSPI: enable first, then mux controller pads.
+         * SPI_open leaves them unmuxed until the first SDK transaction. */
+        HWREG(base + SPI_O_CTL1) |= SPI_CTL1_EN;
+        GPIO_setConfigAndMux(attrs->sclkPin, GPIO_CFG_NO_DIR, attrs->sclkPinMux);
+        GPIO_setConfigAndMux(attrs->picoPin, GPIO_CFG_NO_DIR, attrs->picoPinMux);
+        GPIO_setConfigAndMux(attrs->pociPin, GPIO_CFG_INPUT, attrs->pociPinMux);
+        GPIO_setConfigAndMux(attrs->csnPin, GPIO_CFG_NO_DIR, attrs->csnPinMux);
+    }
+    /* fifo_write drains RX and waits for TFE AND !BUSY before each DC edge.
+     * A phase queues at most four bytes, safely below the 32-entry RX FIFO. */
+    GPIO_write(CONFIG_LCD_DC, 0);
+    if (st7789_fifo_write(base, &command, 1) != 0) { goto done; }
+    GPIO_write(CONFIG_LCD_DC, 1);
+    if (st7789_fifo_write(base, data, n) != 0) { goto done; }
+    if (st7789_async.bits != 8) { st7789_fifo_bits(base, st7789_async.bits); }
+    status = 0;
+done:
+    /* On a timeout do not change DC/DSS while a word might still shift.
+     * Quiesce the IP; the existing not-ready error path requires init. */
+    if (status != 0) { HWREG(base + SPI_O_CTL1) &= ~SPI_CTL1_EN_M; }
+    HWREG(base + SPI_O_ICLR) = SPI_ICLR_RXOVF | SPI_ICLR_PER | SPI_ICLR_RTOUT |
+        SPI_ICLR_RX | SPI_ICLR_TX | SPI_ICLR_TXEMPTY | SPI_ICLR_IDLE |
+        SPI_ICLR_DMARX | SPI_ICLR_DMATX;
+    HWREG(base + SPI_O_IMASK) = mask;
+    Power_releaseConstraint(PowerWFF3_DISALLOW_SLEEP);
+    return status;
 }
 
 static int st7789_open(uint32_t hz, unsigned bits)
@@ -196,6 +287,7 @@ static int st7789_open(uint32_t hz, unsigned bits)
     ClockP_FreqHz cpu;
     const SPIWFF3DMA_HWAttrs *attrs;
     uint32_t prescaler, scr;
+    st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_REOPEN);
     if (st7789_async.done == NULL) {
         st7789_async.done = xSemaphoreCreateBinaryStatic(&st7789_async.semaphore);
         if (st7789_async.done == NULL) { return st7789_error(); }
@@ -235,6 +327,7 @@ static int st7789_open(uint32_t hz, unsigned bits)
 
 int st7789_set_spi_hz(uint32_t hz)
 {
+    st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_HZ);
     if (hz < 100000 || hz > 40000000) { return -1; }
     if (st7789_wait() != 0) { return -1; }
     st7789_remaining = 0;
@@ -250,6 +343,7 @@ int st7789_init(const st7789_config_t *config)
 {
     uint8_t color_mode = 0x55;
     uint32_t ram_w, ram_h;
+    st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_INIT);
     if (config == NULL) { return -1; }
     ram_w = (config->madctl & 0x20) != 0 ? 320 : 240;
     ram_h = (config->madctl & 0x20) != 0 ? 240 : 320;
@@ -284,16 +378,25 @@ int st7789_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h)
 {
     uint16_t x0, y0, x1, y1;
     uint8_t columns[4], rows[4];
+    st7789_window_plan_t plan;
     if (st7789_wait() != 0) { return -1; }
     st7789_async.switch_cycles = 0;
-    st7789_remaining = 0;
-    if (!st7789_ready || w == 0 || h == 0 ||
-        (uint32_t)x + w > st7789_config.width ||
-        (uint32_t)y + h > st7789_config.height) { return -1; }
+    if (st7789_remaining != 0) {
+        st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_SHORT_WRITE);
+    }
+    if (!st7789_ready || st7789_window_plan(&st7789_stream, st7789_remaining,
+            st7789_config.width, st7789_config.height, x, y, w, h, &plan) != 0) {
+        return st7789_error();
+    }
+    st7789_remaining = (size_t)w * h;
+    if (plan.continued) {
+        ++st7789_windows.windows_continued;
+        return 0;
+    }
     x0 = x + st7789_config.x_offset;
     y0 = y + st7789_config.y_offset;
     x1 = x0 + w - 1;
-    y1 = y0 + h - 1;
+    y1 = st7789_config.y_offset + plan.stream.bottom - 1;
     columns[0] = (uint8_t)(x0 >> 8); columns[1] = (uint8_t)x0;
     columns[2] = (uint8_t)(x1 >> 8); columns[3] = (uint8_t)x1;
     rows[0] = (uint8_t)(y0 >> 8); rows[1] = (uint8_t)y0;
@@ -301,7 +404,8 @@ int st7789_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h)
     if (st7789_command(0x2a, columns, 4) != 0 ||
         st7789_command(0x2b, rows, 4) != 0 ||
         st7789_command(0x2c, NULL, 0) != 0) { return -1; }
-    st7789_remaining = (size_t)w * h;
+    st7789_stream = plan.stream;
+    ++st7789_windows.windows_cmd;
     return 0;
 }
 
@@ -309,7 +413,7 @@ int st7789_write_async(const void *px, size_t n, st7789_order_t order)
 {
     if (!st7789_ready || st7789_async.active ||
         (order != ST7789_ORDER_NATIVE && order != ST7789_ORDER_WIRE) ||
-        (px == NULL && n != 0) || n > st7789_remaining) { return -1; }
+        (px == NULL && n != 0) || n > st7789_remaining) { return st7789_error(); }
     st7789_remaining -= n;
     st7789_async.order = order;
     st7789_async.next = px;
@@ -319,8 +423,11 @@ int st7789_write_async(const void *px, size_t n, st7789_order_t order)
 
 int st7789_fill(uint16_t color)
 {
+    st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_FILL);
     if (st7789_set_window(0, 0, st7789_config.width, st7789_config.height) != 0 ||
         st7789_select_bits(16) != 0) { return -1; }
+    /* Fill uses its own transfer path, outside cursor accounting. */
+    st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_FILL);
     for (size_t i = 0; i < ST7789_CHUNK_BYTES / 2; ++i) { st7789_tx[i] = color; }
     while (st7789_remaining != 0) {
         size_t n = st7789_chunk_pixels(st7789_remaining);

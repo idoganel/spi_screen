@@ -11,6 +11,7 @@
 #include "lcd_buffers.h"
 #include "lvport.h"
 #include "prof.h"
+#include "idle.h"
 #include "st7789.h"
 #include "ui_assets.h"
 #if CC35_WIFI
@@ -219,6 +220,7 @@ static int asset_player_play(const char *id, uint32_t loops)
         lcd_buffers_claim(LCD_BUFFERS_BENCH)) { return -1; }
     uint64_t decode = 0, wait = 0, clock = 0, decoded = 0, sent = 0, compressed = 0;
     uint32_t maximum = 0, frames = 0, late = 0, errors = 0, previous = prof_cycles();
+    uint32_t start_tick = (uint32_t)xTaskGetTickCount(), idle = cc35_idle_ticks();
     asset_pipeline_t pipeline;
     asset_pipeline_begin(&pipeline);
     asset_playback_io_t io = {{(uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, 0, 0),
@@ -265,14 +267,18 @@ playback_done:
     uint64_t us = asset_player_us(clock);
     uint32_t fps = us ? (uint32_t)((uint64_t)frames * 1000000000U / us) : 0;
     /* This caller remains on the stack during the A/V dispatch above. */
-    static char text[512] __attribute__((section(".internalRAM.bss.assets")));
-    snprintf(text, sizeof(text), "ASSET PLAY %s src=%s frames=%lu target_fps=%lu/%lu achieved_fps=%lu.%03lu late=%lu decode_us_avg=%llu decode_us_max=%llu spi_wait_us/frame=%llu decoded_bytes/frame=%llu sent_bytes/frame=%llu compressed_bytes/frame=%llu elapsed_us=%llu errors=%lu\r\n",
+    static char text[640] __attribute__((section(".internalRAM.bss.assets")));
+    st7789_window_stats_t windows = st7789_window_stats();
+    uint32_t ticks = (uint32_t)xTaskGetTickCount() - start_tick;
+    uint32_t idle_pct = ticks ? (cc35_idle_ticks() - idle) * 100U / ticks : 0;
+    snprintf(text, sizeof(text), "ASSET PLAY %s src=%s frames=%lu target_fps=%lu/%lu achieved_fps=%lu.%03lu late=%lu decode_us_avg=%llu decode_us_max=%llu spi_wait_us/frame=%llu decoded_bytes/frame=%llu sent_bytes/frame=%llu compressed_bytes/frame=%llu elapsed_us=%llu errors=%lu windows_cmd=%lu windows_continued=%lu idle_pct=%lu\r\n",
         e.name, asset_player_source(), (unsigned long)frames, (unsigned long)e.fps_num, (unsigned long)e.fps_den,
         (unsigned long)(fps / 1000), (unsigned long)(fps % 1000), (unsigned long)late,
         (unsigned long long)(frames ? asset_player_us(decode) / frames : 0),
         (unsigned long long)asset_player_us(maximum), (unsigned long long)(frames ? asset_player_us(wait) / frames : 0),
         (unsigned long long)(frames ? decoded / frames : 0), (unsigned long long)(frames ? sent / frames : 0),
-        (unsigned long long)(frames ? compressed / frames : 0), (unsigned long long)us, (unsigned long)errors);
+        (unsigned long long)(frames ? compressed / frames : 0), (unsigned long long)us, (unsigned long)errors,
+        (unsigned long)windows.windows_cmd, (unsigned long)windows.windows_continued, (unsigned long)idle_pct);
     cc35_console_write(text);
     return errors ? -1 : 0;
 }

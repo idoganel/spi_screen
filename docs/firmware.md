@@ -709,6 +709,86 @@ No hardware was accessed during implementation. Run these steps on board #2X:
    increasing transport errors, or incomplete redraw is a failure to investigate.
    Do not shrink stack/pool reservations using host measurements.
 
+## F4 window commands, streaming and raw transport measurement
+
+Commands now use bounded polled FIFO writes, including initialization; pixels
+still use the existing SDK callback DMA path and unchanged memory/order policy.
+Every DC transition waits for **TFE and !BUSY**, draining RX until empty. Each
+phase queues at most four bytes. Both idle/RX-drain and TX-space polls allow
+at most 1,048,576 unsuccessful iterations and return through the not-ready
+transport-error path on exhaustion. At 160 MHz even one cycle/iteration allows
+6.55 ms, more than 32 16-bit words at the minimum 100 kHz (5.12 ms).
+Interrupts stay enabled, so this is an iteration bound, not a preemption-proof
+wall-clock deadline. On failure the module is disabled without changing DC or
+DSS on a potentially shifting word; `LCD INIT` / LVGL recovery reinitializes it.
+The pre-existing DMA semaphore wait is unchanged and remains unbounded.
+
+SDK 10.20.00.39 evidence (`source/ti/drivers/spi/SPIWFF3DMA.c`):
+
+- `498-509`: final completion clears **both DMACR request enables** before
+  posting the callback SWI. No new transaction is queued by our callback.
+- `801-808`: the driver enables DMATX/DMARX and RXOVF interrupts; these masks
+  survive normal completion. The polled path saves IMASK, masks this SPI only,
+  checks DMACR is zero, clears polled event flags, then restores IMASK. It
+  holds `PowerWFF3_DISALLOW_SLEEP`, balanced on every exit.
+- `1020-1131`, `1339-1363`: ordinary DMA setup connects/configures RX from
+  RXDATA into our explicit DMEM buffer; **it does not flush stale RX**.
+  `1181-1210` flushes FIFOs at initialization/error, not every transaction.
+  Therefore the polled path drains RX itself before DMA is allowed again.
+- `1196-1243`, `1728-1740`: SDK configuration writes DSS while disabled.
+  `hw_spi.h:1346-1385` defines read/write DSS and its 8/16-bit encodings.
+  Commands temporarily select DSS=7 with EN=0, then restore DSS=15 for a
+  dmem16 handle. The SDK object's dataSize, DMA channel word size, clock and
+  HWCSN are untouched. No command closes/reopens SPI. Real pixel-mode changes
+  still reopen via the SDK to configure DMA widths safely.
+- `1260-1280`, `1567-1584`: enabling the controller precedes pad muxing. The
+  first polled command after open follows that order too. `183-210` explains
+  the avoided close cost: Hwi/Swi teardown, pin release and power dependency.
+
+The portable `st7789_window_plan` opens columns exactly as requested but opens
+rows **from y through panel height - 1**, with offsets applied only when encoding
+the real command. Successful DMA completions advance a pixel cursor. A later
+window with identical columns, all previous requested pixels completed, and y
+equal to that cursor at a row boundary continues RAMWR without commands. It
+drains any in-flight DMA before making the decision. The caller's new width *
+height remains the write limit. Reaching the panel bottom never wraps into a
+continuation at row zero. A skipped video band or changed columns starts a new
+cheap window. LVGL/video callers retain their window and payload calls.
+
+Invalidate on every command, init, SPI-Hz request, fill, transport error and
+real 8/16-bit reopen. Incomplete caller windows also invalidate (including
+mid-row cursors); failed validation cannot leave a reusable stream. Fill
+invalidates both before its window and before its separate transfer loop.
+Temporary DSS changes restore the same handle without a reopen or panel
+command, preserving RAMWR. An initial pixel-mode reopen deliberately loses
+continuation until the next real window; steady dmem16 bands still continue.
+
+`windows_cmd` and `windows_continued` are cumulative uint32 counters, appended
+to `LCD OK`, `LV` stats/bench rows, `ASSET PLAY` and audio-backed `ASSET AV`
+rows. `LCD COUNTERS RESET` resets only these counters, not the stream. They
+are not reset by `LV STATS`; compare snapshots for a per-capture count.
+Video-only `ASSET PLAY` also appends system `idle_pct`; `ASSET AV` appends
+`spi_wait_us/frame` (DMA wait only, excluding commands/decode). Existing fields
+keep their names and order. `LCD HZ <hz>` is an alias of `LCD SPEED <hz>`.
+
+`LCD RAW [frames]` defaults to 30, range 1..1000, and prints six lines: dmem16,
+dtcm8, dtcm8c, each with `win=frame` and `win=band`. Both buffers are filled
+once per mode outside timing; dtcm8c is swapped there too. No rendering or
+swapping happens inside timing. Each timed frame sends seven 34-row bands
+and one two-row band and waits for the last DMA. `window_us` averages only
+time in set_window, after the previous DMA was drained explicitly; it excludes
+previous payload wire time. `frame_us` includes all waits/submission/window
+work. `switch_us` sums measured frame-size setup cost per frame. `MB/s` is
+decimal payload rate; `wire_pct` is 100 * (115200 * 8 / actual_hz) / frame time.
+The band variant automatically exercises continuation in the new driver.
+
+Board results (2026-11-18): `wire_pct` 98.9% in every mode, a real window
+~25 us, a continued window ~4 us. See
+[benchmarks.md](benchmarks.md#f4-window-commands-and-wire-rate-board-2x-2026-11-18).
+Host tests cover full-frame/narrow continuation, skipped/different columns,
+short/mid-row writes, the bottom edge, every invalidation reason and the
+poll-budget exhaustion paths.
+
 ## Transport contract
 
 `st7789_write_async(px, n, order)` takes a **pixel count**, with exactly one
@@ -744,8 +824,9 @@ Both pairs and driver staging have dedicated audited input sections.
 The target pair loop uses CMSIS `__REV16` and alias-safe 32-bit loads/stores;
 it runs from CRAM through `.TI.ramfunc` / startup BINIT copying. The host
 reference checks the same pair operation and tail/alignment cases.
-`st7789_switch_us()` measures cumulative 8/16-bit close/reopen cost since the
-last window setup. A full-frame window avoids paying it at every band.
+`st7789_switch_us()` measures cumulative frame-size setup cost since the last
+window setup: temporary DSS changes plus any actual pixel-mode SDK reopen.
+Continuation needs neither commands nor a frame-size change.
 
 ## Console
 
@@ -763,10 +844,12 @@ lines are rejected through the next newline. Backspace and CR/LF are supported.
 | `LCD SRC dtcm8` | Same picture rendered directly in wire order in DTCM + 8-bit DMA |
 | `LCD SRC dtcm8c` | Same picture rendered native in DTCM, REV16 swapped, then 8-bit DMA |
 | `LCD BENCH [frames]` | Default 30, range 1..1000; all three paths with the same gradient |
+| `LCD RAW [frames]` | Default 30, range 1..1000; six transport-only lines, frame/band windows per mode |
+| `LCD COUNTERS RESET` | Zero cumulative window command/continuation counters |
 | `LCD MADCTL <hex>` | Reinitialize with chosen orientation/RGB-BGR bits |
 | `LCD INVERT 0\|1` | Reinitialize inversion setting |
 | `LCD OFFSET <x> <y>` | Reinitialize RAM offset, rejecting out-of-RAM windows |
-| `LCD SPEED <hz>` | Request 100 kHz..40 MHz; report actual divider-derived clock |
+| `LCD SPEED <hz>` / `LCD HZ <hz>` | Request 100 kHz..40 MHz; report actual divider-derived clock |
 
 Each successful LCD command prints `LCD OK`, configuration, actual clock and
 switch time. At boot expect build ID/date/time, board/flash/PSRAM configuration,
@@ -782,6 +865,7 @@ per frame to avoid the 32-bit cycle counter's 26.84 s wrap at 160 MHz. Power
 policy is disabled/restored around the benchmark to preserve the reference's
 SysTick/DWT timing across DMA waits. Swap time should be zero for dmem16/dtcm8
 and positive for dtcm8c. These are synthetic rendering costs, not LVGL results.
+The first band of each BENCH frame renders while DMA is idle, so its rendering time is not overlapped.
 
 Wire-only theory at 40 MHz: **5.000 MB/s**, **23,040 us/frame**, **43.40 FPS**.
 A full 34-row band takes 3,264 us; the final two rows take 192 us. Real frame

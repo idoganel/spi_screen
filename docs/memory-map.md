@@ -66,6 +66,12 @@ tables, not an audited A5c linked map. Final region padding, signed image size
 and free-space deltas require a successful link and must not be inferred from
 this object-only measurement. See `docs/audio.md` for final script results.
 
+F4 (2026-11-18): both clean firmware builds link, sign and pass the audits
+with 0 warnings (reviewer run; Codex's sandbox could not read
+`build/assets-short.bin`). Wi-Fi signed image 1,701,832 B. Placement changes
+are tiny: +24 B DTCM (stream state and window counters), +128 B DMEM (larger
+`ASSET PLAY` report buffer). No draw/DMA buffer, pool, stack or PSRAM changes.
+
 P2 signed-image results (both clean builds, 0 project / 0 SDK warnings,
 placement/signing audits passed):
 

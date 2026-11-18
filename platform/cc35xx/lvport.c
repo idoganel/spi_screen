@@ -196,10 +196,11 @@ static void lvport_report(char *out, size_t capacity)
     vTaskGetInfo(NULL, &task_status, pdTRUE, eInvalid);
     uint32_t ms = lvport_tick() - lvport_window_start;
     lvport_summarize(&lvport_counts, ms, prof_hz(), &s);
+    st7789_window_stats_t windows = st7789_window_stats();
     snprintf(out, capacity,
         "LV %s scene=%s window_ms=%lu frames=%lu fps=%lu.%03lu bands/frame=%lu.%03lu bytes/frame=%lu "
         "render_us=%lu wait_us=%lu swap_us=%lu task_busy_pct=%lu.%01lu idle_pct=%lu demo=%s "
-        "pool_used=%lu pool_free=%lu pool_high=%lu stack_free_min=%lu/%u errors=%lu\r\n",
+        "pool_used=%lu pool_free=%lu pool_high=%lu stack_free_min=%lu/%u errors=%lu windows_cmd=%lu windows_continued=%lu\r\n",
         lvport_modes[lvport_mode].name, (unsigned)lvport_scene == 2 ? "assets" : lvport_scene == UI_BENCH_FAN ? "fan" : "full",
         (unsigned long)ms, (unsigned long)lvport_counts.frames,
         (unsigned long)(s.fps_milli / 1000), (unsigned long)(s.fps_milli % 1000),
@@ -211,7 +212,8 @@ static void lvport_report(char *out, size_t capacity)
         (unsigned long)(memory.total_size - memory.free_size), (unsigned long)memory.free_size,
         (unsigned long)memory.max_used,
         (unsigned long)(task_status.usStackHighWaterMark * sizeof(StackType_t)),
-        LVPORT_STACK_BYTES, (unsigned long)(lvport_errors - lvport_window_errors));
+        LVPORT_STACK_BYTES, (unsigned long)(lvport_errors - lvport_window_errors),
+        (unsigned long)windows.windows_cmd, (unsigned long)windows.windows_continued);
     if ((unsigned)lvport_scene == 2) {
         size_t used = strlen(out);
         snprintf(out + used, capacity - used, "ASSET LV src=%s\r\n", asset_player_source());

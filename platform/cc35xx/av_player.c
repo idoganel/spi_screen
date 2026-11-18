@@ -4,6 +4,7 @@
 #include "bringup.h"
 #include "idle.h"
 #include "prof.h"
+#include "st7789.h"
 #if CC35_WIFI
 #include "asset_service.h"
 #endif
@@ -51,7 +52,7 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
 {
     int error = 0, interrupted = 0;
     uint32_t start_tick = (uint32_t)xTaskGetTickCount(), idle = cc35_idle_ticks();
-    uint64_t decode = 0, audio_decode = 0;
+    uint64_t decode = 0, audio_decode = 0, wait = 0;
     uint32_t maximum = 0, audio_maximum = 0, underruns = 0, minimum = AUDIO_I2S_RING, errors = 0, recoveries = 0;
     asset_av_t av;
     asset_av_begin(&av, track->width, video->fps_num, video->fps_den);
@@ -87,10 +88,16 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
                 uint8_t *buffer = io->buffers[buffer_index];
                 status = asset_block_decode(&block, buffer, ASSET_BAND_BYTES);
                 frame_decode += prof_cycles() - begin;
-                if (status || io->wait(io->context) || io->send(io->context, band, buffer, block.raw_size)) { error = -1; break; }
+                if (status) { error = -1; break; }
+                begin = prof_cycles();
+                int wait_error = io->wait(io->context);
+                wait += prof_cycles() - begin;
+                if (wait_error || io->send(io->context, band, buffer, block.raw_size)) { error = -1; break; }
                 buffer_index ^= 1U;
             }
+            uint32_t wait_start = prof_cycles();
             if (io->wait(io->context)) { error = -1; }
+            wait += prof_cycles() - wait_start;
             decode += frame_decode;
             if (frame_decode > maximum) { maximum = frame_decode; }
             if (!error) { asset_av_present(&av, frame, audio_i2s_position()); }
@@ -120,7 +127,8 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
     }
     uint32_t ticks = (uint32_t)xTaskGetTickCount() - start_tick;
     uint32_t idle_pct = ticks ? (cc35_idle_ticks() - idle) * 100U / ticks : 0;
-    snprintf(av_player_text, sizeof(av_player_text), "ASSET AV %s frames=%lu late=%lu dropped=%lu underruns=%lu min_ring=%lu offset_ms_min/avg/max=%ld/%ld/%ld video_decode_us_avg/max=%llu/%llu audio_decode_us_per_video_frame=%llu audio_refill_us_max=%llu i2s_errors=%lu recoveries=%lu idle_pct=%lu interrupted=%u error=%d\r\n",
+    st7789_window_stats_t windows = st7789_window_stats();
+    snprintf(av_player_text, sizeof(av_player_text), "ASSET AV %s frames=%lu late=%lu dropped=%lu underruns=%lu min_ring=%lu offset_ms_min/avg/max=%ld/%ld/%ld video_decode_us_avg/max=%llu/%llu audio_decode_us_per_video_frame=%llu audio_refill_us_max=%llu i2s_errors=%lu recoveries=%lu idle_pct=%lu interrupted=%u error=%d windows_cmd=%lu windows_continued=%lu spi_wait_us/frame=%llu\r\n",
         video->name, (unsigned long)av.presented, (unsigned long)av.late, (unsigned long)av.dropped,
         (unsigned long)underruns, (unsigned long)minimum, (long)(av.offset_min_us / 1000),
         (long)(av.presented ? av.offset_sum_us / av.presented / 1000 : 0), (long)(av.offset_max_us / 1000),
@@ -128,7 +136,9 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
         (unsigned long long)((uint64_t)maximum * 1000000U / prof_hz()),
         (unsigned long long)(av.presented ? audio_decode * 1000000U / prof_hz() / av.presented : 0),
         (unsigned long long)((uint64_t)audio_maximum * 1000000U / prof_hz()),
-        (unsigned long)errors, (unsigned long)recoveries, (unsigned long)idle_pct, interrupted != 0, error);
+        (unsigned long)errors, (unsigned long)recoveries, (unsigned long)idle_pct, interrupted != 0, error,
+        (unsigned long)windows.windows_cmd, (unsigned long)windows.windows_continued,
+        (unsigned long long)(av.presented ? wait * 1000000U / prof_hz() / av.presented : 0));
     cc35_console_write(av_player_text);
     return error;
 }

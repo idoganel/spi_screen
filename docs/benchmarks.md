@@ -1,5 +1,43 @@
 # Board benchmarks
 
+## F4: window commands and wire rate (board #2X, 2026-11-18)
+
+Same board, panel, pack (PSRAM, retained) and 40 MHz SPI for both images;
+Wi-Fi not joined. "Before" is the A5c image (`6419b5c`), "after" is F4.
+
+**Raw wire rate** (`LCD RAW 100`, F4 image; pre-filled buffers, no rendering):
+
+| Mode | win=frame frame_us / wire % | win=band frame_us / wire % | window_us (command / continued) |
+|---|---:|---:|---:|
+| dmem16 | 23,302 / 98.87 | 23,308 / 98.85 | 30 / 5 |
+| dtcm8 | 23,285 / 98.94 | 23,300 / 98.88 | 24 / 4 |
+| dtcm8c | 23,285 / 98.94 | 23,300 / 98.88 | 25 / 4 |
+
+Theory is 23,040 us per frame. The SPI DMA itself runs at ~99% of the wire
+(doom M3.3c: 99.4%), so HWCSN is doing its job. A real window (CASET/RASET/
+RAMWR by polled FIFO writes) now costs ~25 us instead of five DMA round trips.
+A continued window costs ~4 us, so a window per band is free.
+
+`LCD BENCH` stays at ~89%: 25,713 us before and after for dtcm8, because its
+first band's render (~2.2 ms) is never overlapped with DMA. It measures
+render+transport, not the wire.
+
+**Before / after:**
+
+| Metric | Before | After |
+|---|---:|---:|
+| `LCD BENCH 100` dtcm8 / dmem16 frame_us | 25,837 / 26,204 | 25,713 / 25,938 |
+| `LV SCENE full`, `LV BENCH 5` fps dtcm8s / dtcm8c / dmem16 | 37.4 / 35.6 / 35.2 | 39.3 / 37.4 / 39.0 |
+| `LV SCENE full` idle % dtcm8s / dmem16 | 56 / 46 | 60 / 54 |
+| `LV SCENE fan` sweep dtcm8s fps | 55.4 (long `LV STATS` window) | 60.2 (`LV BENCH 5`) |
+| `ASSET PLAY av_motion` idle % / video decode avg us | 61 / 11,196 | 65 / 10,885 |
+| A/V clips late / underruns / offset max ms | 0 / 0 / 27 | 0 / 0 / 26 |
+
+All four A/V clips stayed clean (0 late, 0 dropped, 0 underruns, offsets
+0/2/25 ms and 20/23/26 ms). `LCD SPEED 20000000` / `40000000` with `LCD TEST`
+gave a correct picture. The remaining full-scene limit is the wire
+(23.0 ms of 25.5 ms per frame) plus the first band's render.
+
 Board #2X (CC35x1E ET, 160 MHz), SPI1 at 40 MHz, 240x240, LVGL 9.6.0, two
 34-row draw buffers (16,320 B each). **No panel attached** during these runs:
 SPI timing is real, pixels were not checked by eye. Each row is `LV BENCH 10`
