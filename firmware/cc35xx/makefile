@@ -18,7 +18,7 @@ $(error CC35_WIFI must be 0 or 1)
 endif
 EXTRA_SOURCE_DIRS ?=
 EXTRA_INCLUDE_PATHS ?=
-ASSET_PACK ?= $(REPO_DIR)/build/assets-test.bin
+ASSET_PACK ?= $(REPO_DIR)/build/assets-short.bin
 LVGL_FAST_MEM ?= 1
 LVPORT_DEFAULT_MODE ?= dtcm8s
 ifeq ($(filter $(LVPORT_DEFAULT_MODE),dtcm8s dtcm8c dmem16),)

@@ -38,12 +38,15 @@
 MEMORY
 {
     FLASH_INT_VEC (RWX) : origin = 0x14000000, length = 0x2400
-    FLASH (RX) : origin = 0x14002400, length = build_linker_toolbox_FLASH_SIZE - 0x2400
+    /* Toolbox 4.3.23 FLASH_SIZE ignores vendor-specific storage (doom #8).
+     * Fixed physical app slot 0x245000..0x400000, including 8 KiB prefix. */
+    FLASH (RX) : origin = 0x14002400, length = 0x1bb000 - 0x2400
     CRAM (RWX) : origin = 0, length = 0x8000
     TCM_DRAM_NON_SECURE (RW) : origin = 0x20000000, length = 0xffff
     CONNECTIVITY_SHARED_MEM (RW) : origin = 0x28000000, length = 0x100
     BOOT_REPORT_SHARED_MEM (RW) : origin = 0x28000100, length = 0xcb0
-    DRAM (RWX) : origin = 0x28000db0, length = 0x80000 - 0xdb0
+    DRAM (RWX) : origin = 0x28000db0, length = 0x80000 - 0xdb0 - 32
+    ASSET_HANDOFF (RW) : origin = 0x2807ffe0, length = 32
     PSRAM (RW) : origin = 0x60000000, length = build_linker_toolbox_PSRAM_SIZE
     LOG_DATA (R) : origin = 0x90000000, length = 0x40000
     LOG_PTR (R) : origin = 0x94000008, length = 0x40000
@@ -74,6 +77,7 @@ SECTIONS
     .connectivity_shared_status_section : {} > CONNECTIVITY_SHARED_MEM, type = NOINIT
     .ramVecs : > CRAM, type = NOLOAD, ALIGN(512)
     .TI.ramfunc : {} load=FLASH, run=CRAM, table(BINIT)
+    .asset_save_request : {} > ASSET_HANDOFF, type = NOINIT, ALIGN(32)
 #if CC35_WIFI
     .externalRAM.rtos_heap : { *(.bss.ucHeap) } > 0x607b0000, ALIGN(32)
     .wifi_ram : {

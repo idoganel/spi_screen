@@ -59,6 +59,7 @@ static void cc35_app(void *arg)
     lvport_help();
     cc35_console_write("> ");
     for (;;) {
+        asset_player_reset_poll();
 #if CC35_WIFI
         asset_service_poll();
 #endif
@@ -76,6 +77,7 @@ static void cc35_app(void *arg)
                 if (overflow) { cc35_console_write("ERROR line too long\r\n"); }
                 /* Before the busy check: RESET must also work mid-upload. */
                 else if (cc35_app_is_reset(line)) { cc35_system_reset(); }
+                else if (asset_player_reset_pending()) { cc35_console_write("ERROR reset pending\r\n"); }
                 else if (
 #if CC35_WIFI
                     asset_service_upload_pending()) { cc35_console_write("ERROR upload busy\r\n"); }

@@ -8,6 +8,10 @@ const char *asset_player_source(void);
 /* Early boot, before LVGL or the asset service use a pack: re-validate the PSRAM
  * pack kept across a soft reset and select it, or report why not (prints one line). */
 void asset_player_restore(void);
+/* Console owner only; staging freezes uploads until reset_poll resets the SoC. */
+const char *asset_player_save_request(unsigned operation);
+int asset_player_reset_pending(void);
+void asset_player_reset_poll(void);
 void asset_player_help(void);
 #if CC35_WIFI
 /* Console-task only, with LVGL paused for mutations. */

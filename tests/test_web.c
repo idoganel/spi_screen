@@ -46,6 +46,8 @@ size_t wifi_json(char *out,size_t capacity) { return (size_t)snprintf(out,capaci
 size_t asset_service_json(char *out,size_t capacity)
 { return (size_t)snprintf(out,capacity,"{\"source\":\"flash\",\"psram_valid\":false,\"entries\":[]}"); }
 int asset_service_upload_pending(void) { return test_busy; }
+int asset_service_save(const char **reason)
+{ *reason = test_busy ? "upload/reset busy" : test_valid ? NULL : "no valid retained PSRAM pack"; return *reason ? 409 : 202; }
 void *asset_service_begin(void) { ++test_begins;test_valid=0;memset(test_psram,0xa5,sizeof(test_psram));return test_psram+1; }
 int asset_service_finish(uint32_t size,int cancel,uint32_t *crc,uint32_t *entries)
 {
@@ -91,6 +93,12 @@ int main(void)
     CHECK(strstr(test_output,"202 Accepted") && test_plays==1);
     test_busy=1;
     run("POST /play?id=demo&loops=2 HTTP/1.1\r\n\r\n",pack,0,1);CHECK(strstr(test_output,"409 Error"));test_busy=0;
+    test_valid=1;
+    run("POST /save HTTP/1.1\r\nContent-Length: 0\r\n\r\n",pack,0,1);
+    CHECK(strstr(test_output,"202 Accepted") && strstr(test_output,"\"reset\":true"));
+    test_valid=0;
+    run("POST /save HTTP/1.1\r\n\r\n",pack,0,1);
+    CHECK(strstr(test_output,"409 Error") && strstr(test_output,"no valid retained"));
     test_send_blocked=1;
     run("GET /status HTTP/1.1\r\n\r\n",pack,0,1);CHECK(test_clock>=5000 && test_clock<11000);
     puts("production HTTP adapter PASS: split stream/short writes, upload handoff, CRC, abort, status/play, stalled send");

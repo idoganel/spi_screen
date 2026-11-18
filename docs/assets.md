@@ -1,5 +1,8 @@
 # Asset packs (A1)
 
+Current persistence and reviewer commands are in [P2 flash persistence](#p2-flash-persistence).
+Older A2/A3/P1 measurements below use `src=flash` for today's `src=builtin`.
+
 An offline, allocation-free decoder and a PC encoder for panel video and LVGL
 images. No filesystem, OS, LVGL types, or memory allocation is used in `assets/`.
 The one external decode symbol is `LZ4_decompress_safe`. The immutable pack stays
@@ -645,4 +648,207 @@ check is never skipped.
 Known limits: `RESET` typed during an upload is only processed after the upload
 ends; Wi-Fi isn't rejoined after a reset (W1); `/status` reported
 `pbuf_used`/`pbuf_max` as wrapped negative numbers once (stats bug, harmless).
-A power cycle loses PSRAM (P2).
+A power cycle loses PSRAM; P2 adds the flash fallback below.
+
+## P2 flash persistence
+
+Packs remain opaque to the store: `asset_pack_open` validates them without
+depending on VIDEO/ANIM/IMAGE types. The pack format is unchanged. Both firmware
+variants now embed the **62,358-byte short test pack** as the immutable fallback.
+The regular 1,464,598-byte test pack and 4.4 MB detailed pack still fit PSRAM,
+but exceed the persistent capacity and are refused by SAVE.
+
+### Layout and capacity
+
+Toolbox 4.3.23, IS25WJ032F, 4 MiB, PSRAM enabled, OTA off; all physical ranges
+are half-open. Generated SysConfig values are checked at build and at runtime.
+
+| Region | Physical start | Exclusive end | Bytes |
+|---|---:|---:|---:|
+| Boot / TI BL2 / WSOC | `0x000000` | `0x0da000` | 892,928 |
+| Protected-storage manifest | `0x0da000` | `0x0db000` | 4,096 |
+| Pack store (single slot) | `0x0db000` | `0x21b000` | 1,310,720 |
+| SDK NVS | `0x21b000` | `0x23b000` | 131,072 |
+| SDK keys | `0x23b000` | `0x245000` | 40,960 |
+| Signed app slot incl. reserved prefix | `0x245000` | `0x400000` | 1,814,528 |
+
+The store uses logical `0xa00db000`, a **64-byte envelope**, and payload at
+physical `0x0db040`: **1,310,656 B usable (1,280 KiB minus 64 B)**. The signed
+app payload budget is **1,806,336 B** (slot minus 8 KiB). The audit enforces at
+least **65,536 B of headroom**, limiting the signed image to 1,740,800 B.
+The previous Wi-Fi image was 1.68 MB; a 1,464,598-byte store would leave too
+little growth margin. A/B halves would reduce usable capacity to 655,296 B each.
+One slot is recommended for this POC: it doubles pack capacity, with the
+built-in pack available if a replacement is interrupted. It does **not** preserve
+the previous stored pack during a failed replacement.
+
+The store envelope is little-endian: magic `SPSF` at 0, version=1 at 4, pack
+size at 8, pack CRC at 12, nonzero upload sequence at 16, zero reserved words
+20..55, CRC32 of bytes 0..55 at 56, inverted magic at 60. Save revalidates the
+pack before erasing, erases the header sector first and enough 4 KiB sectors
+for the new payload, programs the payload in 256-byte chunks, compares every
+read-back byte against the validated PSRAM source, writes header bytes 4..63,
+then commits the magic at 0..3 and verifies the complete header. No valid header
+can advertise a half-programmed payload. ERASE invalidates/verifies the first
+sector only; it is not a secure wipe of old payload bytes.
+
+### Handoff and boot ownership
+
+`ASSET SAVE` and bodyless `POST /save` require a fully validated retained PSRAM
+pack no larger than the store. Selecting `ASSET SRC psram` is not required:
+the saved object is the retained pack, even if the built-in pack is selected.
+`ASSET ERASE` needs no pack. Both stage a 32-byte NOINIT record at high DRAM
+`0x2807ffe0` (outside the ordinary DRAM region and ROM/BL2 low scratch): magic
+`SPSQ`, version=1, operation (SAVE=1/ERASE=2), size, CRC, sequence, record CRC
+over bytes 0..23, inverted magic. ERASE has zero size/CRC/sequence.
+`cc35_cache_flush()` masks interrupts and flushes the record. Uploads and new
+commands are blocked until `cc35_system_reset()` runs after two seconds,
+allowing HTTP to return `202 {"ok":true,"reset":true}`. Invalid requests return
+409 with a clear reason (including `capacity=1310656` for oversized packs).
+CRC detects corruption, not authenticity; the existing trusted-LAN model remains.
+
+Early boot, after console/timebase but **before LCD, LVGL, the service or Wi-Fi**:
+
+1. Revalidate P1's retained PSRAM pack.
+2. Validate and clear/flush the handoff **before any erase**, including invalid
+   records. A SAVE must match retained size, CRC and sequence; otherwise report
+   `ASSET SAVE failed reason=retained_mismatch`. No failure can cause a retry loop.
+3. Open the bounded SDK `XMEMWFF3` vendor region. Only this boot function opens
+   the write guard; every erase/write checks it. Close the guard and SDK handle
+   before returning, so no flash IO remains available after radio startup,
+   including after `WIFI LEAVE`. SDK internal page staging and CRAM-resident
+   FlashWFF3/OSPI routines are the same path doom's `standalone.c` used.
+4. Prefer validated retained PSRAM (`src=psram`). Otherwise load the stored pack
+   through XMEM's internal CPU/DMA bounce into the existing PSRAM buffer and
+   run `asset_pack_open` (`src=store`). Invalid/absent store falls back to the
+   embedded pack (`src=builtin`). The source table is tested for every combination.
+
+The store-loaded copy deliberately has **no committed P1 header**, so successive
+resets still report `store`; no extra pack-sized RAM buffer is reserved. Upload
+or COPY replaces that working copy and drops its view. A failed upload uses
+`builtin`; RESET reloads the persistent store. `ASSET FORGET` drops the PSRAM
+header/view and selects builtin immediately; RESET can still load the store.
+`ASSET SRC flash` remains an alias selecting builtin. ERASE removes only the
+store; a separately retained uploaded pack still wins until FORGET.
+
+Boot prints `ASSET BOOT src=psram|store|builtin bytes=...`. LIST uses the same
+source names; `/status` uses `pack.source` and adds `pack.store_capacity`.
+Success prints:
+
+```text
+ASSET SAVED bytes=<size> crc=<hex> seq=<upload sequence> erase_ms=<n> write_ms=<n> verify_ms=<n>
+```
+
+Failure prints `ASSET SAVE failed reason=<reason>` and boot continues.
+ERASE prints `ASSET ERASED` or `ASSET ERASE failed reason=...`. Timings use
+the LFCLK RTC `TIME1U` counter, independent of masked RTOS ticks; unsigned deltas
+are accumulated per IO. `write_ms` covers payload programming; `verify_ms`
+includes readback and the header commit. Validation before erase is additional.
+
+No erase/program duration has been measured on this board. Planning example
+only: assuming 50 ms per 4 KiB sector and 1 ms per 256-byte page, the short pack
+needs 16 sectors / 244 payload page writes (~0.8 s erase / ~0.25 s program); a full
+store needs 320 sectors / 5,120 payload writes (~16 s / ~5.1 s). Driver overhead,
+flash variation and readback/validation add time. Record the actual printed
+fields; do not use these assumptions as a timeout or performance guarantee.
+
+### Reviewer procedure (board #2X only; implementation used no hardware)
+
+Build/flash this P2 layout using the usual reviewed signing/programming procedure.
+The layout changes NVS/key/app offsets: old-layout firmware must not later be
+flashed expecting to preserve this store. Same-layout normal programming omits
+protected storage/factory reset and is audited to preserve it; board confirmation
+of reflash preservation remains pending.
+
+Generate a fitting test pack (contains `v_motion`, six frames at 30 FPS):
+
+```powershell
+python -B tools/assetpack.py testpack build/p2-test.bin --exe build/host/Debug/assetpack.exe --short
+```
+
+Open COM17, 115200 8N1. Substitute your SSID/password in the console:
+
+```text
+WIFI JOIN <ssid> <password>
+WIFI STATUS
+```
+
+Use the address printed by WIFI UP as `<IP>`:
+
+```powershell
+python -B tools/packpush.py <IP> build/p2-test.bin
+```
+
+Then in the console:
+
+```text
+ASSET LIST
+ASSET SAVE
+```
+
+Expect `src=psram`, then `ASSET SAVE staged; reset in 2 s`, RESET,
+`ASSET SAVED bytes=62358 crc=... seq=... erase_ms=... write_ms=... verify_ms=...`,
+and `ASSET BOOT src=psram`. Record times and MEM stack/heap minima. Require
+console minimum free >=1024 B after early save. Wi-Fi does not auto-rejoin.
+
+```text
+ASSET FORGET
+RESET
+ASSET LIST
+ASSET PLAY v_motion
+```
+
+Expect `ASSET STORE loaded`, `ASSET BOOT src=store`, LIST `src=store`, PLAY
+`frames=6 errors=0`. Unplug **all USB/external power**, then restore power:
+expect `src=store` again; PLAY must still work with correct panel colors.
+
+```text
+ASSET ERASE
+```
+
+Wait for automatic reset and `ASSET ERASED`, then:
+
+```text
+RESET
+ASSET LIST
+```
+
+Expect `src=builtin`; this sequence previously forgot the retained upload.
+If testing ERASE immediately after SAVE, run FORGET before the final RESET.
+
+For HTTP SAVE, rejoin Wi-Fi, push `build/p2-test.bin`, then:
+
+```powershell
+curl.exe --request POST --header "Content-Length: 0" http://<IP>/save
+```
+
+Expect 202/reset JSON and the same saved/boot lines. With no retained pack,
+expect 409 `no valid retained PSRAM pack`, no reset. To test oversize, generate
+the ordinary pack without `--short`, rejoin after reset and upload it:
+
+```powershell
+python -B tools/assetpack.py testpack build/p2-oversize.bin --exe build/host/Debug/assetpack.exe
+python -B tools/packpush.py <IP> build/p2-oversize.bin
+```
+
+`ASSET SAVE` and `/save` must refuse with `pack exceeds store capacity=1310656`,
+without reset or store mutation. The uploaded pack remains playable in PSRAM.
+An optional power-cut-during-save test must either retain an untouched old slot
+(before its first erase), load a complete newly committed pack, or boot builtin;
+never advertise a corrupt store. P1 can still win if PSRAM stayed powered.
+
+Host tests cover envelope corruption/torn headers/size bounds, handoff validation
+and matching, all source priorities, interrupted IO and readback corruption.
+The production boot adapter is tested with fake XMEM for consume-once, SAVE,
+load, ERASE, mismatch/layout/IO errors and closed write guards. HTTP parser and
+production socket adapter tests include `/save` success/refusal and body/query
+rejection. Offline checks do not establish power-cut behavior or runtime stacks.
+
+P2 final offline results: `scripts/check.ps1 -Clean` passed **22/22 main CTests
+and 4/4 firmware helper CTests**, with a subsequent check after the final page-write
+adjustment also passing. `scripts/build-fw.ps1 -Clean` and the clean
+`-MakeVariables CC35_WIFI=0` build both passed with **0 project / 0 generated/SDK
+warnings** and passing audits. Signed sizes are **1,689,736 B** (Wi-Fi) and
+**542,260 B** (offline), leaving **116,600 B** and **1,264,076 B** in the
+1,806,336-byte payload budget. The [memory report](memory-map.md) contains both
+regenerated maps and the P1/P2 comparison. No board measurements were made.

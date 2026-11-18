@@ -49,6 +49,7 @@ static int asset_http_parse(asset_http_t *r, uint32_t capacity)
     if (query) { *query++ = 0; }
     if (!strcmp(line, "POST") && !strcmp(target, "/pack") && !query) { r->route = ASSET_HTTP_PACK; }
     else if (!strcmp(line, "GET") && !strcmp(target, "/status") && !query) { r->route = ASSET_HTTP_STATUS; }
+    else if (!strcmp(line, "POST") && !strcmp(target, "/save") && !query) { r->route = ASSET_HTTP_SAVE; }
     else if (!strcmp(line, "POST") && !strcmp(target, "/play") && asset_http_query(r, query)) { r->route = ASSET_HTTP_PLAY; }
     else { return !strcmp(target, "/play") ? 400 : 404; }
     unsigned has_length = 0;

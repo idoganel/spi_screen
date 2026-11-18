@@ -1,5 +1,47 @@
 # F2/F2b firmware: built, host-measured; board confirmation pending
 
+P2 adds a single persistent pack slot; its [layout and exact reviewer procedure](assets.md#p2-flash-persistence)
+supersede historical A2/A3 slot sizes and `src=flash` labels below. Both Wi-Fi
+and offline builds now embed `build/assets-short.bin` (62,358 B). The signed
+application budget is **1,806,336 B**, with an audited **64 KiB minimum margin**.
+OTA stays off. Toolbox 4.3.23's generated linker FLASH_SIZE ignores vendor
+storage, so `cc35xx_freertos.cmd` explicitly limits the real slot to `0x1bb000`
+including its reserved 8 KiB prefix; the audit compares the physical layout.
+
+| P2 command | Result |
+|---|---|
+| `ASSET SAVE` | Revalidate retained PSRAM pack, refuse if >1,310,656 B, stage high-DRAM NOINIT request, reset after 2 s, save/verify before Wi-Fi starts |
+| `ASSET ERASE` | Same reset handoff; erase/verify first store sector, invalidating the persistent pack |
+| `ASSET FORGET` | Clear P1 retained PSRAM header and select builtin; RESET can still load the store |
+| `ASSET LIST` | Active `src=psram\|store\|builtin` and `store_capacity=1310656` |
+| `ASSET SRC flash` / `ASSET SRC builtin` | Select immutable builtin fallback; RESET reapplies boot priority |
+| `POST /save` (bodyless) | 202 `{"ok":true,"reset":true}` after validation/staging, or 409 with reason; same early-boot save |
+| `GET /status` | `pack.source` uses the same three names; `pack.store_capacity` reports persistent capacity |
+
+The source order is retained PSRAM, then flash store loaded into the existing
+PSRAM buffer, then builtin. SAVE/ERASE never touch flash while the radio runs.
+All XMEM handles and the runtime write window close before LVGL/Wi-Fi startup.
+No extra pack-sized buffer is allocated. ERASE does not discard a separately
+retained upload: FORGET it when testing builtin fallback. Upload failure drops
+the working copy; RESET reloads an untouched persistent store.
+
+Run both firmware configurations (host encoder required first):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/check.ps1 -Clean
+powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -Clean
+powershell -ExecutionPolicy Bypass -File scripts/memmap.ps1 -Variant p2-wifi1 -Document
+powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -Clean -MakeVariables CC35_WIFI=0
+powershell -ExecutionPolicy Bypass -File scripts/memmap.ps1 -Variant p2-wifi0
+```
+
+The P2 audit also checks the exact vendor/NVS/key/app offsets, protected-storage
+programming flags, NOINIT request at `0x2807ffe0` and exclusion from boot copy
+tables, and SDK flash critical routines in CRAM. The first P2 layout changes
+NVS/key/app locations; same-layout reflashes are configured to preserve the
+store, whereas reverting to the previous layout can overwrite it. Board tests
+and erase/program durations remain pending; no hardware was used to implement P2.
+
 The default A3 image now links station Wi-Fi and an HTTP pack uploader;
 see [wifi.md](wifi.md) for its memory/flash budgets, endpoints and reviewer
 procedure. `CC35_WIFI=0` builds the offline A2 variant described below.

@@ -1,6 +1,7 @@
 #include "asset_player.h"
 #include "asset_runtime.h"
 #include "asset_retain.h"
+#include "asset_flash_store.h"
 #include "asset_video.h"
 #include "asset_anim.h"
 #include "asset_playback.h"
@@ -18,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #include <FreeRTOS.h>
 #include <task.h>
 
@@ -38,7 +40,7 @@ static uint8_t asset_player_still[ASSET_FRAME_CAPACITY]
     __attribute__((section(".internalRAM.bss.assets"), aligned(32)));
 static asset_wire_t asset_player_wire __attribute__((section(".internalRAM.bss.assets")));
 static uint8_t asset_player_input[512] __attribute__((section(".internalRAM.bss.assets")));
-static asset_pack_t asset_player_flash, asset_player_ram;
+static asset_pack_t asset_player_flash, asset_player_ram, asset_player_stored;
 static asset_entry_t asset_player_animation;
 static asset_anim_t asset_player_decoder;
 static int asset_player_initialized, asset_player_in_ram;
@@ -49,13 +51,23 @@ static uint32_t asset_player_anim_errors;
  * will commit with. */
 static uint32_t asset_player_sequence, asset_player_next_sequence;
 static int asset_player_restored;
+static _Atomic int asset_player_reset_queued;
+static uint32_t asset_player_reset_at;
 
-const char *asset_player_source(void) { return asset_player_in_ram ? "psram" : "flash"; }
+const char *asset_player_source(void)
+{
+    switch (asset_store_source(asset_player_in_ram && asset_player_ram.count, asset_player_stored.count != 0)) {
+    case ASSET_SOURCE_PSRAM: return "psram";
+    case ASSET_SOURCE_STORE: return "store";
+    default: return "builtin";
+    }
+}
 
 /* Drop the PSRAM pack from use. The retained header is handled separately. */
 static void asset_player_psram_unuse(void)
 {
     memset(&asset_player_ram, 0, sizeof(asset_player_ram));
+    memset(&asset_player_stored, 0, sizeof(asset_player_stored));
     asset_player_in_ram = 0;
     asset_player_id[0] = 0;
     asset_player_restored = 0;
@@ -98,21 +110,53 @@ static asset_pack_t *asset_player_pack(void)
             (size_t)((uintptr_t)asset_flash_end - (uintptr_t)asset_flash_begin));
         if (error) { cc35_console_write("ASSET ERROR embedded pack invalid\r\n"); }
     }
-    return asset_player_in_ram ? &asset_player_ram : &asset_player_flash;
+    return asset_player_in_ram ? &asset_player_ram : asset_player_stored.count ? &asset_player_stored : &asset_player_flash;
 }
 
 static uint64_t asset_player_us(uint64_t cycles) { return cycles * 1000000U / prof_hz(); }
 static uint32_t asset_player_ms(void) { return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS; }
 
+int asset_player_reset_pending(void) { return asset_player_reset_queued; }
+void asset_player_reset_poll(void)
+{
+    if (asset_player_reset_queued && (uint32_t)(asset_player_ms() - asset_player_reset_at) >= 2000U) { cc35_system_reset(); }
+}
+
+const char *asset_player_save_request(unsigned operation)
+{
+    if (asset_player_reset_queued) { return "reset pending"; }
+    asset_store_request_t request = {0};
+    request.operation = operation;
+    if (operation == ASSET_STORE_SAVE) {
+        if (!asset_player_ram.count) { return "no valid retained PSRAM pack"; }
+        if (asset_player_ram.size > ASSET_STORE_CAPACITY) {
+            cc35_console_write("ASSET SAVE refused reason=pack exceeds store capacity=1310656\r\n");
+            return "pack exceeds store capacity=1310656";
+        }
+        asset_pack_t pack;
+        asset_retain_info_t info;
+        asset_error_t error;
+        if (asset_retain_restore(asset_player_retain, asset_player_psram, sizeof(asset_player_psram), &pack, &info, &error) != ASSET_RETAIN_OK) {
+            return "retained pack invalid";
+        }
+        request.pack = (asset_store_info_t){info.size, info.crc, info.sequence};
+    } else if (operation != ASSET_STORE_ERASE) { return "operation"; }
+    asset_flash_store_stage(&request);
+    asset_player_reset_at = asset_player_ms();
+    asset_player_reset_queued = 1;
+    cc35_console_write(operation == ASSET_STORE_SAVE ? "ASSET SAVE staged; reset in 2 s\r\n" : "ASSET ERASE staged; reset in 2 s\r\n");
+    return NULL;
+}
+
 static void asset_player_list(void)
 {
     asset_pack_t *pack = asset_player_pack();
     char text[320];
-    snprintf(text, sizeof(text), "ASSET LIST src=%s restored=%u seq=%lu bytes=%lu entries=%lu psram_base=0x%08lx capacity=%u valid=%u anim_errors=%lu\r\n",
+    snprintf(text, sizeof(text), "ASSET LIST src=%s restored=%u seq=%lu bytes=%lu entries=%lu psram_base=0x%08lx capacity=%u valid=%u anim_errors=%lu store_capacity=%u\r\n",
         asset_player_source(), asset_player_restored != 0, (unsigned long)asset_player_sequence,
         (unsigned long)pack->size, (unsigned long)pack->count,
         (unsigned long)(uintptr_t)asset_player_psram, ASSET_PSRAM_CAPACITY,
-        asset_player_ram.count != 0, (unsigned long)asset_player_anim_errors);
+        asset_player_ram.count != 0, (unsigned long)asset_player_anim_errors, ASSET_STORE_CAPACITY);
     cc35_console_write(text);
     for (uint32_t i = 0; i < pack->count; ++i) {
         asset_entry_t e;
@@ -379,6 +423,12 @@ void asset_player_restore(void)
         }
     }
     cc35_console_write(text);
+    asset_store_info_t retained = {info.size, info.crc, info.sequence};
+    (void)asset_flash_store_boot(asset_player_psram, sizeof(asset_player_psram),
+        status == ASSET_RETAIN_OK ? &retained : NULL, &asset_player_stored);
+    (void)asset_player_pack();
+    snprintf(text, sizeof(text), "ASSET BOOT src=%s bytes=%lu\r\n", asset_player_source(), (unsigned long)asset_player_pack()->size);
+    cc35_console_write(text);
 }
 
 int asset_player_command(const char *line)
@@ -391,6 +441,7 @@ int asset_player_command(const char *line)
     if (!count) { return 0; }
     for (char *p = args[0]; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
     if (strcmp(args[0], "ASSET")) { return 0; }
+    if (asset_player_reset_queued) { cc35_console_write("ASSET ERROR reset pending\r\n"); return 1; }
     if (count < 2) { asset_player_help(); return 1; }
     for (char *p = args[1]; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
     int was_paused = lvport_asset_pause();
@@ -398,15 +449,23 @@ int asset_player_command(const char *line)
     int status = -1;
     uint32_t a = 0, b = 0, baud = 1000000;
     if (count == 2 && !strcmp(args[1], "LIST")) { asset_player_list(); status = 0; }
+    else if (count == 2 && (!strcmp(args[1], "SAVE") || !strcmp(args[1], "ERASE"))) {
+        const char *reason = asset_player_save_request(!strcmp(args[1], "SAVE") ? ASSET_STORE_SAVE : ASSET_STORE_ERASE);
+        if (reason) { cc35_console_write("ASSET SAVE/ERASE refused reason="); cc35_console_write(reason); cc35_console_write("\r\n"); }
+        status = reason ? -1 : 0;
+    }
     else if (count == 2 && !strcmp(args[1], "COPY")) { status = asset_player_copy(); }
     else if (count == 2 && !strcmp(args[1], "FORGET")) {
         asset_player_forget();
-        cc35_console_write("ASSET FORGET retained header cleared; src=flash\r\n");
+        cc35_console_write("ASSET FORGET retained header cleared; src=builtin (RESET reloads store)\r\n");
         status = 0;
     }
     else if (count == 3 && !strcmp(args[1], "SRC")) {
         for (char *p = args[2]; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
-        if (!strcmp(args[2], "FLASH")) { asset_player_in_ram = 0; status = 0; }
+        if (!strcmp(args[2], "FLASH") || !strcmp(args[2], "BUILTIN")) {
+            memset(&asset_player_stored, 0, sizeof(asset_player_stored));
+            asset_player_in_ram = 0; status = 0;
+        }
         else if (!strcmp(args[2], "PSRAM") && asset_player_ram.count) {
             asset_player_in_ram = 1; status = 0;
         }
@@ -432,13 +491,14 @@ int asset_player_command(const char *line)
 
 void asset_player_help(void)
 {
-    cc35_console_write("ASSET LIST | COPY | FORGET | SRC flash|psram | PLAY <id> [loops=1] | ANIM <id>\r\n"
+    cc35_console_write("ASSET LIST | COPY | FORGET | SAVE | ERASE | SRC flash|psram | PLAY <id> [loops=1] | ANIM <id>\r\n"
         "ASSET LOAD <bytes> <crc32hex> [baud=1000000] (tools/packload.py)\r\n");
 }
 
 #if CC35_WIFI
 void *asset_player_receive_begin(void)
 {
+    if (asset_player_reset_queued) { return NULL; }
     (void)asset_player_pack();
     /* Falls back to flash and invalidates the retained header before the first byte. */
     asset_player_retain_begin();
@@ -455,10 +515,10 @@ int asset_player_receive_finish(uint32_t size, uint32_t *crc, uint32_t *entries)
 size_t asset_player_snapshot(char *out, size_t capacity)
 {
     asset_pack_t *pack = asset_player_pack();
-    int n = snprintf(out, capacity, "{\"source\":\"%s\",\"psram_valid\":%s,\"restored\":%s,\"seq\":%lu,\"bytes\":%lu,\"capacity\":%u,\"entries\":[",
+    int n = snprintf(out, capacity, "{\"source\":\"%s\",\"psram_valid\":%s,\"restored\":%s,\"seq\":%lu,\"bytes\":%lu,\"capacity\":%u,\"store_capacity\":%u,\"entries\":[",
         asset_player_source(), asset_player_ram.count ? "true" : "false",
         asset_player_restored ? "true" : "false", (unsigned long)asset_player_sequence,
-        (unsigned long)pack->size, ASSET_PSRAM_CAPACITY);
+        (unsigned long)pack->size, ASSET_PSRAM_CAPACITY, ASSET_STORE_CAPACITY);
     if (n < 0 || (size_t)n >= capacity) { return 0; }
     size_t used = (size_t)n;
     for (uint32_t i = 0; i < pack->count; ++i) {

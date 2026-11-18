@@ -71,3 +71,27 @@ Do not treat an offline build as a hardware measurement.
 - **What we did:** one wrapper, `cc35_cache_flush()` in `platform/cc35xx/bringup.c`, masks interrupts around `DCacheFlush()`; every caller (retain begin/commit/forget, `RESET`) uses it. No raw `DCacheFlush()` calls remain.
 - **Evidence:** board #2X 2026-11-18: hang reproduced on upload and on `RESET`; with the wrapper, uploads (730–740 KB/s) and `RESET` → `ASSET RESTORED ... ms=600` work.
 - **Wish:** documented interrupt/ordering rules for the D-cache maintenance functions.
+
+## 4. Toolbox 4.3.23 linker FLASH_SIZE ignores vendor-specific storage
+
+- **When / task:** 2026-11-18, P2 offline builds; also documented in doom's
+  `docs/hardware.md` flash-layout section (not its chip-limits #8).
+- **Scenario:** reserve 1,280 KiB with `memory.vendor_specific_max_size_kb`
+  for a persistent opaque pack, keeping TI BL2/WSOC/NVS/keys and OTA disabled.
+- **Limit:** generated `ti_flash_map_config.c` correctly moves the app to
+  physical `0x245000` with size `0x1bb000`, but generated
+  `ti_build_linker.cmd.toolbox` still defines `build_linker_toolbox_FLASH_SIZE`
+  as `0x2fb000`. Using that stale define would let the linker accept an image
+  larger than the actual app slot.
+- **Cost:** a fixed board-layout constant in the application linker command
+  file; no runtime cost. Reserving the store reduces signed payload capacity
+  to 1,806,336 B, and both builds use a short built-in fallback pack.
+- **What we did:** explicitly constrain FLASH + FLASH_INT_VEC to `0x1bb000`;
+  audit that span against the generated physical slot and signed payload
+  budget, require >=64 KiB signed headroom, and check exact vendor/NVS/key/app
+  addresses in the audit and boot-time storage adapter before opening XMEM.
+- **Evidence:** `build/fw/syscfg/ti_flash_map_config.c`,
+  `build/fw/syscfg/ti_build_linker.cmd.toolbox`, linker map, `memory.json`,
+  `firmware/cc35xx/cc35xx_freertos.cmd`, `tools/fw_audit.py`.
+- **Wish:** derive the linker FLASH_SIZE from the same app-slot calculation
+  as the generated physical flash map.

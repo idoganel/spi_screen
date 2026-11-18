@@ -68,6 +68,8 @@ var memory = scripting.addModule("/ti/memoryconfig/MemoryConfigurator/Mem_cfg");
 memory.flash_device_type = "IS25WJ032F";
 memory.flash_device_size = 4;
 memory.ota = false;
+// P2: single opaque pack slot; leave >=64 KiB signed application headroom.
+memory.vendor_specific_max_size_kb = 1280;
 // Proven board #2X ET configuration; asset pack occupies PSRAM after page zero.
 memory.psram_type = "STACKED_PSRAM_AP_8M";
 

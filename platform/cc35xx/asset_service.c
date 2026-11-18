@@ -2,6 +2,7 @@
 #include "asset_player.h"
 #include "lvport.h"
 #include "asset_pack.h"
+#include "asset_store.h"
 #include <FreeRTOS.h>
 #include <task.h>
 #include <queue.h>
@@ -18,6 +19,7 @@ static char asset_service_snapshot[ASSET_SERVICE_JSON];
 static int asset_service_paused, asset_service_active, asset_service_result;
 static void *asset_service_destination;
 static uint32_t asset_service_crc, asset_service_entries;
+static const char *asset_service_save_reason;
 
 void asset_service_refresh(void)
 {
@@ -45,6 +47,7 @@ size_t asset_service_json(char *out, size_t capacity)
 }
 void *asset_service_begin(void)
 {
+    if (asset_player_reset_pending()) { return NULL; }
     asset_service_request_t r = {0}; r.operation = 1;
     atomic_store(&asset_service_pending, 1);
     xQueueSend(asset_service_queue, &r, portMAX_DELAY);
@@ -61,7 +64,7 @@ int asset_service_finish(uint32_t size, int cancel, uint32_t *crc, uint32_t *ent
 }
 int asset_service_play(const char *id, uint32_t loops)
 {
-    if (asset_service_upload_pending()) { return 409; }
+    if (asset_service_upload_pending() || asset_player_reset_pending()) { return 409; }
     char pattern[80];
     snprintf(pattern, sizeof(pattern), "\"id\":\"%s\",\"type\":", id);
     xSemaphoreTake(asset_service_lock, portMAX_DELAY);
@@ -76,6 +79,17 @@ int asset_service_play(const char *id, uint32_t loops)
     strcpy(r.id, id);
     return xQueueSend(asset_service_queue, &r, 0) == pdTRUE ? 202 : 409;
 }
+int asset_service_save(const char **reason)
+{
+    if (asset_service_upload_pending() || asset_player_reset_pending()) { *reason = "upload/reset busy"; return 409; }
+    asset_service_request_t r = {0}; r.operation = 6;
+    /* Also interrupts VIDEO at a frame boundary before staging the request. */
+    atomic_store(&asset_service_pending, 1);
+    xQueueSend(asset_service_queue, &r, portMAX_DELAY);
+    xSemaphoreTake(asset_service_done, portMAX_DELAY);
+    *reason = asset_service_save_reason;
+    return *reason ? 409 : 202;
+}
 void asset_service_poll(void)
 {
     if (!asset_service_queue) { return; }
@@ -83,8 +97,9 @@ void asset_service_poll(void)
     if (xQueueReceive(asset_service_queue, &r, 0) != pdTRUE) { return; }
     if (r.operation == 1) {
         asset_service_paused = lvport_asset_pause();
-        asset_service_destination = asset_service_paused < 0 ? NULL : asset_player_receive_begin();
+        asset_service_destination = asset_service_paused < 0 || asset_player_reset_pending() ? NULL : asset_player_receive_begin();
         asset_service_active = asset_service_destination != NULL;
+        if (!asset_service_active && asset_service_paused >= 0) { lvport_asset_return(asset_service_paused); }
         asset_service_refresh(); xSemaphoreGive(asset_service_done);
     } else if (r.operation == 2 || r.operation == 3) {
         asset_service_crc = asset_service_entries = 0;
@@ -94,6 +109,12 @@ void asset_service_poll(void)
         asset_service_active = 0; asset_service_destination = NULL;
         atomic_store(&asset_service_pending, 0);
         asset_service_refresh(); xSemaphoreGive(asset_service_done);
+    } else if (r.operation == 6) {
+        int paused = lvport_asset_pause();
+        asset_service_save_reason = paused < 0 ? "display unavailable" : asset_player_save_request(ASSET_STORE_SAVE);
+        if (paused >= 0) { lvport_asset_return(paused); }
+        atomic_store(&asset_service_pending, asset_player_reset_pending());
+        xSemaphoreGive(asset_service_done);
     } else {
         /* Queued IDs belong to the source snapshot at acceptance. Uploads
          * preempt them rather than accidentally playing a replacement ID. */

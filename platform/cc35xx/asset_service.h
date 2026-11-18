@@ -12,5 +12,7 @@ int asset_service_upload_pending(void);
 void *asset_service_begin(void);
 int asset_service_finish(uint32_t size, int cancel, uint32_t *crc, uint32_t *entries);
 int asset_service_play(const char *id, uint32_t loops);
+/* Validates/stages on the console owner; returns HTTP code and static reason. */
+int asset_service_save(const char **reason);
 size_t asset_service_json(char *out, size_t capacity);
 #endif

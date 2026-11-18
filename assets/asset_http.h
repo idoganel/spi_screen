@@ -2,7 +2,7 @@
 #define ASSET_HTTP_H
 #include "asset_pack.h"
 #define ASSET_HTTP_HEADERS 2048U
-typedef enum { ASSET_HTTP_PACK = 1, ASSET_HTTP_STATUS, ASSET_HTTP_PLAY } asset_http_route_t;
+typedef enum { ASSET_HTTP_PACK = 1, ASSET_HTTP_STATUS, ASSET_HTTP_PLAY, ASSET_HTTP_SAVE } asset_http_route_t;
 typedef struct {
     char header[ASSET_HTTP_HEADERS];
     size_t used;

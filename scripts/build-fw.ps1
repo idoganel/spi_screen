@@ -46,17 +46,15 @@ try {
     }
     $make_args = @('-f', 'firmware/cc35xx/makefile', 'all') + $MakeVariables
     $pack_override = @($MakeVariables | Where-Object { $_ -match '^ASSET_PACK=' })
-    # The Wi-Fi image leaves ~36 KB of app slot with the full 1.46 MB pack, and
-    # video now arrives over Wi-Fi, so it embeds the short test pack (0.2 s/clip).
-    $wifi_off = @($MakeVariables | Where-Object { $_ -match '(^|\s)CC35_WIFI=0(\s|$)' })
-    $default_pack = if ($wifi_off) { 'assets-test.bin' } else { 'assets-short.bin' }
+    # P2 reserves persistent flash in both variants. Keep the short built-in
+    # fallback; larger packs arrive over Wi-Fi/UART into PSRAM.
+    $default_pack = 'assets-short.bin'
     if (-not $pack_override -and -not $env:ASSET_PACK) {
         if (-not (Test-Path -LiteralPath (Join-Path $build_root $default_pack))) {
             $encoder = @('build/host/Release/assetpack.exe', 'build/host/Debug/assetpack.exe') |
                 Where-Object { Test-Path -LiteralPath (Join-Path $repo_root $_) } | Select-Object -First 1
             if (-not $encoder) { throw 'Missing host assetpack.exe; run scripts/check.ps1 first.' }
-            [string[]]$short = @()
-            if (-not $wifi_off) { $short = @('--short') }
+            [string[]]$short = @('--short')
             & python -B tools/assetpack.py testpack "build/$default_pack" --exe $encoder @short
             if ($LASTEXITCODE -ne 0) { throw 'Default asset testpack generation failed (local ffmpeg required).' }
         }

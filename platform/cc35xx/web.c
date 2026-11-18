@@ -89,6 +89,12 @@ static void web_client(int socket)
             if (request.route != ASSET_HTTP_PACK) {
                 if (consumed != (size_t)count) { web_error(socket, 400, "unexpected body"); return; }
                 if (request.route == ASSET_HTTP_STATUS) { web_status(socket); }
+                else if (request.route == ASSET_HTTP_SAVE) {
+                    const char *reason;
+                    int code = asset_service_save(&reason);
+                    if (code == 202) { web_reply(socket, code, "{\"ok\":true,\"reset\":true}"); }
+                    else { web_error(socket, code, reason); }
+                }
                 else {
                     int code = asset_service_play(request.id, request.loops);
                     if (code == 202) { web_reply(socket, code, "{\"ok\":true,\"queued\":true}"); }

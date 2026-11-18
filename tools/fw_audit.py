@@ -26,7 +26,7 @@ def audit():
     # TI map's output section header may span a newline and contain a * marker.
     allocation = text.split('SECTION ALLOCATION MAP', 1)[1].split('GLOBAL SYMBOLS', 1)[0]
     sections = {}
-    for name in ('.dtcm_dma', '.internalRAM.bss', '.asset_flash', '.asset_psram_hdr', '.asset_psram') + (('.wifi_ram', '.externalRAM.rtos_heap') if wifi else ()):
+    for name in ('.dtcm_dma', '.internalRAM.bss', '.asset_flash', '.asset_psram_hdr', '.asset_psram', '.asset_save_request') + (('.wifi_ram', '.externalRAM.rtos_heap') if wifi else ()):
         match = re.search(re.escape(name) + r'\s+\*?\s*0\s+([0-9a-f]{8})\s+([0-9a-f]{8})', allocation)
         assert match, f'Missing section {name}'
         sections[name] = (int(match[1], 16), int(match[2], 16))
@@ -38,6 +38,11 @@ def audit():
     assert sections['.dtcm_dma'][1] == 32640, 'DTCM ping-pong size changed'
     assert sections['.asset_psram_hdr'] == (0x60001000, header_bytes), 'Retained header bounds'
     assert sections['.asset_psram'] == (pack_base, capacity), 'PSRAM pack bounds'
+    assert sections['.asset_save_request'] == (0x2807ffe0, 32), 'Save request must be high-DRAM NOINIT'
+    assert dmem['origin'] + dmem['size'] == 0x2807ffe0, 'Ordinary DRAM must exclude handoff'
+    pending = re.search(r'\.asset_save_request\s+\*?\s*0\s+[0-9a-f]{8}\s+[0-9a-f]{8}\s+(\S+)', allocation)
+    assert pending and pending[1] in ('UNINITIALIZED', 'NOLOAD'), 'Save request has a load image'
+    assert re.search(r'asset_flash_store\.obj\s+\(\.asset_save_request\)', allocation), 'Missing request owner'
     # P1: the header and the pack must survive a soft reset, so nothing at boot may
     # zero or copy into them. The map marks NOINIT/NOLOAD sections UNINITIALIZED/NOLOAD
     # (no load image) and the authoritative boot-time list is the linker-generated
@@ -55,6 +60,7 @@ def audit():
         run, size = int(run, 16), int(size, 16)
         assert name not in ('.asset_psram', '.asset_psram_hdr'), f'{name} is initialised at boot'
         assert run + size <= 0x60001000 or run >= retained_end, f'Boot init record {name} overlaps the retained PSRAM region'
+        assert run + size <= 0x2807ffe0 or run >= 0x28080000, f'Boot init record {name} overlaps save handoff'
     wifi_placements = {}
     if wifi:
         assert sections['.externalRAM.rtos_heap'] == (0x607b0000, 327680), 'Shared Wi-Fi heap overlaps pack'
@@ -119,9 +125,30 @@ def audit():
     assert slot_match, 'Missing generated app slot size'
     # FLASH_SIZE includes the 8 KiB prefix reserved ahead of the MCUboot image.
     slot = external['inputs']['vendor_app_slot1_size'] * 1024
-    assert int(slot_match[1], 0) == slot + 8192, 'Linker/physical app slot disagree'
+    # Toolbox 4.3.23's FLASH_SIZE retains the old size after a vendor-region
+    # reservation (doom #8); our linker explicitly constrains the real slot.
+    assert int(slot_match[1], 0) >= slot + 8192, 'Invalid generated linker size'
+    assert regions['FLASH']['size'] + regions['FLASH_INT_VEC']['size'] == slot + 8192 == 0x1bb000, 'Linker/physical slot disagree'
+    assert external['inputs']['vendor_specific_max_size'] == 1280 and not external['internal']['ota'], 'Store reservation/OTA changed'
+    flash_map = (build / 'syscfg/ti_flash_map_config.c').read_text()
+    flash_symbols = {name: int(value, 16) for name, value in re.findall(r'uint32_t (\w+) = (0x[0-9A-Fa-f]+);', flash_map)}
+    for name, value in dict(vendor_specific_physical_slot_address=0xdb000,
+                            vendor_specific_logical_slot_address=0xa00db000,
+                            vendor_specific_region_size=0x140000,
+                            nvocmp_physical_slot_address=0x21b000,
+                            key_storage_physical_slot_address=0x23b000,
+                            vendor_image_physical_slot_1_address=0x245000,
+                            vendor_image_slot_1_region_size=0x1bb000).items():
+        assert flash_symbols.get(name) == value, f'Unexpected flash layout: {name}'
+    actions = json.loads((build / 'syscfg/action_params.json').read_text())['programming']['payload_param']['payload']['prog_req_content']
+    for name in ('protected_storage', 'flash_factory_reset', 'fuse_programming_instruction_update'):
+        assert not actions[name], f'Programming must preserve store: {name}'
+    manifest = json.loads((build / 'toolbox/tool_settings.json').read_text())['programming_debug_and_ota_signed_components']
+    assert not manifest['protected_storage'], 'Programmer includes protected storage'
+    assert 'FlashWFF3' in allocation and re.search(r'\b0000[0-7][0-9a-f]{3}\s+Flash(?:Program|SectorErase)', text), 'SDK flash critical code must run from CRAM'
     image_size = (build / 'toolbox/primary_vendor_image.sign.bin').stat().st_size
     assert image_size <= slot, f'SIGNED IMAGE DOES NOT FIT: {image_size} > {slot}'
+    assert slot - image_size >= 65536, 'Signed app headroom below 64 KiB'
     modules = {}
     summary = text.split('MODULE SUMMARY', 1)[1].split('GLOBAL SYMBOLS', 1)[0]
     for match in re.finditer(r'^\s+((?:lvgl_|ui_)\w+\.obj)\s+(\d+)\s+(\d+)\s+(\d+)\s*$', summary, re.M):
@@ -134,6 +161,8 @@ def audit():
               'placements': placements,
               'app_slot_bytes': slot,
               'app_slot_headroom': slot - image_size,
+              'store': {'physical': 0xdb000, 'logical': 0xa00db000, 'region_bytes': 0x140000,
+                        'capacity': 0x140000 - 64, 'request_address': 0x2807ffe0, 'request_bytes': 32},
               'asset_pack_bytes': pack_bytes,
               'wifi': wifi, 'wifi_placements': wifi_placements,
               'asset_psram_capacity': capacity,
@@ -145,7 +174,7 @@ def audit():
               'lvgl_pool_bytes': 65536, 'lvgl_stack_bytes': 12288, 'console_stack_bytes': 4096,
               'freertos_heap_bytes': int(heap[1], 0)}
     (build / 'memory.json').write_text(json.dumps(report, indent=2) + '\n')
-    print('P1 audit passed: NOINIT retained PSRAM header/pack, pack/heap bounds, internal DMA and Wi-Fi storage, channels, pool/stacks, signed image fits')
+    print('P2 audit passed: store region, NOINIT request/retained pack, CRAM flash routines, DMA/Wi-Fi placement, signed slot + 64 KiB headroom')
     print(json.dumps(report, indent=2))
 
 
