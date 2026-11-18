@@ -115,6 +115,7 @@ Do not treat an offline build as a hardware measurement.
   rate change after all four pointers read zero with DMA/interrupts stopped.
   Bound start/stop acknowledgements at 250 ms, cancel requests/DMA/source
   ownership on timeout, report errors and cumulative timeout counters.
+  A5c supersedes the same-rate retry advice after a terminal failure; see #7.
 - **Evidence:** `platform/cc35xx/audio_i2s.c`, corrected fake in
   `tests/test_audio_i2s.c`, SDK driver and register definitions above;
   `docs/audio.md` has the original board report and pending regression steps.
@@ -143,3 +144,45 @@ Do not treat an offline build as a hardware measurement.
 - **Evidence:** SDK task constants/calls and PMK path listed in
   `docs/audio.md`, original A5 board report; no new latency measurement.
 - **Wish:** yielding/accelerated key derivation and bounded SDK critical sections.
+
+## 7. I2S can remain wedged after Wi-Fi join; no documented peripheral reset
+
+- **When / task:** 2026-11-18, A5c; reviewer probe of A5b on board #2X.
+- **Scenario:** a running 20 s tone dies at about 48,000 samples across join;
+  38 recoveries all hit busy drains. A later 44.1 kHz close/reopen also fails
+  to produce a completion. HTTP/ping and scheduler remain alive.
+- **Limit:** `I2SWFF3` reinitialization is not a documented peripheral reset.
+  AIFOUTPTR (+0x2c) is read-only; setting OUT-NEXT (+0x28) to zero does not
+  clear it. Power dependency cycling (`PowerWFF3.c:474-536`) only gates
+  CLKCFG=0/1, also performed by the unsuccessful close/reopen. Driverlib PRCM,
+  I2S, Power and device register headers expose no documented I2S reset;
+  WCLK counter reset is not a peripheral reset. No verified supported
+  peripheral revival is known; this does not prove all silicon recovery
+  sequences impossible. Exact first-fault registers were not captured.
+- **Cost:** audio requires whole-device RESET after persistent no-progress
+  recovery. Join-time PBKDF2/HIF starvation is the strongest supported trigger
+  mechanism; PLL changes inside opaque radio firmware remain unexcluded.
+  Starts after join work in the A5 reviewer results.
+- **What we did:** cap at three consecutive failed recovery attempts, clear
+  the streak only on confirmed sample advancement, drain/abort and latch
+  `failed=1`. Refuse subsequent starts (and unsafe busy rate changes) with
+  a clear RESET-required error. Bound A/V using confirmed completions, a
+  5 s stall and duration + 3 s overall. Add pointer/clock/DMA/IRQ/WCLK and
+  constraint ownership/count diagnostics; no reserved-register reset writes.
+- **Evidence:** reviewer sequence/probe in `docs/tasks/A5c.md`; SDK
+  `inc/hw_i2s.h:449-489,1299-1351`, `I2SWFF3.c:231-267,1070-1116`,
+  `PowerWFF3.c:474-536`; real-service fakes in `tests/test_audio_i2s.c` and
+  production-watchdog tests in `tests/test_av_watch.c`. See `docs/audio.md`
+  for ranked hypotheses and exact reviewer commands.
+- **Board confirmation (A5c image, 2026-11-18):** the failed state after the
+  join reads `completed=46080 failed_recoveries=3 failed=1 out_current=0
+  out_next=0 clkcfg=0x21 dma_config=0 irq=0 wclk=0 sleep_constraints=1
+  dependency=1`. The OUT pointers are **zero**, so a stuck read-only OUTPTR is
+  not what blocks the restart; clock gating and dependency look the same as a
+  healthy idle state. `ASSET PLAY av_sync` then returns at once with
+  `AUDIO ERROR ... failed=1` instead of hanging. After `RESET`, with Wi-Fi
+  joined **before** audio starts, the tone and all four A/V clips play at the
+  A5 numbers. Workaround for the product: never have I2S running during a
+  Wi-Fi join (start audio after the join, or stop it before joining).
+- **Wish:** documented I2S abort/reset and a Wi-Fi join path that cannot
+  starve audio beyond its ring depth.

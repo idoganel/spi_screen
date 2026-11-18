@@ -1,0 +1,2 @@
+#define PowerWFF3_DISALLOW_SLEEP 1U
+#define PowerWFF3_PERIPH_I2S 5U

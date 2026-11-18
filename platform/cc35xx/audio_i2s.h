@@ -3,6 +3,7 @@
 #include <stdint.h>
 #define AUDIO_I2S_FRAMES 256U
 #define AUDIO_I2S_RING 4U
+#define AUDIO_I2S_FAILED_RECOVERIES 3U
 /* One priority-1 owner. Callback runs only in the priority-2 audio task and
  * must not block/yield or call the lifecycle API. This also makes timeout
  * cancellation a source-lifetime barrier on this single-core target.
@@ -12,11 +13,16 @@ typedef struct {
     uint32_t rate, position, underruns, min_fill, errors, recoveries, running;
     uint32_t fills, decode_max_cycles;
     uint32_t timeouts, drain_timeouts;
+    uint32_t completed, failed_recoveries, failed;
+    uint32_t out_current, out_next, clkcfg, dma_config, irq_flags, wclk;
+    uint32_t sleep_owned, sleep_constraints, dependency;
     uint64_t decode_cycles;
 } audio_i2s_stats_t;
 int audio_i2s_start(uint32_t rate, uint32_t samples, audio_i2s_source_t source, void *context);
 int audio_i2s_stop(void);
 uint32_t audio_i2s_position(void);
+/* Cheap atomic completion/failure snapshot; interpolation is never progress. */
+void audio_i2s_progress(uint32_t *completed, uint32_t *failed);
 void audio_i2s_stats(audio_i2s_stats_t *stats);
 int audio_i2s_command(const char *line);
 #endif

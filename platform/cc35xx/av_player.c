@@ -15,6 +15,13 @@
 typedef struct { asset_audio_t decoder; const asset_entry_t *entry; uint32_t position; } av_player_source_t;
 /* A/V playback has one console owner; keep its report off the 4 KiB stack. */
 static char av_player_text[640] __attribute__((section(".internalRAM.bss.assets")));
+static uint32_t av_player_ms(void) { return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS; }
+static int av_player_check(asset_av_watch_t *watch, uint32_t *completed)
+{
+    uint32_t failed;
+    audio_i2s_progress(completed, &failed);
+    return asset_av_watch_check(watch, av_player_ms(), *completed, failed != 0);
+}
 static void av_player_audio(void *context, uint32_t position, int16_t *stereo, uint32_t frames)
 {
     av_player_source_t *source = context;
@@ -30,7 +37,9 @@ static void av_player_audio(void *context, uint32_t position, int16_t *stereo, u
         while (source->position < position) {
             uint32_t n = position - source->position;
             if (n > 32) { n = 32; }
-            source->position += asset_audio_read(&source->decoder, discard, n);
+            uint32_t read = asset_audio_read(&source->decoder, discard, n);
+            if (!read) { memset(stereo, 0, frames * 4U); return; }
+            source->position += read;
         }
     }
     uint32_t n = asset_audio_read(&source->decoder, stereo, frames);
@@ -47,18 +56,23 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
     asset_av_t av;
     asset_av_begin(&av, track->width, video->fps_num, video->fps_den);
     for (uint32_t loop = 0; loop < loops && !error && !interrupted; ++loop) {
+        uint32_t total = asset_audio_position(track, track->frames), completed;
+        uint32_t duration_ms = (uint32_t)(((uint64_t)total * 1000U + track->width - 1U) / track->width);
+        asset_av_watch_t watch;
+        /* Include start/drain acknowledgement time in the per-clip deadline. */
+        asset_av_watch_begin(&watch, av_player_ms(), duration_ms);
         av_player_source_t source;
         source.entry = track; source.position = 0;
         asset_audio_begin(&source.decoder, track, 0);
-        if (audio_i2s_start(track->width, asset_audio_position(track, track->frames), av_player_audio, &source)) { error = -1; break; }
-        uint32_t next = 0, last_position = 0, progress_tick = (uint32_t)xTaskGetTickCount();
+        if (audio_i2s_start(track->width, total, av_player_audio, &source)) { error = -1; }
+        uint32_t next = 0;
         while (next < video->frames && !error) {
 #if CC35_WIFI
             if (asset_service_upload_pending()) { interrupted = 1; break; }
 #endif
             uint32_t position = audio_i2s_position();
-            if (position != last_position) { last_position = position; progress_tick = (uint32_t)xTaskGetTickCount(); }
-            if ((uint32_t)xTaskGetTickCount() - progress_tick > pdMS_TO_TICKS(5000)) { error = -2; break; }
+            error = av_player_check(&watch, &completed);
+            if (error) { break; }
             int32_t due = asset_av_due(&av, next, video->frames, position);
             if (due < 0) { vTaskDelay(pdMS_TO_TICKS(1)); continue; }
             uint32_t frame = (uint32_t)due, frame_decode = 0, buffer_index = 0;
@@ -83,22 +97,26 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
             next = frame + 1U;
         }
         /* Do not cut off the last frame's audio when video decode finishes early. */
-        uint32_t total = asset_audio_position(track, track->frames);
-        while (!error && !interrupted && audio_i2s_position() < total) {
+        while (!error && !interrupted) {
 #if CC35_WIFI
             if (asset_service_upload_pending()) { interrupted = 1; break; }
 #endif
+            error = av_player_check(&watch, &completed);
+            if (error || completed >= total) { break; }
             vTaskDelay(pdMS_TO_TICKS(1));
-            uint32_t position = audio_i2s_position();
-            if (position != last_position) { last_position = position; progress_tick = (uint32_t)xTaskGetTickCount(); }
-            if ((uint32_t)xTaskGetTickCount() - progress_tick > pdMS_TO_TICKS(5000)) { error = -2; }
         }
         if (audio_i2s_stop()) { error = -3; }
         audio_i2s_stats_t s; audio_i2s_stats(&s);
+        if (s.failed && !error) { error = -5; }
         audio_decode += s.decode_cycles;
         if (s.decode_max_cycles > audio_maximum) { audio_maximum = s.decode_max_cycles; }
         underruns += s.underruns; errors += s.errors; recoveries += s.recoveries;
         if (s.min_fill < minimum) { minimum = s.min_fill; }
+        if (error) {
+            snprintf(av_player_text, sizeof(av_player_text), "AUDIO ERROR play error=%d completed=%lu failed_recoveries=%lu failed=%lu; device RESET required if failed=1\r\n",
+                error, (unsigned long)s.completed, (unsigned long)s.failed_recoveries, (unsigned long)s.failed);
+            cc35_console_write(av_player_text);
+        }
     }
     uint32_t ticks = (uint32_t)xTaskGetTickCount() - start_tick;
     uint32_t idle_pct = ticks ? (cc35_idle_ticks() - idle) * 100U / ticks : 0;

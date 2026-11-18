@@ -53,6 +53,19 @@ embedding issue is resolved, rerun both required clean firmware builds and
 before treating placement, slot fit, or the static RAM estimate as audited.
 Runtime console stack high-water is still a reviewer board measurement.
 
+A5c validation note (2026-11-18): both Wi-Fi and offline clean builds compile
+with zero warnings but fail at the same existing `.incbin` step for the regular
+62,358-byte `build/assets-short.bin`, before link/sign/audit. A final rebuild
+of the changed audio object through its normal make target also has no
+warnings. TI `tiarmobjdump -h` reports `.internalRAM.bss.audio` = **8,072 B**,
+against A5b's 8,016 B: **+56 B**, with 120 B below the 8,192 B input-section
+audit ceiling. The 4096-byte ring and 3072-byte audio stack do not change.
+The new watchdog state is on the console stack; it does not move any DMA or
+asset allocation. The A/V static report remains 640 B. Existing generated subsystem tables below remain baseline
+tables, not an audited A5c linked map. Final region padding, signed image size
+and free-space deltas require a successful link and must not be inferred from
+this object-only measurement. See `docs/audio.md` for final script results.
+
 P2 signed-image results (both clean builds, 0 project / 0 SDK warnings,
 placement/signing audits passed):
 

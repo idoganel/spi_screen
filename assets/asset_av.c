@@ -1,5 +1,19 @@
 #include "asset_av.h"
 #include <string.h>
+void asset_av_watch_begin(asset_av_watch_t *w, uint32_t now, uint32_t duration)
+{
+    w->start_ms = w->progress_ms = now;
+    w->completed = 0;
+    w->deadline_ms = duration + ASSET_AV_MARGIN_MS;
+}
+int asset_av_watch_check(asset_av_watch_t *w, uint32_t now, uint32_t completed, int failed)
+{
+    if (completed > w->completed) { w->completed = completed; w->progress_ms = now; }
+    if (failed) { return -5; }
+    if (now - w->start_ms >= w->deadline_ms) { return -4; }
+    if (now - w->progress_ms >= ASSET_AV_STALL_MS) { return -2; }
+    return 0;
+}
 void asset_av_begin(asset_av_t *a, uint32_t rate, uint32_t num, uint32_t den)
 {
     memset(a, 0, sizeof(*a)); a->rate = rate; a->fps_num = num; a->fps_den = den;

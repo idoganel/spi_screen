@@ -105,10 +105,138 @@ It never enters SDK stopWrite's busy wait while pointers are busy. Retries
 back off 50/100/200/400/800/1000 ms; two healthy seconds reset the back-off.
 Recovery re-decodes from the last confirmed output position, so a glitch can
 repeat up to one transaction; queued-but-unheard data is not silently skipped.
-STOP cancels pending recovery. A/V play fails with error=-2 after five seconds
-without sample-position progress, releasing pack ownership.
+STOP cancels pending recovery. A/V progress uses confirmed DMA samples only,
+with a five-second stall bound and a clip-duration-plus-three-seconds deadline.
+Three recovery attempts without a new completion latch failure, stop retries,
+and refuse later starts until device reset (A5c below).
+
+### A5c completion watchdog and unrecoverable I2S (2026-11-18)
+
+**Board evidence from the reviewer, A5b image:** a 20 s tone stops advancing
+at about 48,000 samples during Wi-Fi join. STATUS reports `running=1
+position=48640 underruns=38 recoveries=38 drain_timeouts=38
+decode_max_us=59901`. No transfer completes thereafter. A later 44.1 kHz
+`av_sync` start (including close/reopen after the 22.05 kHz tone) does not
+revive it. The probe finds the console delayed in `av_player_play`'s `due < 0`
+loop, audio waiting on its notification, and the CPU idle; HTTP/ping work.
+This disproves the earlier attribution of this particular hang to SDK close.
+The unsafe close path still exists in the SDK and remains guarded.
+
+The livelock is proven: `audio_i2s_position` adds up to 256 speculative samples
+while running and not faulted. Re-prime/fault transitions make that estimate
+oscillate with **no completed DMA**. A5b's `position != last_position` refreshed
+both video-wait and audio-tail watchdogs on each oscillation. A5c separates
+presentation position from liveness with `audio_i2s_progress`, an atomic
+snapshot of confirmed samples and the terminal failure latch. Only a strictly
+increasing confirmed count refreshes progress, including inside the driver's
+100 ms watchdog. The final audio tail waits for confirmed completion too.
+
+Ranked candidates for the initial break / persistence (SDK paths under
+`C:/ti/simplelink_wifi_sdk_10_20_00_39/source/`):
+
+| Rank | Candidate | Evidence and remaining uncertainty |
+|---|---|---|
+| 1 | Join starvation causes pointer underflow; aborted I2S state cannot drain | CME priority 8 synchronously runs 4096 PBKDF2 iterations (`ti/net/wifi_stack/cme/cme_connection_mng.c:335-338,6616-6648`); HIF priority 7 also has busy/critical paths. This exceeds the 23/46 ms ring. `inc/hw_i2s.h:449-489` says late OUT-NEXT raises PTR_ERR and disables output; current OUTPTR is read-only. Every reviewer recovery times out. Underflow is a supported trigger mechanism; the exact wedged state needs a register capture. |
+| 2 | SOC PLL / ADFS reference changes across radio start | Generated `I2SWFF3_hwAttrs` selects un-swallowed 80 MHz SOC_PLL, ADFS 11,289,596 Hz. `I2SWFF3.c:1070-1116` reselects/reprograms it on every start; `i2s.h:967-975` and `hw_i2s.h:1299-1351` describe CLKCFG. No explicit I2S/PLL write was found in the inspected host Wi-Fi bring-up. Radio firmware is opaque; a PLL transition is possible, not proven. A complete reopen failing to help weakens a mere lost configuration theory. |
+| 3 | Power dependency / reset / DISALLOW_SLEEP imbalance | SDK startClocks sets and stopClocks releases the sleep constraint once each (`I2SWFF3.c:231-267`). Existing lifecycle paths are paired; A5c tracks `clocks_started` independently of `running` through drain, avoiding duplicate releases on cancel. `PowerWFF3.c:474-536` dependency release/acquire only writes CLKCFG=0/1; it does not reset I2S. Wi-Fi `plat/init_device.c:221,275` pairs its own sleep constraint; `wlan_irq_adapt.c:166-194` controls CONNSTP, not I2S reset. `cc35_idle_hook` itself only accounts idle time. Tickless `kernel/freertos/dpl/PowerWFF3_freertos.c:155-157` checks DISALLOW_SLEEP before deep sleep, using WFI-only idle when set. PC in idle does not prove deep sleep or a balance failure. |
+| 4 | Pin remux | I2S GPIO16/17/19 are owned by the handle. Inspected Wi-Fi bring-up has no remux of these pins (legacy WLAN GPIO code is disabled). A reopen reclaims the same I2S pins. Least supported candidate. |
+
+**Revival decision / documented limit:** there is no documented I2S peripheral
+reset in driverlib `prcm.h`, `i2s.h`, PowerWFF3, or the device register headers.
+`I2SResetWclkCounter` resets only the sample clock counter. Dependency cycling
+does not power-cycle a peripheral domain; it gates CLKCFG, which is also done
+by the reviewer's ineffective close/reopen. `I2S_stopClocks` already disables
+AIF, stamp generator, controller clocks and ADFS; the following start
+reinitializes them. None is documented to clear a wedged read-only OUTPTR.
+There is therefore **no supported, verified software-only peripheral revival
+path to implement from this evidence**. This is not a claim that silicon
+revival is impossible. We do not write reserved reset bits or globally reset
+the radio/PLL. The permitted failure fallback is used; see chip limit 7.
+
+The audio task allows **three failed recovery attempts** after the original
+fault, counting a failure when a re-primed run faults without any new completed
+sample. A confirmed advance resets `failed_recoveries` to zero immediately;
+two healthy seconds still reset the backoff. The attempts use 50/100/200 ms
+backoff in the no-progress case, each followed by the 100 ms watchdog and at
+most a 50 ms drain. At the third failure `failed=1`, `running=0`, retries stop,
+and DMA/clocks drain/abort once. No background formatting occurs. The owner
+reports `AUDIO ERROR` and `ASSET AV ... error=-5`; later starts refuse with
+`AUDIO ERROR recovery exhausted; device RESET required`. A busy rate-change
+guard also latches failure immediately with `AUDIO ERROR I2S pointers busy
+after drain; device RESET required`. STOP releases the source but never clears
+the failure latch. `AUDIO RESET` explicitly returns `AUDIO ERROR no supported
+peripheral reset; device RESET required`; it is **not** a revival command.
+The normal whole-device `RESET` command is the recovery option. This
+implementer has not invoked it or accessed hardware.
+
+Current waits and bounds (RTOS scheduling and working LCD/UART assumed):
+
+| Wait/work | Bound |
+|---|---|
+| Video audio-clock wait and audio tail | 1 ms sleeps; 5000 ms since confirmed progress (`error=-2`), or ceil(clip samples/rate) + 3000 ms overall (`error=-4`), whichever expires first; failure latch returns `error=-5` immediately |
+| Repeated play | Each requested iteration has its own duration + 3000 ms deadline; console accepts 1..1000 loops; first error ends all loops |
+| Start / stop acknowledgement | 250 ms each, including cancellation on timeout; old token discard is nonblocking; final stop may add 250 ms to the playback deadline |
+| Drain | 50 ms; SDK stopWrite/close only entered after required pointer reads are all zero, with I2S interrupts masked and no producer |
+| Retry | 50/100/200/400/800/1000 ms scheduled backoff; at most three consecutive unsuccessful attempts; no blocking pointer wait |
+| Audio worker notification | 1 ms |
+| Prime/refill | Four 256-frame source calls maximum per service; recovery seek visits at most 150 frame boundaries and discards at most one frame's audio in chunks of 32; zero-length read now returns silence instead of looping |
+
+Deadlines cannot preempt masked interrupts/higher-priority SDK work or a
+nonreturning LCD/console callback. Existing `st7789_wait` uses an unbounded
+SPI completion semaphore and the shared UART/mutex output path is unchanged.
+These are separate transport-failure risks, outside the audio livelock fix;
+the new bounds are not a general LCD/UART hang guarantee.
+
+STATUS keeps its first line and adds a second line: `completed` is raw confirmed
+sample frames (multiples of 256, possibly padded beyond clip length),
+`failed_recoveries`, `failed`, raw `out_current` (AIFOUTPTR +0x2c), `out_next`
+(AIFOPTNXT +0x28), `clkcfg` (+0x1000), `dma_config` (AIFDMACFG +0x04), unmasked
+`irq`, `wclk`, `sleep_owned` (our startClocks/stopClocks balance, 0 or 1), global
+`sleep_constraints` and I2S `dependency` count. Normally a stream has
+sleep_owned=1 and sleep_constraints>=1; stopped has sleep_owned=0. A retained
+handle normally has dependency=1. Wi-Fi/other drivers may own other sleep
+constraints. Clock/IRQ fields are live snapshots, **not a first-fault capture**;
+stopClocks clears IRQ flags, so a later irq=0 does not rule out underflow.
+
+Host validation includes the production watchdog with oscillating interpolation,
+frozen completions, absolute deadline despite slow progress, backwards counts,
+millisecond wrap, terminal failure and short tail deadlines. The real audio
+service fake covers three no-completion retries, reset of the failure streak
+on completion, refusal after latch, all four busy close-pointer guards, paired
+clock ownership, cancellation and diagnostics.
+
+A5c offline validation:
+
+- `powershell -ExecutionPolicy Bypass -File scripts/check.ps1 -Clean` stops
+  during existing host-build cleanup with `CHECK error: Access to the path is
+  denied`. The denied operation was not retried through another command;
+  no fresh main simulator/asset-suite pass is claimed.
+- `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-fw-host.ps1`
+  passes **6/6 Win32 Debug CTests** with `/W4 /WX`: existing four helpers,
+  real I2S service/callback tests, and the production A/V completion watchdog.
+  The final run includes duplicate/stale completion rejection as well as
+  frozen completion/interpolation oscillation and the failure limit.
+- `scripts/build-fw.ps1 -Clean` (Wi-Fi) and `scripts/build-fw.ps1 -Clean
+  -MakeVariables CC35_WIFI=0` compile with **0 compiler warnings**, then fail
+  at the pre-existing `.incbin` error: `Could not find incbin file` for the
+  regular 62,358-byte `build/assets-short.bin`. Logs are preserved in
+  `build/a5c-wifi1-build.log` and `build/a5c-wifi0-build.log`. The final
+  monotonic-completion audio object was also rebuilt successfully through its
+  normal Wi-Fi make target. No change to that unrelated embedding issue.
+- Neither link/sign nor the placement audits run. There is **no A5c image
+  size, final map or region delta** to report. TI object inspection shows
+  `.internalRAM.bss.audio` **8072 B**, A5b 8016 B, **+56 B** (120 B below the
+  8192 B input audit ceiling). A/V static report remains 640 B; the DMA ring
+  and audio stack remain 4096/3072 B. Evidence:
+  `build/a5c-audio-sections.txt`; [memory-map.md](memory-map.md) retains its
+  baseline tables with an explicit A5c object-only note.
+- `git diff --check` passes. No hardware, network, secrets, git writes,
+  executable copies/renames, or writes outside this worktree were used.
 
 ### A5b lifecycle fix (2026-11-18; board acceptance pending)
+
+Historical A5b design/results below; A5c above supersedes its progress test,
+unlimited recovery and same-rate retry advice. The A5b board acceptance failed.
 
 The A5 recovery DMA barrier did not make SDK close safe. In SDK 10.20.00.39,
 `I2SWFF3.c:167-169` waits without a deadline for **all four** input/output
@@ -245,7 +373,7 @@ SPI is drained before reusing a buffer. Audio never waits for video or SPI.
 Firmware output position is the last safely completed transaction plus tick
 interpolation capped at 256 samples. It is conservative, approximately one
 transaction plus 1 ms uncertain, not a queued-byte count or a wall-clock master.
-It freezes during recovery. A/V offset is `(audio_samples - frame_deadline)
+It can step backwards during recovery and is never a progress signal. A/V offset is `(audio_samples - frame_deadline)
 * 1000/rate` at the **final SPI drain**, positive meaning video late. This
 software present is not an ST7789 scanout timestamp or measured DAC latency.
 Windows uses waveOut's device sample position and a separate refill thread;
@@ -256,7 +384,9 @@ ideal-overlap 4.48 MB/s wire time. Neither simulator path measures M33 cost.
 ## Commands and reviewer board procedure
 
 `AUDIO STATUS` snapshots rate, position, running, underruns, minimum queued
-transactions, errors, recoveries, cumulative timeouts/drain_timeouts and maximum refill decode us. `AUDIO TONE
+transactions, errors, recoveries, cumulative timeouts/drain_timeouts and maximum
+refill decode us, followed by the completion/failure/register/power line documented
+under A5c. `AUDIO TONE
 <hz> <ms>` uses a quiet triangle at 22050 Hz (1..60000 ms, Hz below 11025),
 then stops itself (`running=0`); `AUDIO STOP` also stops mid-tone. `ASSET PLAY <id> [loops]`
 automatically finds audio in the selected flash/PSRAM/P1-restored pack.
@@ -288,7 +418,7 @@ Owner/reviewer only, after wiring/reviewing/flashing the image:
    `ASSET SRC flash`, then repeat. The full pack is an upload fixture, not an
    embedded-image budget promise. Do not change P2's flash store/layout here.
 
-A5b regression sequence, reviewer only (not run by this implementer):
+A5c regression sequence, reviewer only (not run by this implementer):
 
 1. Repeat the 1 s tone check above. Also send `AUDIO TONE 1000 20000`, then
    `AUDIO STOP` mid-tone: expect `AUDIO stopped` and `AUDIO STATUS running=0`.
@@ -296,20 +426,33 @@ A5b regression sequence, reviewer only (not run by this implementer):
    `python -B tools/wifi.py --port COM17 join` using the reviewer's existing
    credentials configuration. Expect `WIFI UP` and tool success. Reopen the
    console, send `AUDIO STATUS`, then `ASSET PLAY av_sync`. Expect an `ASSET AV`
-   summary and the console prompt to return; recovery counts during join may
-   be nonzero. If pointers remain stuck at the 22050-to-44100 rate change,
-   expect the explicit `AUDIO ERROR rate change...`, `ASSET AV ... error=-1`
-   and `ASSET ERROR`, never a hang. Retry a 22050 tone or cheap clip at the
-   retained rate; a healthy drain then permits the other rate again.
-3. With Wi-Fi joined and a healthy drain, run `ASSET PLAY av_sync`,
+   summary and the console prompt to return within **about 8.5 s** for one 5 s
+   clip (8 s deadline, up to 250 ms stop, frame/output overhead; normal
+   scheduling/LCD/UART assumed). Recovery counts during join may be
+   nonzero. A frozen stream ends with `error=-5` (failed recovery), `error=-2`
+   (5 s without confirmed progress), or `error=-4` (8 s total). A previously
+   latched failure or busy rate-change guard returns `AUDIO ERROR ... device
+   RESET required`, `ASSET AV ... error=-1` and `ASSET ERROR` promptly.
+   Record both STATUS lines before and after play. In the reproduced wedged
+   case expect failed=1, running=0, failed_recoveries=3 (or an immediate busy
+   rate-change latch), and a frozen completed count. No endless retries.
+3. Send `AUDIO RESET`: expect `AUDIO ERROR no supported peripheral reset;
+   device RESET required`. Send `AUDIO TONE 1000 1000` while failed=1:
+   expect refusal, no hang. Send the whole-device `RESET`, wait for boot and
+   `ASSET RESTORED`, **join Wi-Fi before starting audio**, then send
+   `AUDIO TONE 1000 1000`. After 2 s send `AUDIO STATUS`: hear the tone and
+   expect position=22050, running=0, failed=0, underruns=0, sleep_owned=0.
+4. With Wi-Fi joined after reset, run `ASSET PLAY av_sync`,
    `ASSET PLAY av_motion`, `ASSET PLAY av_sync_cheap`,
    `ASSET PLAY av_motion_cheap`. Compare with the A5 board table below:
    150 presented, late=0, dropped=0, underruns=0, min_ring=3,
    i2s_errors=0, recoveries=0, error=0; offsets within one 33.33 ms frame
    (idle reference min/avg/max: sync 0/2/26, motion 21/24/27,
    cheap sync 0/2/26, cheap motion 21/24/28 ms).
-4. Send `MEM`. Record `console_stack_free_min=<measured>/4096`; expected
-   roughly 1952 B, increased from the prior 800 B. Record the actual value,
+5. Repeat the four clips with HTTP polling as described above, then send `MEM`.
+   Record `console_stack_free_min=<measured>/4096`; expected
+   roughly 1888 B after the additional A5c snapshots/watchdog (A5b estimated
+   1952 B), increased from the prior 800 B. Record the actual value,
    not the estimate, along with all AUDIO/ASSET AV fields.
 
 ## Results
@@ -430,14 +573,15 @@ clips, so the flash-source row is not applicable.
 - Repeated plays (play, play; tone, stop, play) work.
 - The ADPCM audio track is 57 KB per 5 s against 884 KB for 44.1k stereo PCM, at
   about two thirds of the per-frame audio cost.
-- **Original bug, addressed by A5b (board retest pending):** `AUDIO TONE` left running while Wi-Fi joins gives 29 underruns and
+- **Original bug; A5b retest failed, A5c acceptance pending:** `AUDIO TONE` left running while Wi-Fi joins gives 29 underruns and
   29 recoveries (stalls of more than 100 ms during the join). The next
   `ASSET PLAY` with audio then hangs the console for good (HTTP and ping still
-  work). The code/register analysis and guarded retained-handle fix are in
-  "A5b lifecycle fix" above. A5 needed a reflash/power cycle; A5b prevents
-  entry to the unsafe close and bounds both acknowledgement waits. Tone now
-  stops at its end. Successful recovery/listening still needs the reviewer
-  regression sequence; no new board result is claimed.
+  work). A5b still hangs: the reviewer measured 38 recoveries/drain timeouts
+  with frozen completions and found the console delayed in the A/V due loop.
+  The A5c analysis above corrects the root cause of this hang and bounds it;
+  the initial I2S break across join still needs register evidence. A5c refuses
+  a persistently failed peripheral until device RESET. No software peripheral
+  reset or new successful board recovery/listening result is claimed.
 - The HTTP server times out one connection after about 300 status polls at
   10 ms intervals, with or without playback (`rx_failed` rises, `lwip_min`
   drops to 1.3 KB), then recovers. This predates A5; it is a W1 topic.

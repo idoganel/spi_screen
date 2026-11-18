@@ -14,6 +14,10 @@ static int test_lose_start_ack, test_errors;
 static I2S_Params test_params;
 static I2S_Config test_handle;
 static I2S_Transaction *test_head;
+uint32_t test_registers[3];
+uint32_t I2SIntStatus(uint32_t base, bool masked) { (void)base; CHECK(!masked); return 0; }
+int_fast16_t Power_getConstraintCount(uint_fast16_t id) { CHECK(id == PowerWFF3_DISALLOW_SLEEP); return (int_fast16_t)test_clocks; }
+int_fast16_t Power_getDependencyCount(uint_fast16_t id) { CHECK(id == PowerWFF3_PERIPH_I2S); return 1; }
 uint32_t xTaskGetTickCount(void) { CHECK(!test_isr); return test_tick; }
 uint32_t xTaskGetTickCountFromISR(void) { CHECK(test_isr); return test_tick; }
 void vTaskNotifyGiveFromISR(TaskHandle_t task, BaseType_t *wake) { (void)task; *wake = 0; CHECK(test_isr); }
@@ -121,6 +125,12 @@ int main(void)
     const uint32_t backoffs[] = {200, 400, 800, 1000, 1000};
     for (unsigned i = 0; i < sizeof(backoffs) / sizeof(backoffs[0]); ++i) {
         CHECK(audio_i2s_state.backoff == backoffs[i]);
+        /* Completed output breaks a consecutive failure streak, even if a
+         * later fault arrives before the healthy backoff-reset interval. */
+        next = (I2S_Transaction *)test_head->queueElement.next;
+        audio_i2s_state.stats.failed_recoveries = 2;
+        test_isr = 1; test_params.writeCallback(&test_handle, I2S_TRANSACTION_SUCCESS, next); test_isr = 0;
+        CHECK(!audio_i2s_state.stats.failed_recoveries);
         test_fault(); audio_i2s_service();
         restart = test_starts;
         test_tick += backoffs[i] - 1U; audio_i2s_service(); CHECK(test_starts == restart);
@@ -142,26 +152,10 @@ int main(void)
     test_tick += 49; audio_i2s_service(); CHECK(test_starts == restart);
     ++test_tick; audio_i2s_service(); CHECK(test_starts == restart + 1U);
     audio_i2s_stop();
-    /* Stop after repeated recovery with a permanently stuck current pointer.
-     * Same rate never closes; rate change refuses all four busy registers. */
+    /* Clean rate changes still close only with all pointers known idle. */
     CHECK(!audio_i2s_start(22050, 22050, test_source, &test_fills));
-    test_pointer = test_next = 1;
     CHECK(!audio_i2s_stop());
-    CHECK(test_pointer == 1 && !test_next && !test_clocks);
     unsigned opens = test_opens, closes = test_closes;
-    CHECK(audio_i2s_start(44100, 44100, test_source, &test_fills) == -1);
-    CHECK(test_opens == opens && test_closes == closes && !test_clocks);
-    CHECK(!audio_i2s_start(22050, 22050, test_source, &test_fills));
-    CHECK(test_opens == opens && test_closes == closes);
-    CHECK(!audio_i2s_stop());
-    test_pointer = 0;
-    for (unsigned i = 0; i < 3; ++i) {
-        uint32_t *pointer = i == 0 ? &test_next : i == 1 ? &test_in : &test_in_next;
-        *pointer = 1;
-        CHECK(audio_i2s_start(44100, 44100, test_source, &test_fills) == -1);
-        CHECK(test_closes == closes);
-        *pointer = 0;
-    }
     CHECK(!audio_i2s_start(44100, 44100, test_source, &test_fills));
     CHECK(test_closes == closes + 1 && test_opens == opens + 1);
 
@@ -206,6 +200,59 @@ int main(void)
     }
     CHECK(audio_i2s_command("AUDIO TONE 1000 20000"));
     CHECK(audio_i2s_command("AUDIO STOP") && !test_clocks);
-    puts("I2S ownership, recovery, stuck current/next, guarded close/rate change, finite tone, bounded ack/cancellation PASS");
+    CHECK(!audio_i2s_start(22050, 220500, test_source, &test_fills));
+    /* A duplicated/stale completion cannot refresh the driver's watchdog or
+     * forgive failed retries; the confirmed count must strictly advance. */
+    audio_i2s_state.completed = 256;
+    audio_i2s_state.stats.failed_recoveries = 2;
+    uint32_t progress = audio_i2s_state.progress_ms;
+    test_tick += 5;
+    next = (I2S_Transaction *)test_head->queueElement.next;
+    test_isr = 1; test_params.writeCallback(&test_handle, I2S_TRANSACTION_SUCCESS, next); test_isr = 0;
+    CHECK(audio_i2s_state.completed == 256 && audio_i2s_state.stats.failed_recoveries == 2);
+    CHECK(audio_i2s_state.progress_ms == progress);
+    CHECK(!audio_i2s_stop());
+    /* Freeze completed while every restart can change interpolated position.
+     * Three failed recovery attempts must latch failure and stop all retries. */
+    CHECK(!audio_i2s_start(22050, 220500, test_source, &test_fills));
+    test_pointer = test_next = 1;
+    test_fault(); audio_i2s_service();
+    for (unsigned attempt = 1; attempt <= AUDIO_I2S_FAILED_RECOVERIES; ++attempt) {
+        test_tick += 50; audio_i2s_service();
+        CHECK(!test_clocks && test_pointer == 1);
+        test_tick += audio_i2s_state.backoff; audio_i2s_service();
+        CHECK(test_clocks && audio_i2s_state.stats.recoveries == attempt);
+        ++test_tick;
+        CHECK(audio_i2s_position() > 0);
+        uint32_t completed, failed;
+        audio_i2s_progress(&completed, &failed); CHECK(!completed && !failed);
+        test_tick += 101; audio_i2s_service();
+        CHECK(audio_i2s_position() == 0);
+        CHECK(audio_i2s_state.stats.failed_recoveries == attempt);
+    }
+    CHECK(audio_i2s_state.stats.failed && !audio_i2s_state.wanted);
+    restart = test_starts; fills = test_fills;
+    test_tick += 10000; audio_i2s_service();
+    CHECK(!test_clocks && test_starts == restart && test_fills == fills);
+    audio_i2s_stats_t stats; audio_i2s_stats(&stats);
+    CHECK(stats.failed && stats.failed_recoveries == 3 && !stats.completed);
+    CHECK(stats.out_current == 1 && !stats.out_next && !stats.sleep_owned && !stats.sleep_constraints);
+    CHECK(!audio_i2s_stop() && !audio_i2s_state.source);
+    opens = test_opens; closes = test_closes;
+    CHECK(audio_i2s_start(22050, 22050, test_source, &test_fills) == -1);
+    CHECK(audio_i2s_start(44100, 44100, test_source, &test_fills) == -1);
+    CHECK(test_opens == opens && test_closes == closes && !test_clocks);
+    CHECK(audio_i2s_command("AUDIO STATUS") && audio_i2s_command("AUDIO RESET"));
+    /* Independent boot scenarios: each busy IN/OUT register rejects close. */
+    test_pointer = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        audio_i2s_state.stats.failed = 0; /* Emulate cleared boot-time latch. */
+        uint32_t *pointer = i == 0 ? &test_pointer : i == 1 ? &test_next : i == 2 ? &test_in : &test_in_next;
+        *pointer = 1;
+        CHECK(audio_i2s_start(44100, 44100, test_source, &test_fills) == -1);
+        CHECK(audio_i2s_state.stats.failed && test_closes == closes && !test_clocks);
+        *pointer = 0;
+    }
+    puts("I2S ownership, bounded recovery failure latch, completion reset, diagnostics, guarded close, finite tone, ack cancellation PASS");
     return 0;
 }
