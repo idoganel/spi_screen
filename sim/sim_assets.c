@@ -7,6 +7,8 @@
 #include "asset_video.h"
 #include "asset_anim.h"
 #include "sim_assets.h"
+#include "sim_audio.h"
+#include "asset_av.h"
 
 typedef struct {
     uint8_t *pack_data, *pixels;
@@ -22,6 +24,8 @@ typedef struct {
     lv_image_dsc_t descriptor;
     uint8_t draw[ASSET_BAND_BYTES];
     int retain_panel;
+    int has_audio;
+    asset_entry_t audio_entry;
 } sim_asset_t;
 
 static int sim_asset_load(sim_asset_t *state, const char *path, const char *id)
@@ -40,6 +44,9 @@ static int sim_asset_load(sim_asset_t *state, const char *path, const char *id)
         if(error != ASSET_OK) { fprintf(stderr, "Pack error: %s\n", asset_error_string(error)); ok = 0; }
     }
     if(ok) ok = asset_pack_find(&state->pack, id, &state->entry) == ASSET_OK;
+    if(ok && state->entry.type == ASSET_AUDIO) ok = 0;
+    if(ok) state->has_audio = asset_audio_find(&state->pack, &state->entry, &state->audio_entry) == ASSET_OK;
+    state->frame = UINT32_MAX;
     if(ok) { state->pixels = calloc(1, state->entry.frame_bytes); ok = state->pixels != NULL; }
     if(ok && state->entry.type == ASSET_VIDEO) asset_video_begin(&state->video, &state->entry);
     else if(ok) asset_anim_begin(&state->anim, &state->entry);
@@ -54,7 +61,10 @@ static int sim_asset_decode(sim_asset_t *state, uint32_t frame, uint32_t *compre
     if(e->type == ASSET_VIDEO) {
         for(uint32_t b = 0; b < 8; ++b) {
             asset_block_t block;
-            if(asset_video_next(&state->video, state->band, sizeof(state->band), &block) != ASSET_OK) return 0;
+            if(state->has_audio) {
+                asset_error_t error = frame == state->frame + 1U ? asset_entry_block(e, frame, b, &block) : asset_av_band(e, frame, b, &block);
+                if(error || asset_block_decode(&block, state->band, sizeof(state->band))) return 0;
+            } else if(asset_video_next(&state->video, state->band, sizeof(state->band), &block) != ASSET_OK) return 0;
             *compressed += block.size;
             if(block.codec == ASSET_SKIP) ++*skips;
             else {
@@ -195,6 +205,10 @@ static int sim_asset_window(sim_asset_t *state)
     }
     else if(!sim_asset_scene(state, 1)) return 0;
     ULONGLONG start = GetTickCount64();
+    sim_audio_t *audio = state->has_audio ? sim_audio_start(&state->audio_entry) : NULL;
+    if(state->has_audio && !audio) { if(hwnd) DestroyWindow(hwnd); free(screen); return 0; }
+    asset_av_t av = {0};
+    if(audio) asset_av_begin(&av, state->audio_entry.width, state->entry.fps_num, state->entry.fps_den);
     uint64_t shown = UINT64_MAX;
     int ok = 1, running = 1;
     while(running) {
@@ -212,6 +226,16 @@ static int sim_asset_window(sim_asset_t *state)
         uint64_t due = state->entry.type == ASSET_IMAGE ? 0 :
             (GetTickCount64() - start) * state->entry.fps_num / (1000ULL * state->entry.fps_den);
         uint64_t previous = shown;
+        if(audio) {
+            uint32_t samples = sim_audio_position(audio);
+            if(sim_audio_failed(audio)) { ok = 0; lv_unlock(); break; }
+            if(samples >= asset_audio_position(&state->audio_entry, state->entry.frames)) { lv_unlock(); break; }
+            uint32_t next = shown == UINT64_MAX ? 0 : (uint32_t)shown + 1U;
+            int32_t target = asset_av_due(&av, next, state->entry.frames, samples);
+            if(target < 0) { lv_unlock(); Sleep(1); continue; }
+            shown = target == 0 ? UINT64_MAX : (uint64_t)target - 1U;
+            due = (uint32_t)target;
+        }
         /* Preserve every inter-frame dependency, even after a slow host repaint. */
         while(shown == UINT64_MAX || shown < due) {
             uint64_t next = shown == UINT64_MAX ? 0 : shown + 1;
@@ -234,9 +258,15 @@ static int sim_asset_window(sim_asset_t *state)
             GetClientRect(hwnd, &rect);
             StretchDIBits(dc, 0, 0, rect.right, rect.bottom, 0, 0, 240, 240, screen, &bitmap, DIB_RGB_COLORS, SRCCOPY);
             ReleaseDC(hwnd, dc);
+            if(audio) asset_av_present(&av, state->frame, sim_audio_position(audio));
         }
         else lv_timer_handler();
         Sleep(2);
+    }
+    if(audio) {
+        sim_audio_stop(audio);
+        printf("AV waveOut presented=%u late=%u dropped=%u offset_us=%lld/%lld/%lld\n", av.presented, av.late, av.dropped,
+            (long long)av.offset_min_us, (long long)(av.presented ? av.offset_sum_us / av.presented : 0), (long long)av.offset_max_us);
     }
     if(video) { if(IsWindow(hwnd)) DestroyWindow(hwnd); free(screen); }
     else if(!ok) {
@@ -278,7 +308,22 @@ int sim_assets_main(int argc, char **argv)
             uint64_t compressed = 0, skips = 0, wire_total = 0;
             uint32_t largest = 0;
             uint32_t frames = output == NULL ? state->entry.frames : dump + 1U;
+            asset_audio_t audio_decoder;
+            asset_av_t av = {0};
+            int16_t audio_pcm[512];
+            double audio_sum = 0, audio_max = 0, virtual_us = 0;
+            uint32_t audio_samples = 0;
+            if(state->has_audio) {
+                asset_audio_begin(&audio_decoder, &state->audio_entry, 0);
+                asset_av_begin(&av, state->audio_entry.width, state->entry.fps_num, state->entry.fps_den);
+            }
             for(uint32_t f = 0; f < frames && ok; ++f) {
+                if(state->has_audio && bench) {
+                    uint32_t position = (uint32_t)(virtual_us * state->audio_entry.width / 1e6);
+                    int32_t target = asset_av_due(&av, f, frames, position);
+                    if(target < 0) { virtual_us = (double)asset_av_sample(&av, f) * 1e6 / av.rate; }
+                    else f = (uint32_t)target;
+                }
                 LARGE_INTEGER begin, end;
                 uint32_t bytes, wire, skip;
                 QueryPerformanceCounter(&begin);
@@ -294,6 +339,23 @@ int sim_assets_main(int argc, char **argv)
                 if(bytes > largest) largest = bytes;
                 double spi = wire / 4.48; /* bytes / (bytes per microsecond) */
                 projected += us > spi ? us : spi;
+                if(state->has_audio && bench) {
+                    QueryPerformanceCounter(&begin);
+                    uint32_t end_sample = asset_audio_position(&state->audio_entry, f + 1U);
+                    while(audio_samples < end_sample) {
+                        uint32_t n = end_sample - audio_samples;
+                        if(n > 256) n = 256;
+                        uint32_t read = asset_audio_read(&audio_decoder, audio_pcm, n);
+                        if(read != n) { ok = 0; break; }
+                        audio_samples += read;
+                    }
+                    QueryPerformanceCounter(&end);
+                    double audio_us = (double)(end.QuadPart - begin.QuadPart) * 1e6 / (double)frequency.QuadPart;
+                    audio_sum += audio_us;
+                    if(audio_us > audio_max) audio_max = audio_us;
+                    virtual_us += (us + audio_us) > spi ? (us + audio_us) : spi;
+                    asset_av_present(&av, f, (uint32_t)(virtual_us * av.rate / 1e6));
+                }
             }
             if(ok && output != NULL) ok = sim_asset_bmp(state, output);
             if(ok && bench) {
@@ -307,6 +369,10 @@ int sim_assets_main(int argc, char **argv)
                 printf("Host decode us != M33 decode us. Projection uses host decode as an optimistic estimate; "
                        "max(decode, non-SKIP SPI at 4.48 MB/s), ideal overlap, uncapped by source fps. "
                        "ANIM wire cost assumes only its bounding rectangle; LVGL blending/redraw excluded.\n");
+                if(state->has_audio) printf("AV simulated audio_decode_us_avg=%.2f max=%.2f offset_us_min/avg/max=%lld/%lld/%lld late=%u dropped=%u presented=%u rate=%u channels=%u codec=%u\n",
+                    audio_sum / frames, audio_max, (long long)av.offset_min_us,
+                    (long long)(av.presented ? av.offset_sum_us / av.presented : 0), (long long)av.offset_max_us,
+                    av.late, av.dropped, av.presented, av.rate, state->audio_entry.height, state->audio_entry.format);
             }
         }
     }

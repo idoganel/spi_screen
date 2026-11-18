@@ -20,7 +20,7 @@ def audit():
     header_bytes = 64  # retained-pack header (asset_retain.h), first object of the PSRAM pack region
     pack_base = 0x60001000 + header_bytes
     capacity = 8 * 1024 * 1024 - 4096 - header_bytes - (327680 if wifi else 0)
-    assert not re.search(r'(doom\w*|audio\w*)\.(?:a|obj)', text, re.I), 'Unwanted application objects'
+    assert not re.search(r'(doom\w*|mixer|sfx_queue)\.(?:a|obj)', text, re.I), 'Unwanted game/mixer objects'
     if not wifi:
         assert not re.search(r'(lwip|wifi_stack|wifi_host_driver|hostap|nimble)\.a', text, re.I), 'Wi-Fi in disabled build'
     # TI map's output section header may span a newline and contain a * marker.
@@ -96,6 +96,7 @@ def audit():
             ('lvgl_stdlib_builtin_lv_mem_core_builtin', '.internalRAM.bss.lvgl', 65536, dmem),
             ('lvport', '.internalRAM.bss.lvstack', 12288, dmem),
             ('asset_player', '.internalRAM.bss.assets', None, dmem),
+            ('audio_i2s', '.internalRAM.bss.audio', None, dmem),
             ('st7789', '.internalRAM.bss.lcd', None, dmem)):
         # Static C symbols are omitted by the linker map; audit their dedicated
         # object input section, which includes the complete arrays/state.
@@ -109,6 +110,18 @@ def audit():
     generated = (build / 'syscfg/ti_drivers_config.c').read_text()
     channels = [int(value) for value in re.findall(r'\.(?:tx|rx)DmaChannel\s*=\s*(\d+)', generated)]
     assert sorted(channels) == [0, 1, 2, 3], f'Unexpected DMA channels {channels}'
+    assert 'I2SWFF3_objects' in generated and 'CONFIG_I2S_AUDIO' in generated, 'I2S configuration missing'
+    pins = (build / 'syscfg/ti_drivers_config.h').read_text()
+    for pin, gpio in (('SD1', 17), ('SCK', 19), ('WS', 16)):
+        assert re.search(r'#define\s+CONFIG_GPIO_I2S_AUDIO_' + pin + r'\s+' + str(gpio) + r'\b', pins), f'I2S {pin} pin changed'
+    assert re.search(r'\.sd0Pin\s*=\s*GPIO_INVALID_INDEX', generated), 'I2S SD0 must be disabled'
+    assert 'I2SWFF3.c.obj' in text, 'I2SWFF3 driver missing'
+    i2s_object = re.search(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+.*\(\.bss.I2SWFF3_objects\)', allocation, re.M)
+    assert i2s_object and dmem['origin'] <= int(i2s_object[1], 16) and int(i2s_object[1], 16) + int(i2s_object[2], 16) <= dmem['origin'] + dmem['size'], 'I2S SDK DMA state must be DMEM'
+    assert 4096 + 3072 <= placements['audio_i2s:.internalRAM.bss.audio']['bytes'] <= 8192, 'I2S ring/stack budget changed'
+    for match in re.finditer(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+.*I2SWFF3.c.obj\s+\((\.(?:bss|data)[^)]*)\)', allocation, re.M):
+        address, size = int(match[1], 16), int(match[2], 16)
+        assert dmem['origin'] <= address and address + size <= dmem['origin'] + dmem['size'], 'I2S driver state escaped DMEM'
     external = json.loads((build / 'syscfg/external_memory_configurator.json').read_text())
     assert external['flash_type']['flash_device_type'] == 'IS25WJ032F', 'Wrong flash'
     assert external['psram_type'] == 'STACKED_PSRAM_AP_8M', 'Wrong ET image configuration'
@@ -174,7 +187,7 @@ def audit():
               'lvgl_pool_bytes': 65536, 'lvgl_stack_bytes': 12288, 'console_stack_bytes': 4096,
               'freertos_heap_bytes': int(heap[1], 0)}
     (build / 'memory.json').write_text(json.dumps(report, indent=2) + '\n')
-    print('P2 audit passed: store region, NOINIT request/retained pack, CRAM flash routines, DMA/Wi-Fi placement, signed slot + 64 KiB headroom')
+    print('P2+A5 audit passed: store region, NOINIT request/retained pack, CRAM flash routines, internal I2S DMA/SDK state, SPI/UART channels 0..3 (11 reserved), pool/stacks, signed slot + 64 KiB headroom')
     print(json.dumps(report, indent=2))
 
 

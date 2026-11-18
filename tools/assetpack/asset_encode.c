@@ -1,4 +1,5 @@
 #include "asset_encode.h"
+#include "asset_audio.h"
 #include "src/libs/lz4/lz4.h"
 #include <stdlib.h>
 #include <string.h>
@@ -51,10 +52,11 @@ int asset_encode_begin(asset_encoder_t *encoder, const char *name, uint32_t type
                        int alpha, int dither, int acceleration)
 {
     memset(encoder, 0, sizeof(*encoder));
-    if(name == NULL || strlen(name) == 0 || strlen(name) > 31 || width == 0 || width > 240 ||
-       height == 0 || height > 240 || fps == 0 || fps > 120 || type < ASSET_VIDEO || type > ASSET_IMAGE ||
+    if(name == NULL || strlen(name) == 0 || strlen(name) > 31 || width == 0 || (type != ASSET_AUDIO && width > 240) ||
+       height == 0 || height > 240 || fps == 0 || fps > 120 || type < ASSET_VIDEO || type > ASSET_AUDIO ||
        (alpha && (!rgba || type == ASSET_VIDEO)) ||
-       (type == ASSET_VIDEO && (width != 240 || height != 240 || fps > 30))) return 0;
+       (type == ASSET_VIDEO && (width != 240 || height != 240 || fps > 30)) ||
+       (type == ASSET_AUDIO && ((width != 22050 && width != 44100) || height > 2 || fps > 30))) return 0;
     for(const char *p = name; *p; ++p) {
         if(!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
              (*p >= '0' && *p <= '9') || *p == '_' || *p == '-')) return 0;
@@ -70,6 +72,7 @@ int asset_encode_begin(asset_encoder_t *encoder, const char *name, uint32_t type
     e->format = type == ASSET_VIDEO ? ASSET_RGB565_WIRE : (alpha ? ASSET_RGB565A8 : ASSET_RGB565);
     e->frame_bytes = width * height * (alpha ? 3U : 2U);
     e->blocks_per_frame = type == ASSET_VIDEO ? 8U : 1U;
+    if (type == ASSET_AUDIO) { e->format = ASSET_PCM16; e->frame_bytes = (width / fps + 1U) * height * 2U; }
     encoder->rgba = rgba;
     encoder->alpha = alpha;
     encoder->dither = dither;
@@ -115,6 +118,26 @@ int asset_encode_frame(asset_encoder_t *encoder, const uint8_t *rgb)
     return 1;
 }
 
+int asset_encode_audio(asset_encoder_t *encoder, const int16_t *pcm, uint32_t samples)
+{
+    asset_entry_t *e = &encoder->entry;
+    if (e->type != ASSET_AUDIO || samples != asset_audio_samples(e, e->frames) || e->frames >= 5U * e->fps_num) { return 0; }
+    uint8_t descriptor[ASSET_BLOCK_SIZE];
+    const void *data = pcm;
+    size_t bytes = samples * e->height * 2U;
+    if (e->format == ASSET_IMA16) {
+        bytes = asset_audio_encode(encoder->scratch, pcm, samples, e->height);
+        data = encoder->scratch;
+    }
+    asset_write_u32(descriptor, e->format == ASSET_PCM16 ? ASSET_RAW : ASSET_ADPCM);
+    asset_write_u32(descriptor + 4, (uint32_t)bytes);
+    asset_write_u32(descriptor + 8, (uint32_t)encoder->payload.size);
+    if (!asset_blob_append(&encoder->table, descriptor, sizeof(descriptor)) ||
+        !asset_blob_append(&encoder->payload, data, bytes)) { return 0; }
+    ++e->frames;
+    return 1;
+}
+
 int asset_encode_finish(asset_encoder_t *encoder, const asset_pack_t *existing, asset_blob_t *output)
 {
     uint32_t old_count = existing == NULL ? 0 : existing->count;
@@ -133,7 +156,7 @@ int asset_encode_finish(asset_encoder_t *encoder, const asset_pack_t *existing, 
     output->size = output->capacity = total;
     uint8_t *p = output->data;
     memcpy(p, "SPASSET1", 8);
-    asset_write_u32(p + 8, 1);
+    asset_write_u32(p + 8, encoder->entry.type == ASSET_AUDIO ? 2U : (existing ? asset_read_u32(existing->data + 8) : 1U));
     asset_write_u32(p + 12, (uint32_t)total);
     asset_write_u32(p + 16, old_count + 1U);
     asset_write_u32(p + 20, ASSET_ENTRY_SIZE);

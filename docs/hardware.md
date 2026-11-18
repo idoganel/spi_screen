@@ -64,18 +64,36 @@ as inputs with pull-downs: **pressed = high**, released = low.
 | EC11 A / PHA | 10 | 5 | GPT1 channel 0; internal pull-up |
 | EC11 B / PHB | 11 | 6 | GPT1 channel 1; internal pull-up |
 | EC11 common | GND | 20 | Common for the two phase contacts |
-| EC11 push | 17 | 4 | Switch between GPIO17 and GND; internal pull-up |
+| EC11 push | — | disconnected | A5 disables optional push; BP.4 is DAC DIN |
 
 EC11 is **disabled by default** (`CC35_ENCODER=0`); GPIO10/11 are not remuxed
 and GPT1 is not powered by the application. Enable only after removing the
 **J15/J18 shunts** and wiring A/B/common. Follow the shunt-removal instructions
 in [doom hardware-mods](../../../doom_cc35/docs/hardware-mods.md). GPT1 uses
 IOSEL 9, not the contradictory summary-table value 10 (reference chip-limit #14).
-GPIO17 is free in this project, which has no I2S or UART0 peripheral; this
-assignment must not be copied into a reference DOOM image using I2S DIN there.
+GPIO17/BP.4 is now I2S SD1 and must not also connect to the push switch.
 Leave GPIO0/BP.2 out of this wiring: it is not connected by default and shares
 the slow-clock pad. The reference's newer push plan supersedes its older GPIO0
-proposal. No resistor/buffer modification is needed for GPIO17/BP.4 here.
+proposal. A5 takes the permitted drop-push alternative instead of moving push
+to that NC/slow-clock pad. Rotation, on-board buttons and console click remain.
+
+## A5 I2S audio
+
+| WeAct PCM5100A module | GPIO | BoosterPack | Notes |
+|---|---:|---|---|
+| BCK | 19 | BP.38 | I2S bit clock, 64 BCK/stereo sample frame |
+| LRCK | 16 | BP.37 | I2S word clock, 22050 or 44100 Hz |
+| DIN | 17 | BP.4 | SD1 output; SD0 disabled; encoder push disconnected |
+| MC / MCLK | GND | BP.22 | DAC uses its BCK PLL |
+| SD | — | unconnected | Owner's module configuration |
+| VIN | — | **5 V, BP.21** | Reference module gives static at 3.3 V |
+| GND | — | BP.22 | Common ground |
+
+I2SWFF3 uses private pointer DMA, no host channel. SPI=0/1, UART=2/3 and
+Wi-Fi=11 stay as above. True I2S, PCM16 with 16 padding bits per word gives
+32-bit slots. See [audio.md](audio.md) for exact commands, ownership, recovery
+and board tests. 22.05 kHz DAC PLL lock is unverified; use 44.1 kHz clips for
+comparison. Wire while powered down; speaker outputs are bridged, not GND.
 
 Use a bare-contact EC11 (common to GND); do not power a module with 5 V
 pull-ups. Optional push may be left disconnected: it reads released. All these

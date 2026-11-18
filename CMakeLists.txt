@@ -29,7 +29,8 @@ target_include_directories(spi_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/ui")
 target_link_libraries(spi_ui PUBLIC lvgl)
 target_compile_options(spi_ui PRIVATE /W4 /WX)
 
-add_executable(spi_sim sim/sim_main.c sim/sim_assets.c sim/sim_assets_scene.c)
+add_executable(spi_sim sim/sim_main.c sim/sim_assets.c sim/sim_assets_scene.c sim/sim_audio.c)
+target_link_libraries(spi_sim PRIVATE winmm)
 add_library(spi_input STATIC platform/cc35xx/input_core.c)
 target_include_directories(spi_input PUBLIC platform/cc35xx)
 target_compile_options(spi_input PRIVATE /W4 /WX /experimental:c11atomics)
@@ -83,7 +84,7 @@ add_test(NAME bench_and_arguments COMMAND powershell -NoProfile -ExecutionPolicy
 set_tests_properties(dumps_fan dumps_full bench_and_arguments PROPERTIES TIMEOUT 15)
 
 # A1: LZ4 comes from LVGL's existing source glob and shared configuration.
-add_library(spi_assets STATIC assets/asset_pack.c assets/asset_video.c assets/asset_anim.c assets/asset_runtime.c assets/asset_playback.c assets/asset_http.c assets/asset_retain.c)
+add_library(spi_assets STATIC assets/asset_pack.c assets/asset_audio.c assets/asset_av.c assets/asset_video.c assets/asset_anim.c assets/asset_runtime.c assets/asset_playback.c assets/asset_http.c assets/asset_retain.c)
 target_sources(spi_assets PRIVATE assets/asset_store.c)
 target_include_directories(spi_assets PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 target_link_libraries(spi_assets PUBLIC lvgl)
@@ -101,6 +102,19 @@ add_executable(test_assets tests/test_assets.c)
 target_link_libraries(test_assets PRIVATE asset_encoder)
 target_compile_options(test_assets PRIVATE /W4 /WX)
 add_test(NAME asset_roundtrip_and_validation COMMAND test_assets)
+add_executable(test_asset_audio tests/test_asset_audio.c)
+target_link_libraries(test_asset_audio PRIVATE asset_encoder)
+target_compile_options(test_asset_audio PRIVATE /W4 /WX)
+add_test(NAME asset_audio_codec_parser_scheduler COMMAND test_asset_audio)
+add_executable(test_audio_i2s tests/test_audio_i2s.c)
+target_include_directories(test_audio_i2s PRIVATE tests/audio_stubs platform/cc35xx)
+target_compile_options(test_audio_i2s PRIVATE /W4 /WX)
+target_compile_definitions(test_audio_i2s PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME audio_i2s_task_recovery COMMAND test_audio_i2s)
+add_test(NAME asset_av_ffmpeg COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_asset_av_ffmpeg.py"
+    --exe $<TARGET_FILE:assetpack> --sim $<TARGET_FILE:spi_sim>
+    --output "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>/av")
+set_tests_properties(asset_av_ffmpeg PROPERTIES TIMEOUT 30)
 add_test(NAME asset_ffmpeg COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_assets_ffmpeg.py"
     --exe $<TARGET_FILE:assetpack> --sim $<TARGET_FILE:spi_sim>
     --output "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>/assets")

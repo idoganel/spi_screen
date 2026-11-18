@@ -10,12 +10,7 @@ var GPIO = scripting.addModule("/ti/drivers/GPIO");
     gpio.$name = led[1];
 });
 var UART2 = scripting.addModule("/ti/drivers/UART2");
-var encoder_push = GPIO.addInstance();
-encoder_push.$name = "CONFIG_INPUT_PUSH";
-encoder_push.mode = "Input";
-encoder_push.pull = "Pull Up";
-encoder_push.gpioPin.$assign = "boosterpack.4";
-scripting.suppress("Connected to hardware.*", encoder_push, "gpioPin");
+// A5: optional encoder push is disabled; GPIO17/BP.4 belongs to I2S SD1.
 [["CONFIG_INPUT_PLUS", "boosterpack.19"],
  ["CONFIG_INPUT_MINUS", "boosterpack.40"]].forEach(function (pin) {
     var gpio = GPIO.addInstance();
@@ -62,6 +57,20 @@ lcd_spi.spi.csnPin.$assign = "boosterpack.12";
     gpio.initialOutputState = "High";
     gpio.gpioPin.$assign = pin[1];
     scripting.suppress("Connected to hardware.*", gpio, "gpioPin");
+});
+
+var I2S = scripting.addModule("/ti/drivers/I2S");
+var audio = I2S.addInstance();
+audio.$name = "CONFIG_I2S_AUDIO";
+audio.sd0DataDirection = "Disabled";
+audio.sd1DataDirection = "Output";
+audio.enableCCLK = false;
+audio.audioClkFreq = "I2SWFF3_ACLK_11P2896MHZ";
+audio.i2s.SCKPin.$assign = "boosterpack.38";
+audio.i2s.WSPin.$assign = "boosterpack.37";
+audio.i2s.SD1Pin.$assign = "boosterpack.4";
+["SCKPin", "WSPin", "SD1Pin"].forEach(function (pin) {
+    scripting.suppress("Connected to hardware.*", audio.i2s, pin);
 });
 
 var memory = scripting.addModule("/ti/memoryconfig/MemoryConfigurator/Mem_cfg");

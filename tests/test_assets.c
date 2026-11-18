@@ -36,7 +36,7 @@ static void asset_test_bad(const asset_blob_t *good)
     CHECK(data != NULL);
     /* Re-sign structural mutations to get beyond the outer CRC guard. */
     static const struct { uint32_t offset, value; } cases[] = {
-        {8, 2}, {12, UINT32_MAX}, {16, 257}, {16, UINT32_MAX}, {20, 4}, {24, UINT32_MAX},
+        {8, 3}, {12, UINT32_MAX}, {16, 257}, {16, UINT32_MAX}, {20, 4}, {24, UINT32_MAX},
         {ASSET_HEADER_SIZE + 32, 0}, {ASSET_HEADER_SIZE + 36, UINT32_MAX},
         {ASSET_HEADER_SIZE + 40, 0}, {ASSET_HEADER_SIZE + 44, UINT32_MAX},
         {ASSET_HEADER_SIZE + 48, 0}, {ASSET_HEADER_SIZE + 52, 0},

@@ -90,7 +90,7 @@ static int sim_assets_scene_load(sim_assets_scene_t *s, const char *path, const 
     asset_entry_t e;
     for (uint32_t i = 0; i < s->pack.count; ++i) {
         asset_pack_entry(&s->pack, i, &e);
-        if ((id ? !strcmp(id, e.name) : e.type == ASSET_ANIM) && e.type != ASSET_VIDEO) {
+        if ((id ? !strcmp(id, e.name) : e.type == ASSET_ANIM) && (e.type == ASSET_ANIM || e.type == ASSET_IMAGE)) {
             s->entry = e; found = 1; break;
         }
     }

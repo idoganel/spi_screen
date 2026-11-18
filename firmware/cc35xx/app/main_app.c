@@ -1,5 +1,6 @@
 #include "bringup.h"
 #include "asset_player.h"
+#include "audio_i2s.h"
 #include "prof.h"
 #include "st7789.h"
 #include "lcd_console.h"
@@ -84,7 +85,7 @@ static void cc35_app(void *arg)
                 else if (wifi_command(line)) { }
                 else if (
 #endif
-                    !lvport_console_command(line)) {
+                    !audio_i2s_command(line) && !lvport_console_command(line)) {
                     for (char *p = line; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
                     int help = strstr(line, "HELP") != NULL;
                     lcd_console_command(line);
