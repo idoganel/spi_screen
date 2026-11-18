@@ -25,15 +25,15 @@ by TI (some shared-region names are truncated). Reserved wireless/peripheral
 and off-target LOG regions are not application RAM. The 1-byte PSRAM region
 in `=0` is a linker placeholder, not usable memory.
 
-| Region | Origin | wifi0 size | wifi0 used | wifi0 free | wifi0 % used | wifi1 size | wifi1 used | wifi1 free | wifi1 % used |
+| Region | Origin | a5-wifi0 size | a5-wifi0 used | a5-wifi0 free | a5-wifi0 % used | a5-wifi1 size | a5-wifi1 used | a5-wifi1 free | a5-wifi1 % used |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | CRAM | 0x00000000 | 32,768 | 14,072 | 18,696 | 42.94% | 32,768 | 14,072 | 18,696 | 42.94% |
 | FLASH_INT_VEC | 0x14000000 | 9,216 | 8,468 | 748 | 91.88% **HIGH** | 9,216 | 8,468 | 748 | 91.88% **HIGH** |
-| FLASH | 0x14002400 | 3,116,032 | 1,934,032 | 1,182,000 | 62.07% | 3,116,032 | 1,679,028 | 1,437,004 | 53.88% |
+| FLASH | 0x14002400 | 3,116,032 | 1,948,560 | 1,167,472 | 62.53% | 3,116,032 | 1,687,280 | 1,428,752 | 54.15% |
 | TCM_DRAM_NON_SECURE | 0x20000000 | 65,535 | 54,540 | 10,995 | 83.22% | 65,535 | 50,637 | 14,898 | 77.27% |
 | CONNECTIVITY_SHARED_M | 0x28000000 | 256 | 0 | 256 | 0.00% | 256 | 132 | 124 | 51.56% |
 | BOOT_REPORT_SHARED_ME | 0x28000100 | 3,248 | 0 | 3,248 | 0.00% | 3,248 | 0 | 3,248 | 0.00% |
-| DRAM | 0x28000db0 | 520,784 | 256,416 | 264,368 | 49.24% | 520,784 | 465,789 | 54,995 | 89.44% |
+| DRAM | 0x28000db0 | 520,784 | 264,192 | 256,592 | 50.73% | 520,784 | 473,557 | 47,227 | 90.93% **HIGH** |
 | PSRAM | 0x60000000 | 8,388,608 | 8,388,608 | 0 | 100.00% **HIGH** | 8,388,608 | 8,388,608 | 0 | 100.00% **HIGH** |
 | LOG_DATA | 0x90000000 | 262,144 | 0 | 262,144 | 0.00% | 262,144 | 0 | 262,144 | 0.00% |
 | LOG_PTR | 0x94000008 | 262,144 | 0 | 262,144 | 0.00% | 262,144 | 0 | 262,144 | 0.00% |
@@ -51,7 +51,7 @@ COPY logging sections are excluded. All parsed inputs and attributes are
 available through `--json`. Our objects are split into LVGL, UI, assets,
 display, wifi/app and platform by object name prefix.
 
-### wifi0
+### a5-wifi0
 
 #### CRAM
 
@@ -82,11 +82,11 @@ display, wifi/app and platform by object name prefix.
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
 | output (load/run) | `.asset_flash` | 1,464,608 | assets: 1,464,598; runtime: 10 |
-| output (load/run) | `.rodata` | 296,080 | LVGL: 134,143; RTOS: 57; SDK/driver: 1,627; UI: 155,646; assets: 1,572; bench/test-only: 148; display: 1,863; platform: 726; runtime: 298 |
-| output (load/run) | `.text` | 159,232 | LVGL: 108,320; RTOS: 8,594; SDK/driver: 13,600; UI: 2,766; assets: 6,598; bench/test-only: 980; display: 6,328; platform: 2,988; runtime: 9,044; wifi/app: 14 |
+| output (load/run) | `.rodata` | 297,360 | LVGL: 134,143; RTOS: 57; SDK/driver: 1,707; UI: 155,646; assets: 1,983; bench/test-only: 148; display: 1,863; platform: 1,281; runtime: 532 |
+| output (load/run) | `.text` | 169,408 | LVGL: 108,320; RTOS: 9,118; SDK/driver: 15,672; UI: 2,766; assets: 8,298; bench/test-only: 980; display: 6,328; platform: 6,218; runtime: 11,694; wifi/app: 14 |
 | output (load) | `.TI.ramfunc` | 13,796 | LVGL: 11,848; SDK/driver: 1,882; display: 48; runtime: 18 |
-| output (load/run) | `.cinit` | 212 | runtime: 212 |
-| output (load/run) | `.text.__TI` | 88 | runtime: 88 |
+| output (load/run) | `.text.__TI` | 3,164 | runtime: 3,164 |
+| output (load/run) | `.cinit` | 208 | runtime: 208 |
 | output (load/run) | `.binit` | 16 | runtime: 16 |
 | input | asset_blob.obj (.asset_flash) in .asset_flash [load/run] | 1,464,598 | assets |
 | input | ui_fan_atlas.obj (.rodata.ui_fan_atlas) in .rodata [load/run] | 155,520 | UI |
@@ -94,8 +94,8 @@ display, wifi/app and platform by object name prefix.
 | input | lvgl_font_lv_font_montserrat_20.obj (.rodata.glyph_bitmap) in .rodata [load/run] | 16,986 | LVGL |
 | input | lvgl_font_lv_font_montserrat_14.obj (.rodata.glyph_bitmap) in .rodata [load/run] | 8,832 | LVGL |
 | input | lvgl_draw_sw_blend_lv_draw_sw_blend_to_rgb565_swapped.obj (.TI.ramfunc) in .TI.ramfunc [load] | 3,130 | LVGL |
+| input | libc.a : _scanfi.c.obj (.text.__TI_scanfi) in .text.__TI [load/run] | 3,076 | runtime |
 | input | lvgl_font_lv_font_montserrat_14.obj (.rodata.kern_class_values) in .rodata [load/run] | 2,989 | LVGL |
-| input | lvgl_font_lv_font_montserrat_20.obj (.rodata.kern_class_values) in .rodata [load/run] | 2,989 | LVGL |
 
 #### TCM_DRAM_NON_SECURE
 
@@ -117,7 +117,7 @@ display, wifi/app and platform by object name prefix.
 
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
-| output (load/run) | `.internalRAM.bss` | 254,352 | LVGL: 65,536; SDK/driver: 13,020; assets: 91,024; display: 81,952; platform: 2,817; runtime: 3 |
+| output (load/run) | `.internalRAM.bss` | 262,121 | LVGL: 65,536; SDK/driver: 13,173; assets: 91,024; display: 81,952; platform: 10,433; runtime: 3 |
 | output (load/run) | `.stack` | 2,048 | runtime: 2,048 |
 | output (load/run) | `.internalRAM.data` | 16 | SDK/driver: 14; runtime: 2 |
 | input | asset_player.obj (.internalRAM.bss.assets) in .internalRAM.bss [load/run] | 91,024 | assets |
@@ -126,8 +126,8 @@ display, wifi/app and platform by object name prefix.
 | input | lcd_buffers.obj (.internalRAM.bss.bands) in .internalRAM.bss [load/run] | 32,640 | display |
 | input | lvport.obj (.internalRAM.bss.lvstack) in .internalRAM.bss [load/run] | 12,288 | display |
 | input | ti_drivers_config.obj (.internalRAM.bss) in .internalRAM.bss [load/run] | 10,272 | SDK/driver |
+| input | audio_i2s.obj (.internalRAM.bss.audio) in .internalRAM.bss [load/run] | 7,616 | platform |
 | input | lvport.obj (.internalRAM.bss.lvresponse) in .internalRAM.bss [load/run] | 4,096 | display |
-| input | input.obj (.internalRAM.bss.inputstack) in .internalRAM.bss [load/run] | 2,048 | platform |
 
 #### PSRAM
 
@@ -140,7 +140,7 @@ display, wifi/app and platform by object name prefix.
 | input | <linker> (padding/reservation) in .psram_boot_scratch [load/run] | 4,096 | runtime |
 | input | asset_player.obj (.asset_psram_hdr) in .asset_psram_hdr [load/run] | 64 | assets |
 
-### wifi1
+### a5-wifi1
 
 #### CRAM
 
@@ -170,12 +170,12 @@ display, wifi/app and platform by object name prefix.
 
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
-| output (load/run) | `.text` | 1,088,512 | LVGL: 108,320; RTOS: 11,238; SDK/driver: 60,426; SDK/network: 862,946; UI: 2,766; assets: 9,100; bench/test-only: 980; display: 6,328; platform: 5,088; runtime: 15,972; wifi/app: 5,348 |
-| output (load/run) | `.rodata` | 507,680 | LVGL: 134,143; RTOS: 81; SDK/driver: 5,330; SDK/network: 204,904; UI: 155,646; assets: 1,992; bench/test-only: 148; display: 1,863; platform: 1,159; runtime: 625; wifi/app: 1,789 |
+| output (load/run) | `.text` | 1,095,712 | LVGL: 108,320; RTOS: 11,450; SDK/driver: 62,476; SDK/network: 862,946; UI: 2,766; assets: 10,760; bench/test-only: 980; display: 6,328; platform: 8,394; runtime: 15,944; wifi/app: 5,348 |
+| output (load/run) | `.rodata` | 508,736 | LVGL: 134,143; RTOS: 81; SDK/driver: 5,410; SDK/network: 204,904; UI: 155,646; assets: 2,403; bench/test-only: 148; display: 1,863; platform: 1,714; runtime: 635; wifi/app: 1,789 |
 | output (load/run) | `.asset_flash` | 62,368 | assets: 62,358; runtime: 10 |
 | output (load) | `.TI.ramfunc` | 13,796 | LVGL: 11,848; SDK/driver: 1,882; display: 48; runtime: 18 |
 | output (load/run) | `.text.__TI` | 3,732 | runtime: 3,732 |
-| output (load/run) | `.cinit` | 2,924 | runtime: 2,924 |
+| output (load/run) | `.cinit` | 2,920 | runtime: 2,920 |
 | output (load/run) | `.binit` | 16 | runtime: 16 |
 | input | ui_fan_atlas.obj (.rodata.ui_fan_atlas) in .rodata [load/run] | 155,520 | UI |
 | input | lvgl_font_lv_font_montserrat_48.obj (.rodata.glyph_bitmap) in .rodata [load/run] | 91,912 | LVGL |
@@ -213,7 +213,7 @@ display, wifi/app and platform by object name prefix.
 
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
-| output (load/run) | `.internalRAM.bss` | 267,532 | LVGL: 65,536; SDK/driver: 21,356; SDK/network: 1,848; assets: 91,024; display: 81,952; platform: 2,817; runtime: 3; wifi/app: 2,996 |
+| output (load/run) | `.internalRAM.bss` | 275,301 | LVGL: 65,536; SDK/driver: 21,509; SDK/network: 1,848; assets: 91,024; display: 81,952; platform: 10,433; runtime: 3; wifi/app: 2,996 |
 | output (load/run) | `.wifi_ram` | 177,213 | SDK/driver: 89,088; SDK/network: 5,643; assets: 40,040; runtime: 6; wifi/app: 42,436 |
 | output (load/run) | `.internalRAM` | 16,384 | platform: 16,384 |
 | output (load/run) | `.internalRAM.data` | 2,608 | SDK/driver: 14; SDK/network: 2,592; runtime: 2 |

@@ -41,11 +41,13 @@ static void input_task(void *arg)
         input_publish(input_button_update(&input_buttons[0], (levels & 1U) != 0, now, 1));
         input_publish(input_button_update(&input_buttons[1], (levels & 2U) != 0, now, -1));
 #if CC35_ENCODER
+#ifdef CONFIG_INPUT_PUSH
         bool push = GPIO_read(CONFIG_INPUT_PUSH) == 0;
         atomic_store(&input_push, push ? 1U : 0U);
         input_event_t press = input_button_update(&input_buttons[2], push, now, 1);
         if(press.steps) { press.steps = 0; press.click = true; }
         input_publish(press);
+#endif
         uint32_t raw = encoder_raw();
         atomic_store(&input_raw, raw);
         atomic_store(&input_double, (unsigned)encoder_double_transition());

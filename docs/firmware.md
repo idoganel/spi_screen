@@ -1,5 +1,10 @@
 # F2/F2b firmware: built, host-measured; board confirmation pending
 
+A5 adds I2SWFF3 output and audio-master video playback in both Wi-Fi and offline
+builds. See [audio.md](audio.md) for commands, format, memory and board procedure.
+The historical descriptions below predate audio; the optional EC11 push is now
+disabled because GPIO17/BP.4 belongs to I2S SD1.
+
 The default A3 image now links station Wi-Fi and an HTTP pack uploader;
 see [wifi.md](wifi.md) for its memory/flash budgets, endpoints and reviewer
 procedure. `CC35_WIFI=0` builds the offline A2 variant described below.

@@ -1,4 +1,5 @@
 #include "asset_encode.h"
+#include "asset_audio.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,7 +52,7 @@ static void asset_info(const asset_pack_t *pack)
             }
             if(sum > maximum) maximum = sum;
         }
-        uint64_t raw = (uint64_t)e.frame_bytes * e.frames;
+        uint64_t raw = e.type == ASSET_AUDIO ? (uint64_t)asset_audio_position(&e, e.frames) * e.height * 2U : (uint64_t)e.frame_bytes * e.frames;
         printf("%s type=%u %ux%u frames=%u fps=%.3f format=%u version=%u raw_bytes=%llu packed_bytes=%u "
                "packed/raw=%.4f skip_pct=%.2f largest_frame=%u\n", e.name, (unsigned)e.type,
                (unsigned)e.width, (unsigned)e.height, (unsigned)e.frames, (double)e.fps_num / e.fps_den,
@@ -76,7 +77,7 @@ int main(int argc, char **argv)
                         "[--dither 0|1] [--accel 1..65537] [--version N] [--append]\n");
         return 2;
     }
-    const char *name = NULL, *input = "-";
+    const char *name = NULL, *input = "-", *codec = "pcm";
     uint32_t type = 0, width = 0, height = 0, fps = 30, accel = 1, dither = 0;
     uint32_t version = 1;
     int rgba = 0, alpha = 0, append = 0;
@@ -90,10 +91,12 @@ int main(int argc, char **argv)
             const char *value = argv[i];
             if(strcmp(key, "--id") == 0) name = value;
             else if(strcmp(key, "--input") == 0) input = value;
+            else if(strcmp(key, "--codec") == 0) codec = value;
             else if(strcmp(key, "--type") == 0) {
                 if(strcmp(value, "video") == 0) type = ASSET_VIDEO;
                 else if(strcmp(value, "anim") == 0) type = ASSET_ANIM;
                 else if(strcmp(value, "image") == 0) type = ASSET_IMAGE;
+                else if(strcmp(value, "audio") == 0) type = ASSET_AUDIO;
                 else return 2;
             }
             else {
@@ -115,15 +118,19 @@ int main(int argc, char **argv)
         return 2;
     }
     encoder.entry.version = version;
+    if (strcmp(codec, "pcm") && strcmp(codec, "adpcm")) { asset_encode_destroy(&encoder); return 2; }
+    if (type == ASSET_AUDIO) { encoder.entry.format = !strcmp(codec, "pcm") ? ASSET_PCM16 : ASSET_IMA16; }
     FILE *file = strcmp(input, "-") == 0 ? stdin : fopen(input, "rb");
     if(file == stdin) _setmode(_fileno(stdin), _O_BINARY);
-    size_t frame_bytes = (size_t)width * height * (rgba ? 4U : 3U);
+    size_t frame_bytes = type == ASSET_AUDIO ? encoder.entry.frame_bytes : (size_t)width * height * (rgba ? 4U : 3U);
     uint8_t *rgb = malloc(frame_bytes);
     int ok = file != NULL && rgb != NULL;
     while(ok) {
+        if (type == ASSET_AUDIO) { frame_bytes = asset_audio_samples(&encoder.entry, encoder.entry.frames) * height * 2U; }
         size_t bytes = fread(rgb, 1, frame_bytes, file);
         if(bytes == 0) { if(ferror(file)) ok = 0; break; }
-        if(bytes != frame_bytes || !asset_encode_frame(&encoder, rgb)) ok = 0;
+        if(bytes != frame_bytes || !(type == ASSET_AUDIO ? asset_encode_audio(&encoder, (const int16_t *)rgb,
+            (uint32_t)frame_bytes / height / 2U) : asset_encode_frame(&encoder, rgb))) ok = 0;
     }
     if(file != NULL && file != stdin) fclose(file);
     free(rgb);

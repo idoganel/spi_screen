@@ -1,0 +1,1 @@
+#define CONFIG_I2S_AUDIO 0

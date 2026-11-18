@@ -4,6 +4,8 @@
 #include "asset_video.h"
 #include "asset_anim.h"
 #include "asset_playback.h"
+#include "asset_audio.h"
+#include "av_player.h"
 #include "bringup.h"
 #include "lcd_buffers.h"
 #include "lvport.h"
@@ -117,7 +119,7 @@ static void asset_player_list(void)
     for (uint32_t i = 0; i < pack->count; ++i) {
         asset_entry_t e;
         asset_pack_entry(pack, i, &e);
-        uint32_t codecs[3] = {0}, payload = 0;
+        uint32_t codecs[4] = {0}, payload = 0;
         for (uint32_t f = 0; f < e.frames; ++f) {
             for (uint32_t b = 0; b < e.blocks_per_frame; ++b) {
                 asset_block_t block;
@@ -125,12 +127,13 @@ static void asset_player_list(void)
                 ++codecs[block.codec]; payload += block.size;
             }
         }
-        snprintf(text, sizeof(text), "%s type=%s %lux%lu frames=%lu fps=%lu/%lu format=%lu version=%lu packed=%lu raw=%lu payload=%lu skip/lz4/raw=%lu/%lu/%lu\r\n",
-            e.name, e.type == ASSET_VIDEO ? "VIDEO" : e.type == ASSET_ANIM ? "ANIM" : "IMAGE",
+        snprintf(text, sizeof(text), "%s type=%s %lux%lu frames=%lu fps=%lu/%lu format=%lu version=%lu packed=%lu raw=%lu payload=%lu skip/lz4/raw/adpcm=%lu/%lu/%lu/%lu\r\n",
+            e.name, e.type == ASSET_VIDEO ? "VIDEO" : e.type == ASSET_ANIM ? "ANIM" : e.type == ASSET_AUDIO ? "AUDIO" : "IMAGE",
             (unsigned long)e.width, (unsigned long)e.height, (unsigned long)e.frames,
             (unsigned long)e.fps_num, (unsigned long)e.fps_den, (unsigned long)e.format,
-            (unsigned long)e.version, (unsigned long)e.size, (unsigned long)(e.frame_bytes * e.frames),
-            (unsigned long)payload, (unsigned long)codecs[0], (unsigned long)codecs[1], (unsigned long)codecs[2]);
+            (unsigned long)e.version, (unsigned long)e.size, (unsigned long)(e.type == ASSET_AUDIO ?
+                asset_audio_position(&e, e.frames) * e.height * 2U : e.frame_bytes * e.frames),
+            (unsigned long)payload, (unsigned long)codecs[0], (unsigned long)codecs[1], (unsigned long)codecs[2], (unsigned long)codecs[3]);
         cc35_console_write(text);
     }
 }
@@ -177,6 +180,12 @@ static int asset_player_play(const char *id, uint32_t loops)
     asset_playback_io_t io = {{(uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, 0, 0),
                               (uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, 0, 1)},
         asset_player_clock, asset_player_wait, asset_player_send, NULL};
+    asset_entry_t audio;
+    if (!asset_audio_find(asset_player_pack(), &e, &audio)) {
+        int result = av_player_play(&e, &audio, loops, &io);
+        lcd_buffers_release(LCD_BUFFERS_BENCH);
+        return result;
+    }
     for (uint32_t loop = 0; loop < loops && !errors; ++loop) {
         asset_video_t video;
         asset_video_begin(&video, &e);
@@ -253,7 +262,7 @@ int asset_player_scene(lv_display_t *display)
             }
         }
     }
-    if (!found || asset_player_animation.type == ASSET_VIDEO ||
+    if (!found || (asset_player_animation.type != ASSET_ANIM && asset_player_animation.type != ASSET_IMAGE) ||
         asset_player_animation.frame_bytes > ASSET_FRAME_CAPACITY) { return -1; }
     asset_anim_begin(&asset_player_decoder, &asset_player_animation);
     ui_assets_source_t source = {0};
@@ -415,7 +424,7 @@ int asset_player_command(const char *line)
         if ((count == 3 || !asset_player_number(args[3], 10, 1000, &a)) && a) { status = asset_player_play(args[2], a); }
     } else if (count == 3 && !strcmp(args[1], "ANIM")) {
         asset_entry_t e;
-        if (!asset_pack_find(asset_player_pack(), args[2], &e) && e.type != ASSET_VIDEO && e.frame_bytes <= ASSET_FRAME_CAPACITY) {
+        if (!asset_pack_find(asset_player_pack(), args[2], &e) && (e.type == ASSET_ANIM || e.type == ASSET_IMAGE) && e.frame_bytes <= ASSET_FRAME_CAPACITY) {
             strcpy(asset_player_id, e.name); status = 0;
         }
     } else if ((count == 4 || count == 5) && !strcmp(args[1], "LOAD")) {

@@ -6,7 +6,12 @@ The one external decode symbol is `LZ4_decompress_safe`. The immutable pack stay
 owned by its caller. Only use entry/block views returned from a successfully
 opened pack; do not construct unvalidated views or modify the backing bytes.
 
-## Binary format, version 1
+## Binary format, versions 1 and 2
+
+A5 adds optional AUDIO entries in version 2; all version-1 pixel layouts remain
+unchanged and both versions are readable. See [audio.md](audio.md) for the full
+audio block layout, suffix linkage, converter options, scheduler and measurements.
+Pixel-only encodes still emit version 1; appending audio upgrades to version 2.
 
 All integers are unsigned little-endian; offsets count bytes, not C structs.
 There is no alignment padding. Header, manifest, entry regions and each entry's
@@ -19,7 +24,7 @@ Header (32 bytes):
 | Offset | Bytes | Field |
 |---:|---:|---|
 | 0 | 8 | ASCII `SPASSET1` |
-| 8 | 4 | Format version = 1 |
+| 8 | 4 | Format version = 1 or 2 |
 | 12 | 4 | Exact total pack bytes |
 | 16 | 4 | Entry count, 1..256 |
 | 20 | 4 | Manifest record size = 80 |
@@ -31,13 +36,13 @@ Manifest record (80 bytes per entry):
 | Offset | Bytes | Field |
 |---:|---:|---|
 | 0 | 32 | ID/name: 1..31 ASCII letters, digits, `_`, `-`, NUL then zero padding; unique |
-| 32 | 4 | Type: VIDEO=1, ANIM=2, IMAGE=3 |
-| 36 | 4 | Width in pixels |
-| 40 | 4 | Height in pixels |
+| 32 | 4 | Type: VIDEO=1, ANIM=2, IMAGE=3, AUDIO=4 (v2) |
+| 36 | 4 | Width in pixels; AUDIO sample rate 22050/44100 |
+| 40 | 4 | Height in pixels; AUDIO channels 1/2 |
 | 44 | 4 | Frame count |
 | 48 | 4 | FPS numerator |
 | 52 | 4 | FPS denominator |
-| 56 | 4 | Pixel format: wire RGB565=1, native RGB565=2, RGB565A8=3 |
+| 56 | 4 | Format: wire RGB565=1, native RGB565=2, RGB565A8=3, PCM16=4, IMA16=5 |
 | 60 | 4 | Flags, zero in version 1; unknown flags rejected |
 | 64 | 4 | Entry region offset, relative to start of pack |
 | 68 | 4 | Entry region bytes, including its block table |
@@ -53,7 +58,7 @@ each), followed by the payloads. Descriptors are frame-major then band-major:
 
 | Offset | Bytes | Field |
 |---:|---:|---|
-| 0 | 4 | Codec: SKIP=0, LZ4=1, RAW=2 |
+| 0 | 4 | Codec: SKIP=0, LZ4=1, RAW=2; AUDIO also ADPCM=3 |
 | 4 | 4 | Stored payload bytes (zero for SKIP) |
 | 8 | 4 | Payload offset relative to entry region, including the table |
 

@@ -1,0 +1,19 @@
+#ifndef CC35_AUDIO_I2S_H
+#define CC35_AUDIO_I2S_H
+#include <stdint.h>
+#define AUDIO_I2S_FRAMES 256U
+#define AUDIO_I2S_RING 4U
+/* One priority-1 owner. Callback runs only in the priority-2 audio task;
+ * explicit positions let recovery regenerate unplayed queued samples. */
+typedef void (*audio_i2s_source_t)(void *context, uint32_t position, int16_t *stereo, uint32_t frames);
+typedef struct {
+    uint32_t rate, position, underruns, min_fill, errors, recoveries, running;
+    uint32_t fills, decode_max_cycles;
+    uint64_t decode_cycles;
+} audio_i2s_stats_t;
+int audio_i2s_start(uint32_t rate, uint32_t samples, audio_i2s_source_t source, void *context);
+void audio_i2s_stop(void);
+uint32_t audio_i2s_position(void);
+void audio_i2s_stats(audio_i2s_stats_t *stats);
+int audio_i2s_command(const char *line);
+#endif

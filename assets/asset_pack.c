@@ -1,4 +1,5 @@
 #include "asset_pack.h"
+#include "asset_audio.h"
 #include <string.h>
 
 /* The bundled decoder's stable C ABI keeps LVGL headers out of the pack API. */
@@ -63,6 +64,9 @@ asset_error_t asset_pack_entry(const asset_pack_t *pack, uint32_t index, asset_e
     entry->size = asset_read_u32(p + 68);
     entry->blocks_per_frame = entry->type == ASSET_VIDEO ? 8U : 1U;
     entry->frame_bytes = entry->width * entry->height * (entry->format == ASSET_RGB565A8 ? 3U : 2U);
+    if (entry->type == ASSET_AUDIO && entry->fps_num && entry->width <= 44100 && entry->fps_den <= 10000) {
+        entry->frame_bytes = asset_audio_samples(entry, 0) * entry->height * 2U;
+    }
     return ASSET_OK;
 }
 
@@ -76,6 +80,7 @@ asset_error_t asset_entry_block(const asset_entry_t *entry, uint32_t frame, uint
     block->size = asset_read_u32(p + 4);
     block->data = entry->data + asset_read_u32(p + 8);
     block->raw_size = entry->type == ASSET_VIDEO ? (band == 7U ? 960U : ASSET_BAND_BYTES) : entry->frame_bytes;
+    if (entry->type == ASSET_AUDIO) { block->raw_size = asset_audio_samples(entry, frame) * entry->height * 2U; }
     return ASSET_OK;
 }
 
@@ -85,7 +90,7 @@ asset_error_t asset_pack_open(asset_pack_t *pack, const void *data, size_t size)
     memset(pack, 0, sizeof(*pack));
     if(data == NULL || size < ASSET_HEADER_SIZE || size > ASSET_MAX_BYTES) return ASSET_ERR_BOUNDS;
     const uint8_t *p = data;
-    if(memcmp(p, "SPASSET1", 8) != 0 || asset_read_u32(p + 8) != 1 ||
+    if(memcmp(p, "SPASSET1", 8) != 0 || (asset_read_u32(p + 8) != 1 && asset_read_u32(p + 8) != 2) ||
        asset_read_u32(p + 20) != ASSET_ENTRY_SIZE || asset_read_u32(p + 24) != ASSET_HEADER_SIZE)
         return ASSET_ERR_HEADER;
     uint32_t count = asset_read_u32(p + 16);
@@ -113,12 +118,17 @@ asset_error_t asset_pack_open(asset_pack_t *pack, const void *data, size_t size)
             if(strcmp(e.name, (const char *)(p + ASSET_HEADER_SIZE + j * ASSET_ENTRY_SIZE)) == 0)
                 return ASSET_ERR_ENTRY;
         }
-        if(e.type < ASSET_VIDEO || e.type > ASSET_IMAGE || e.width == 0 || e.width > 240 ||
-           e.height == 0 || e.height > 240 || e.frames == 0 || e.frames > 18000 ||
+        if(e.type < ASSET_VIDEO || e.type > ASSET_AUDIO || e.width == 0 ||
+           (e.type != ASSET_AUDIO && e.width > 240) || e.height == 0 || e.height > 240 || e.frames == 0 || e.frames > 18000 ||
            e.fps_num == 0 || e.fps_num > 120000 || e.fps_den == 0 || e.fps_den > 10000 ||
            (uint64_t)e.fps_num > 120ULL * e.fps_den || e.flags != 0 || e.version == 0)
             return ASSET_ERR_ENTRY;
-        if(e.type == ASSET_VIDEO) {
+        if(e.type == ASSET_AUDIO) {
+            if (asset_read_u32(p + 8) < 2) { return ASSET_ERR_ENTRY; }
+            /* Reject rates before computing frame-to-sample products. */
+            if (e.width != 22050 && e.width != 44100) { return ASSET_ERR_ENTRY; }
+        }
+        else if(e.type == ASSET_VIDEO) {
             if(e.width != 240 || e.height != 240 || e.frames > 150 || e.format != ASSET_RGB565_WIRE ||
                (uint64_t)e.fps_num > 30ULL * e.fps_den ||
                (uint64_t)e.frames * e.fps_den > 5ULL * e.fps_num) return ASSET_ERR_ENTRY;
@@ -126,6 +136,12 @@ asset_error_t asset_pack_open(asset_pack_t *pack, const void *data, size_t size)
         else if((e.format != ASSET_RGB565 && e.format != ASSET_RGB565A8) ||
                 (e.type == ASSET_IMAGE && e.frames != 1)) return ASSET_ERR_ENTRY;
         if(asset_crc32(e.data, e.size) != asset_read_u32(m + 72)) return ASSET_ERR_CRC;
+        if (e.type == ASSET_AUDIO) {
+            asset_error_t error = asset_audio_validate(&e);
+            if (error) { return error; }
+            end += bytes;
+            continue;
+        }
         uint32_t blocks = e.frames * e.blocks_per_frame;
         uint32_t cursor = blocks * ASSET_BLOCK_SIZE;
         if(cursor > e.size) return ASSET_ERR_BOUNDS;
@@ -146,6 +162,17 @@ asset_error_t asset_pack_open(asset_pack_t *pack, const void *data, size_t size)
         end += bytes;
     }
     if(end != size) return ASSET_ERR_BOUNDS;
+    for (uint32_t i = 0; i < count; ++i) {
+        asset_entry_t a, v;
+        asset_pack_entry(&candidate, i, &a);
+        if (a.type != ASSET_AUDIO) { continue; }
+        size_t n = strlen(a.name), suffix = sizeof(ASSET_AUDIO_SUFFIX) - 1U;
+        if (n <= suffix || strcmp(a.name + n - suffix, ASSET_AUDIO_SUFFIX)) { return ASSET_ERR_ENTRY; }
+        char id[32];
+        memcpy(id, a.name, n - suffix); id[n - suffix] = 0;
+        if (asset_pack_find(&candidate, id, &v) || v.type != ASSET_VIDEO || v.frames != a.frames ||
+            v.fps_num != a.fps_num || v.fps_den != a.fps_den) { return ASSET_ERR_ENTRY; }
+    }
     *pack = candidate;
     return ASSET_OK;
 }

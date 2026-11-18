@@ -96,7 +96,11 @@ SECTIONS
     } > TCM_DRAM_NON_SECURE, RUN_END(st7789_dtcm_alloc_end)
     GROUP {
         .internalRAM : {} ALIGN(4)
-        .internalRAM.bss : { *(.internalRAM.bss*) } ALIGN(32)
+        .internalRAM.bss : {
+            *(.internalRAM.bss*)
+            *(.bss.I2SWFF3_objects)
+            -l"ti/drivers/lib/ticlang/m33f/drivers_cc35xx.a"<I2SWFF3.c.obj>(.data* .bss*)
+        } ALIGN(32)
         .internalRAM.data : {} ALIGN(4)
         .sysmem : {}
         .cio : {}

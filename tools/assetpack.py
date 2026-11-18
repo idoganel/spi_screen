@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import struct
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -59,6 +60,40 @@ def encode(exe, ffmpeg, output, entries):
                 if process.poll() is None:
                     process.terminate()
                     process.wait()
+            if kind == "video" and not opts.no_audio:
+                with pack.open("rb") as packed:
+                    header = packed.read(32)
+                    count = struct.unpack_from("<I", header, 16)[0]
+                    packed.seek(32 + (count - 1) * 80)
+                    manifest = packed.read(80)
+                frames = struct.unpack_from("<I", manifest, 44)[0]
+                samples = frames * opts.audio_rate // opts.fps
+                audio_source = getattr(opts, "audio_source", None)
+                audio_cmd = [ffmpeg, "-v", "error", "-nostdin", "-threads", "1"]
+                if audio_source:
+                    audio_cmd += ["-f", "lavfi", "-i", audio_source]
+                elif lavfi:
+                    continue  # Existing video-only fixtures have no audio stream.
+                else:
+                    audio_cmd += ["-i", source]
+                audio_cmd += ["-map", "0:a:0", "-vn", "-ar", str(opts.audio_rate),
+                              "-ac", str(opts.audio_channels), "-af", f"aresample={opts.audio_rate},apad,atrim=end_sample={samples}",
+                              "-f", "s16le", "pipe:1"]
+                result = subprocess.run(audio_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                if result.returncode:
+                    if not audio_source and b"matches no streams" in result.stderr:
+                        continue
+                    raise ValueError(f"Audio extraction failed: {result.stderr.decode(errors='replace')}")
+                expected = samples * opts.audio_channels * 2
+                if len(result.stdout) != expected:
+                    raise ValueError("Audio extraction length differs from video timeline")
+                if len(name) > 25:
+                    raise ValueError("Video IDs with audio are limited to 25 characters (_audio suffix)")
+                subprocess.run([exe, "add", str(pack), "--append", "--id", name + "_audio",
+                                "--type", "audio", "--width", str(opts.audio_rate),
+                                "--height", str(opts.audio_channels), "--fps", str(opts.fps),
+                                "--codec", opts.audio_codec, "--version", str(opts.version)],
+                               input=result.stdout, check=True)
         os.replace(pack, output)
     subprocess.run([exe, "info", str(output)], check=True)
 
@@ -72,6 +107,10 @@ def entry_parser():
     parser.add_argument("--dither", type=int, choices=(0, 1), default=0)
     parser.add_argument("--accel", type=int, default=1)
     parser.add_argument("--version", type=int, default=1)
+    parser.add_argument("--audio-rate", type=int, choices=(22050, 44100), default=44100)
+    parser.add_argument("--audio-channels", type=int, choices=(1, 2), default=2)
+    parser.add_argument("--audio-codec", choices=("pcm", "adpcm"), default="pcm")
+    parser.add_argument("--no-audio", action="store_true")
     return parser
 
 
@@ -84,6 +123,7 @@ def main():
     parser.add_argument("--exe")
     parser.add_argument("--ffmpeg", default="ffmpeg")
     parser.add_argument("--short", action="store_true", help="testpack: 0.2 s per clip")
+    parser.add_argument("--av", action="store_true", help="testpack: flash/click and motion/tone A/V fixtures")
     args, remaining = parser.parse_known_args()
     ffmpeg = shutil.which(args.ffmpeg)
     if not ffmpeg:
@@ -125,6 +165,21 @@ def main():
             opts.accel = options.accel
             opts.version = options.version
             entries.append((kind, name, source, opts, True))
+        if args.av:
+            entries = []
+            for cheap in (False, True):
+                for motion in (False, True):
+                    opts = ep.parse_args([])
+                    opts.seconds = duration
+                    opts.audio_rate = 22050 if cheap else options.audio_rate
+                    opts.audio_channels = 1 if cheap else options.audio_channels
+                    opts.audio_codec = "adpcm" if cheap else options.audio_codec
+                    name = ("av_motion" if motion else "av_sync") + ("_cheap" if cheap else "")
+                    source = (f"testsrc2=size=240x240:rate=30:duration={duration}" if motion else
+                              f"color=black:s=240x240:r=30:d={duration},drawbox=c=white:t=fill:enable='eq(mod(n,30),0)'")
+                    opts.audio_source = (f"aevalsrc=0.15*sin(2*PI*(220*t+80*t*t))|0.15*sin(2*PI*(330*t+90*t*t)):s=44100:d={duration}" if motion else
+                                         f"aevalsrc='if(lt(mod(t,1),0.02),0.5*sin(2*PI*1000*t),0)':s=44100:d={duration}")
+                    entries.append(("video", name, source, opts, True))
     if not entries:
         raise ValueError("At least one entry is required")
     for _, _, _, opts, _ in entries:
