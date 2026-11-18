@@ -6,5 +6,7 @@
 void I2SDisableInt(uint32_t base, uint32_t bits);
 uint32_t I2SGetOutPointerNext(uint32_t base);
 uint32_t I2SGetOutPointer(uint32_t base);
+uint32_t I2SGetInPointerNext(uint32_t base);
+uint32_t I2SGetInPointer(uint32_t base);
 void I2SSetOutPointer(uint32_t base, uint32_t pointer);
 #endif

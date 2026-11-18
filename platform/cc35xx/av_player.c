@@ -13,6 +13,8 @@
 #include <task.h>
 
 typedef struct { asset_audio_t decoder; const asset_entry_t *entry; uint32_t position; } av_player_source_t;
+/* A/V playback has one console owner; keep its report off the 4 KiB stack. */
+static char av_player_text[640] __attribute__((section(".internalRAM.bss.assets")));
 static void av_player_audio(void *context, uint32_t position, int16_t *stereo, uint32_t frames)
 {
     av_player_source_t *source = context;
@@ -91,7 +93,7 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
             if (position != last_position) { last_position = position; progress_tick = (uint32_t)xTaskGetTickCount(); }
             if ((uint32_t)xTaskGetTickCount() - progress_tick > pdMS_TO_TICKS(5000)) { error = -2; }
         }
-        audio_i2s_stop();
+        if (audio_i2s_stop()) { error = -3; }
         audio_i2s_stats_t s; audio_i2s_stats(&s);
         audio_decode += s.decode_cycles;
         if (s.decode_max_cycles > audio_maximum) { audio_maximum = s.decode_max_cycles; }
@@ -100,8 +102,7 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
     }
     uint32_t ticks = (uint32_t)xTaskGetTickCount() - start_tick;
     uint32_t idle_pct = ticks ? (cc35_idle_ticks() - idle) * 100U / ticks : 0;
-    char text[640];
-    snprintf(text, sizeof(text), "ASSET AV %s frames=%lu late=%lu dropped=%lu underruns=%lu min_ring=%lu offset_ms_min/avg/max=%ld/%ld/%ld video_decode_us_avg/max=%llu/%llu audio_decode_us_per_video_frame=%llu audio_refill_us_max=%llu i2s_errors=%lu recoveries=%lu idle_pct=%lu interrupted=%u error=%d\r\n",
+    snprintf(av_player_text, sizeof(av_player_text), "ASSET AV %s frames=%lu late=%lu dropped=%lu underruns=%lu min_ring=%lu offset_ms_min/avg/max=%ld/%ld/%ld video_decode_us_avg/max=%llu/%llu audio_decode_us_per_video_frame=%llu audio_refill_us_max=%llu i2s_errors=%lu recoveries=%lu idle_pct=%lu interrupted=%u error=%d\r\n",
         video->name, (unsigned long)av.presented, (unsigned long)av.late, (unsigned long)av.dropped,
         (unsigned long)underruns, (unsigned long)minimum, (long)(av.offset_min_us / 1000),
         (long)(av.presented ? av.offset_sum_us / av.presented / 1000 : 0), (long)(av.offset_max_us / 1000),
@@ -110,6 +111,6 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
         (unsigned long long)(av.presented ? audio_decode * 1000000U / prof_hz() / av.presented : 0),
         (unsigned long long)((uint64_t)audio_maximum * 1000000U / prof_hz()),
         (unsigned long)errors, (unsigned long)recoveries, (unsigned long)idle_pct, interrupted != 0, error);
-    cc35_console_write(text);
+    cc35_console_write(av_player_text);
     return error;
 }

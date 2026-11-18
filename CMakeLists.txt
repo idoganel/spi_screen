@@ -106,11 +106,7 @@ add_executable(test_asset_audio tests/test_asset_audio.c)
 target_link_libraries(test_asset_audio PRIVATE asset_encoder)
 target_compile_options(test_asset_audio PRIVATE /W4 /WX)
 add_test(NAME asset_audio_codec_parser_scheduler COMMAND test_asset_audio)
-add_executable(test_audio_i2s tests/test_audio_i2s.c)
-target_include_directories(test_audio_i2s PRIVATE tests/audio_stubs platform/cc35xx)
-target_compile_options(test_audio_i2s PRIVATE /W4 /WX)
-target_compile_definitions(test_audio_i2s PRIVATE _CRT_SECURE_NO_WARNINGS)
-add_test(NAME audio_i2s_task_recovery COMMAND test_audio_i2s)
+# Firmware service fakes live with the standalone helpers run by check.ps1.
 add_test(NAME asset_av_ffmpeg COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_asset_av_ffmpeg.py"
     --exe $<TARGET_FILE:assetpack> --sim $<TARGET_FILE:spi_sim>
     --output "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>/av")

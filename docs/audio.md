@@ -108,6 +108,131 @@ repeat up to one transaction; queued-but-unheard data is not silently skipped.
 STOP cancels pending recovery. A/V play fails with error=-2 after five seconds
 without sample-position progress, releasing pack ownership.
 
+### A5b lifecycle fix (2026-11-18; board acceptance pending)
+
+The A5 recovery DMA barrier did not make SDK close safe. In SDK 10.20.00.39,
+`I2SWFF3.c:167-169` waits without a deadline for **all four** input/output
+current/next pointers. `I2S_stopWrite` has the same output-only waits at
+lines 367-368. Driverlib `i2s.h:397-420` requires draining before disabling
+AIF and then its clocks. `I2SStop` only writes zero to `AIFDMACFG` (offset
+0x04). `I2SSetOutPointer(0)` writes `AIFOPTNXT` (0x28), while `AIFOUTPTR`
+(0x2c) is read-only (`inc/hw_i2s.h:449-489`). Neither operation proves the
+current pointer zero after a forced drain. This is a concrete path to the
+console-only hang seen below; no register snapshot was taken on the board.
+The old host fake incorrectly cleared current in `stopClocks`, hiding it.
+
+Chosen design: **option (a), retain the handle across plays**. Same-rate plays
+use the existing bounded drain and queue/AIF reinitialization used by recovery.
+`I2S_startClocks` calls `initHw` and `enableClocks`; the latter writes
+`AIFDMACFG` through `I2SStart`. No claim is made that this clears read-only
+pointers. Only a rate change closes/reopens, and only after all four pointer
+reads are zero with AIF and its interrupts stopped. A rate change with any
+stuck pointer prints `AUDIO ERROR rate change: I2S pointers busy; retry current
+rate` and A/V returns `error=-1` / `ASSET ERROR`. The old handle stays usable
+for a same-rate retry. If the hardware remains faulty, retries may glitch or
+fail cleanly; no unchecked close or full-chip reset is attempted. There is no
+documented I2S peripheral-reset API in this SDK's driverlib/PRCM headers
+(the WCLK counter reset is not a peripheral reset). Pin/power dependency
+ownership stays with the retained handle; stopped streams release the sleep
+constraint and disable AIF/controller clocks/ADFS.
+
+Lifecycle waits and work bounds:
+
+| Operation | Bound / outcome |
+|---|---|
+| Start acknowledgement | 250 ms; `AUDIO ERROR start ack timeout (250 ms)`, return -1 |
+| Stop acknowledgement | 250 ms; `AUDIO ERROR stop ack timeout (250 ms)`, return -1; A/V reports error=-3 |
+| Drain | 50 ms, checked once per task service; then stop AIF/clocks and discard NEXT |
+| Old acknowledgement discard | Semaphore take with 0 ticks |
+| Worker sleep | Notification take with 1 ms timeout |
+| Refill / prime | At most four 256-frame source calls per service / start |
+| Recovery | 50/100/200/400/800/1000 ms back-off, no blocking pointer wait |
+| A/V progress | 5000 ms without position progress; 1 ms scheduler sleeps |
+| SDK stopWrite / close pointer loops | Entered only with their pointers already zero, interrupts masked and no producer |
+
+These are RTOS tick deadlines; higher-priority work or masked interrupts can
+delay task scheduling past a deadline. Existing shared console UART/mutex I/O
+is unchanged. Diagnostics use that normal console path only in the console
+owner, never in the audio task/ISR. On an acknowledgement timeout, the owner
+cancels the pending request and recovery, masks I2S, stops DMA if active and
+clears source/context before returning. This source-lifetime barrier relies
+on the documented one priority-1 owner and nonblocking priority-2 source
+callbacks on the single-core M33: the owner cannot run inside a callback.
+Late semaphore tokens are discarded before a new request. `timeouts` and
+`drain_timeouts` in `AUDIO STATUS` are cumulative since boot, including across
+explicit starts; existing decode/underrun/recovery counters remain per play.
+Finite streams stop from confirmed completion, including a padded last block;
+they do not stop from a speculative queued/interpolated position.
+
+Wi-Fi join analysis (SDK paths relative to `source/` unless stated):
+
+| Task | FreeRTOS priority | Evidence |
+|---|---:|---|
+| Console / video, Wi-Fi command worker, LVGL, HTTP | 1 | application `xTaskCreate` calls |
+| Audio | 2 | `audio_i2s_start` |
+| RTOS timer service | 5 | generated `FreeRTOSConfig.h` |
+| HIF transport | 7 | `ti/net/wifi_stack/app_entry/init_host.h:136`, `init_host.c:129`, driver `trnspt_thread.c:368` |
+| TCP/IP | 7 | `third_party/lwip/ti_config/lwip-port/osi/include/lwipopts.h:517` |
+| CME / supplicant | 8 | `ti/net/wifi_stack/cme/cme_defs.h:255`, `cme.c:5427` |
+| Event transport | 8 | `inc_common/control_cmd_fw.h:52`, `fw_control_cmd/control_cmd_fw.c:1929` |
+
+`osi_dpl.c:osi_ThreadCreate` passes the priority directly to TaskP. Higher
+numbers preempt lower ones; this image has 10 priorities. The priority-1
+application join worker alone cannot starve audio. SDK
+`cme/cme_connection_mng.c:5499,6616-6648` calls synchronous
+`pbkdf2_sha1(..., 4096, ...)` for passphrase PMK derivation. The comment at
+335-338 explicitly warns it takes seconds and starves lower-priority tasks;
+its proposed PMK scheduling instrumentation remains disabled with `#if 0`.
+This explains a mechanism for audio refill starvation during join. HIF also
+busy-waits for FIFO/DMA readiness (`wifi_platform/cc35xx/plat/hif.c`), and
+`osi_EnterCritical` masks interrupts and disables scheduling. The existing CPU
+PSRAM bounce avoids the known secure-XMEM DMA flush issue, but does not remove
+all SDK critical sections. Offline code inspection cannot attribute each of
+the 29 observed >100 ms gaps to PMK versus HIF/interrupt masking.
+
+Priorities and the 100 ms watchdog are deliberately unchanged: raising audio
+above CME would also put it above HIF, and a larger watchdog cannot refill a
+23/46 ms DMA ring. Without board latency evidence neither is a verified safe
+fix. Audio during Wi-Fi join may glitch/recover; it must never spin in SDK
+close, and subsequent commands must return success or an explicit error.
+Join first for uninterrupted playback. See chip-limits entries 5 and 6.
+
+The 640-byte A/V report and the 512-byte enclosing video report now live in
+static `.internalRAM.bss.assets`, owned by the sole console caller. AUDIO's
+384-byte status report also moves to static DMEM. The console stack remains
+4096 B. Expected `MEM console_stack_free_min` after the same plays is roughly
+**1952/4096 B** (800 + 1152 B), subject to compiler frame layout and other
+console paths. This is an estimate; only the reviewer can measure high-water.
+The boot banner now says `SPI SCREEN build=<git hash> <date> <time>`.
+
+A5b validation in this restricted run:
+
+- `scripts/check.ps1 -Clean` was attempted and stopped with `CHECK error:
+  Access to the path is denied` during the existing host build clean-up.
+  That denied operation was not retried through another command. The main
+  simulator/asset suite therefore has no fresh result in this run.
+- The I2S service fake is now part of the standalone `tests/fw` CTest project,
+  still invoked by `check.ps1`. `scripts/test-fw-host.ps1` passes **5/5** with
+  MSVC Win32 `/W4 /WX`: the four existing helpers plus the expanded real audio
+  service test. Coverage includes persistent current pointers, all four close
+  guards, same-rate reuse/rate-change refusal, partial-block tone completion,
+  stop mid-tone, missing start/stop worker, lost start ack after priming, stale
+  tokens, cancellation/source lifetime, retry deadlines and wrap/watchdog.
+- Both `scripts/build-fw.ps1 -Clean` and `scripts/build-fw.ps1 -Clean
+  -MakeVariables CC35_WIFI=0` compiled project/SDK sources with **0 compiler
+  warnings**, then failed at `.incbin` with `Could not find incbin file` for
+  the existing regular 62,358-byte `build/assets-short.bin`. The pre-change
+  offline baseline attempt had the same error. Logs are preserved at
+  `build/a5b-wifi{0,1}-build.log`. No linker/signing/audit success or new
+  firmware image is claimed; `build/fw` is the incomplete offline build.
+- Baseline signed Wi-Fi image was 1,698,056 B. A5b final signed size and region
+  deltas are unavailable because linking did not run. TI object inspection
+  confirms +1,552 B of named DMEM inputs: +400 audio (8,016 B, below the 8,192 B
+  ceiling), +512 enclosing video report, +640 A/V report. Final region padding
+  and placement still require the audits. See [memory-map.md](memory-map.md).
+- `git diff --check` passes. No board, network, secrets, git writes, executable
+  copy/rename or writes outside the worktree were used.
+
 Audio is master: shared `asset_av` math waits until frame n's sample deadline.
 If at least two frame periods behind, skip directly to the latest due frame;
 if only one period behind, render the late frame. Skipped frames are counted.
@@ -131,9 +256,9 @@ ideal-overlap 4.48 MB/s wire time. Neither simulator path measures M33 cost.
 ## Commands and reviewer board procedure
 
 `AUDIO STATUS` snapshots rate, position, running, underruns, minimum queued
-transactions, errors, recoveries and maximum refill decode us. `AUDIO TONE
+transactions, errors, recoveries, cumulative timeouts/drain_timeouts and maximum refill decode us. `AUDIO TONE
 <hz> <ms>` uses a quiet triangle at 22050 Hz (1..60000 ms, Hz below 11025),
-then outputs silence; `AUDIO STOP` stops clocks. `ASSET PLAY <id> [loops]`
+then stops itself (`running=0`); `AUDIO STOP` also stops mid-tone. `ASSET PLAY <id> [loops]`
 automatically finds audio in the selected flash/PSRAM/P1-restored pack.
 It prints `ASSET AV` with presented/late/dropped, underruns, min_ring,
 offset min/avg/max ms, video decode avg/max us, audio decode us per presented
@@ -144,8 +269,9 @@ both outputs at a frame boundary; status polling leaves playback running.
 
 Owner/reviewer only, after wiring/reviewing/flashing the image:
 
-1. At COM17 115200 8N1 send `AUDIO TONE 1000 2000`, then `AUDIO STATUS`, then
-   `AUDIO STOP`. Hear a 2 s tone; expect underruns=0, errors=0, recoveries=0.
+1. At COM17 115200 8N1 send `AUDIO TONE 1000 1000`, wait 2 s, then
+   `AUDIO STATUS`. Hear a 1 s tone; expect rate=22050, position=22050,
+   running=0, underruns=0, errors=0, recoveries=0, timeouts=0.
 2. Generate the full pack above. On the already joined board's IP, run
    `python -B tools/packpush.py <IP> build/av.bin`. Expect upload CRC success,
    8 validated entries and source PSRAM. This implementer uses no network.
@@ -161,6 +287,30 @@ Owner/reviewer only, after wiring/reviewing/flashing the image:
    a **short** A/V pack and embed with `-MakeVariables ASSET_PACK=build/av-short.bin`;
    `ASSET SRC flash`, then repeat. The full pack is an upload fixture, not an
    embedded-image budget promise. Do not change P2's flash store/layout here.
+
+A5b regression sequence, reviewer only (not run by this implementer):
+
+1. Repeat the 1 s tone check above. Also send `AUDIO TONE 1000 20000`, then
+   `AUDIO STOP` mid-tone: expect `AUDIO stopped` and `AUDIO STATUS running=0`.
+2. Start `AUDIO TONE 1000 20000`. Release COM17 from the console and run
+   `python -B tools/wifi.py --port COM17 join` using the reviewer's existing
+   credentials configuration. Expect `WIFI UP` and tool success. Reopen the
+   console, send `AUDIO STATUS`, then `ASSET PLAY av_sync`. Expect an `ASSET AV`
+   summary and the console prompt to return; recovery counts during join may
+   be nonzero. If pointers remain stuck at the 22050-to-44100 rate change,
+   expect the explicit `AUDIO ERROR rate change...`, `ASSET AV ... error=-1`
+   and `ASSET ERROR`, never a hang. Retry a 22050 tone or cheap clip at the
+   retained rate; a healthy drain then permits the other rate again.
+3. With Wi-Fi joined and a healthy drain, run `ASSET PLAY av_sync`,
+   `ASSET PLAY av_motion`, `ASSET PLAY av_sync_cheap`,
+   `ASSET PLAY av_motion_cheap`. Compare with the A5 board table below:
+   150 presented, late=0, dropped=0, underruns=0, min_ring=3,
+   i2s_errors=0, recoveries=0, error=0; offsets within one 33.33 ms frame
+   (idle reference min/avg/max: sync 0/2/26, motion 21/24/27,
+   cheap sync 0/2/26, cheap motion 21/24/28 ms).
+4. Send `MEM`. Record `console_stack_free_min=<measured>/4096`; expected
+   roughly 1952 B, increased from the prior 800 B. Record the actual value,
+   not the estimate, along with all AUDIO/ASSET AV fields.
 
 ## Results
 
@@ -280,11 +430,14 @@ clips, so the flash-source row is not applicable.
 - Repeated plays (play, play; tone, stop, play) work.
 - The ADPCM audio track is 57 KB per 5 s against 884 KB for 44.1k stereo PCM, at
   about two thirds of the per-frame audio cost.
-- **Bug (A5b):** `AUDIO TONE` left running while Wi-Fi joins gives 29 underruns and
+- **Original bug, addressed by A5b (board retest pending):** `AUDIO TONE` left running while Wi-Fi joins gives 29 underruns and
   29 recoveries (stalls of more than 100 ms during the join). The next
   `ASSET PLAY` with audio then hangs the console for good (HTTP and ping still
-  work). Suspect: the SDK `I2S_close` spins on a non-zero I2S pointer left by the
-  recovery drain. Recovery needs a reflash or a power cycle.
+  work). The code/register analysis and guarded retained-handle fix are in
+  "A5b lifecycle fix" above. A5 needed a reflash/power cycle; A5b prevents
+  entry to the unsafe close and bounds both acknowledgement waits. Tone now
+  stops at its end. Successful recovery/listening still needs the reviewer
+  regression sequence; no new board result is claimed.
 - The HTTP server times out one connection after about 300 status polls at
   10 ms intervals, with or without playback (`rx_failed` rises, `lwip_min`
   drops to 1.3 KB), then recovers. This predates A5; it is a W1 topic.

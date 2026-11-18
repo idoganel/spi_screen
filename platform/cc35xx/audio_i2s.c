@@ -17,7 +17,11 @@
 #include DeviceFamily_constructPath(inc/hw_memmap.h)
 
 #define AUDIO_RAM __attribute__((section(".internalRAM.bss.audio"), aligned(8)))
+#define AUDIO_ACK_MS 250U
+#define AUDIO_DRAIN_MS 50U
 static int16_t audio_i2s_pcm[AUDIO_I2S_RING][AUDIO_I2S_FRAMES * 2U] AUDIO_RAM;
+/* Only the console owner formats diagnostics, never the refill task/ISR. */
+static char audio_i2s_text[384] AUDIO_RAM;
 _Static_assert(sizeof(audio_i2s_pcm) == 4096, "audited four-transaction DMEM ring");
 static struct {
     I2S_Transaction tx[AUDIO_I2S_RING];
@@ -35,6 +39,7 @@ static struct {
     uint32_t queued, total, completed, progress_ms;
     uint32_t backoff, retry_ms, healthy_ms, recovering, drain_ms, draining;
     uint32_t tone_hz;
+    uint32_t handle_rate;
 } audio_i2s_state AUDIO_RAM;
 #define audio audio_i2s_state
 
@@ -103,11 +108,11 @@ static int audio_i2s_drain_done(void)
 {
     if (!audio.draining) { return 1; }
     int busy = I2SGetOutPointerNext(I2S_BASE) || I2SGetOutPointer(I2S_BASE);
-    if (busy && audio_i2s_ms() - audio.drain_ms < 50) { return 0; }
+    if (busy && audio_i2s_ms() - audio.drain_ms < AUDIO_DRAIN_MS) { return 0; }
     if (!busy) { I2S_stopWrite(audio.handle); }
     /* Stop AIF before clearing PTR-NEXT; never spin in SDK stopWrite on fault. */
     I2S_stopClocks(audio.handle);
-    if (busy) { I2SSetOutPointer(I2S_BASE, 0); }
+    if (busy) { ++audio.stats.drain_timeouts; I2SSetOutPointer(I2S_BASE, 0); }
     audio.draining = 0;
     return 1;
 }
@@ -129,6 +134,12 @@ static void audio_i2s_prime(void)
 }
 static void audio_i2s_service(void)
 {
+    /* Stop from a confirmed completion, not interpolated/queued position.
+     * This covers finite tones and tracks, including a padded final block. */
+    if (audio.wanted && audio.completed >= audio.total) {
+        audio.wanted = audio.recovering = audio.fault = 0;
+        audio_i2s_drain_begin();
+    }
     if (audio.request == 2) {
         audio.wanted = audio.recovering = 0;
         audio_i2s_drain_begin();
@@ -138,6 +149,7 @@ static void audio_i2s_service(void)
     if (audio.request == 1) {
         audio_i2s_prime(); audio.request = 0; xSemaphoreGive(audio.ack);
     }
+    if (!audio.wanted) { (void)audio_i2s_drain_done(); return; }
     uint32_t now = audio_i2s_ms();
     if (audio.stats.running && !audio.fault && now - audio.progress_ms > 100) {
         ++audio.stats.underruns; audio.fault = 1;
@@ -153,7 +165,7 @@ static void audio_i2s_service(void)
     }
     if (!audio.stats.running || audio.fault) { return; }
     if (now - audio.healthy_ms >= 2000) { audio.backoff = 50; }
-    for (;;) {
+    for (unsigned i = 0; i < AUDIO_I2S_RING; ++i) {
         taskENTER_CRITICAL();
         I2S_Transaction *tx = (I2S_Transaction *)List_get(&audio.free);
         taskEXIT_CRITICAL();
@@ -173,41 +185,85 @@ static void audio_i2s_task(void *context)
         audio_i2s_service();
     }
 }
-void audio_i2s_stop(void)
+static void audio_i2s_cancel(void)
 {
-    if (!audio.task) { return; }
+    /* The priority-1 owner cannot run inside a nonblocking priority-2 source
+     * callback. Cancel the request and DMA before releasing borrowed data;
+     * a delayed worker/ack must never restart an expired stack context. */
+    taskENTER_CRITICAL();
+    audio.request = audio.wanted = audio.recovering = audio.fault = 0;
+    if (audio.stats.running || audio.draining) {
+        audio.stats.running = 0;
+        I2SDisableInt(I2S_BASE, I2S_INT_ALL);
+        I2S_stopClocks(audio.handle);
+        I2SSetOutPointer(I2S_BASE, 0);
+    }
+    audio.draining = 0;
+    audio.source = NULL; audio.context = NULL;
+    taskEXIT_CRITICAL();
+}
+static int audio_i2s_ack(const char *error)
+{
+    if (xSemaphoreTake(audio.ack, pdMS_TO_TICKS(AUDIO_ACK_MS)) == pdTRUE) { return 0; }
+    audio_i2s_cancel();
+    ++audio.stats.timeouts;
+    cc35_console_write(error);
+    return -1;
+}
+int audio_i2s_stop(void)
+{
+    if (!audio.task) { return 0; }
+    /* Discard a late acknowledgement from a cancelled request. */
+    (void)xSemaphoreTake(audio.ack, 0);
     audio.request = 2; xTaskNotifyGive(audio.task);
-    xSemaphoreTake(audio.ack, portMAX_DELAY);
+    if (audio_i2s_ack("AUDIO ERROR stop ack timeout (250 ms)\r\n")) { return -1; }
     /* Acknowledgement follows the DMA barrier and the last source callback. */
     audio.source = NULL; audio.context = NULL;
+    return 0;
 }
 int audio_i2s_start(uint32_t rate, uint32_t samples, audio_i2s_source_t source, void *context)
 {
     if ((rate != 22050 && rate != 44100) || !samples || !source || !prof_hz()) { return -1; }
-    audio_i2s_stop();
+    if (audio_i2s_stop()) { return -1; }
     if (!audio.task) {
         audio.ack = xSemaphoreCreateBinaryStatic(&audio.ack_storage);
         audio.task = xTaskCreateStatic(audio_i2s_task, "audio", 768, NULL, 2, audio.stack, &audio.tcb);
         if (!audio.task || !audio.ack) { return -1; }
         I2S_init();
     }
-    if (audio.handle) { I2S_close(audio.handle); audio.handle = NULL; }
-    I2S_Params p;
-    I2S_Params_init(&p);
-    p.samplingFrequency = rate; p.fixedBufferLength = AUDIO_I2S_FRAMES * 4U;
-    p.afterWordPadding = 16; p.CCLKDivider = 0;
-    p.SD0Use = I2S_SD0_DISABLED; p.SD0Channels = I2S_CHANNELS_NONE;
-    p.SD1Use = I2S_SD1_OUTPUT; p.SD1Channels = I2S_CHANNELS_STEREO;
-    p.writeCallback = audio_i2s_written; p.errorCallback = audio_i2s_error;
-    audio.handle = I2S_open(CONFIG_I2S_AUDIO, &p);
-    if (!audio.handle) { return -1; }
+    if (audio.handle && audio.handle_rate != rate) {
+        /* stopClocks only disables AIFDMACFG; OUTPTR is read-only and can
+         * remain nonzero. SetOutPointer writes NEXT only. Never enter close's
+         * unbounded IN/OUT current/next waits on such a stopped peripheral.
+         * Same-rate starts reuse the handle just like automatic recovery. */
+        if (I2SGetOutPointerNext(I2S_BASE) || I2SGetOutPointer(I2S_BASE) ||
+            I2SGetInPointerNext(I2S_BASE) || I2SGetInPointer(I2S_BASE)) {
+            cc35_console_write("AUDIO ERROR rate change: I2S pointers busy; retry current rate\r\n");
+            return -1;
+        }
+        I2S_close(audio.handle); audio.handle = NULL;
+    }
+    if (!audio.handle) {
+        I2S_Params p;
+        I2S_Params_init(&p);
+        p.samplingFrequency = rate; p.fixedBufferLength = AUDIO_I2S_FRAMES * 4U;
+        p.afterWordPadding = 16; p.CCLKDivider = 0;
+        p.SD0Use = I2S_SD0_DISABLED; p.SD0Channels = I2S_CHANNELS_NONE;
+        p.SD1Use = I2S_SD1_OUTPUT; p.SD1Channels = I2S_CHANNELS_STEREO;
+        p.writeCallback = audio_i2s_written; p.errorCallback = audio_i2s_error;
+        audio.handle = I2S_open(CONFIG_I2S_AUDIO, &p);
+        if (!audio.handle) { cc35_console_write("AUDIO ERROR open\r\n"); return -1; }
+        audio.handle_rate = rate;
+    }
+    uint32_t timeouts = audio.stats.timeouts, drains = audio.stats.drain_timeouts;
     memset(&audio.stats, 0, sizeof(audio.stats));
+    audio.stats.timeouts = timeouts; audio.stats.drain_timeouts = drains;
     audio.stats.rate = rate; audio.stats.min_fill = AUDIO_I2S_RING;
     audio.source = source; audio.context = context; audio.total = samples;
     audio.completed = audio.recovering = audio.draining = 0;
     audio.wanted = 1; audio.backoff = 50; audio.request = 1;
-    xTaskNotifyGive(audio.task); xSemaphoreTake(audio.ack, portMAX_DELAY);
-    return 0;
+    xTaskNotifyGive(audio.task);
+    return audio_i2s_ack("AUDIO ERROR start ack timeout (250 ms)\r\n");
 }
 void audio_i2s_stats(audio_i2s_stats_t *stats)
 {
@@ -236,18 +292,21 @@ int audio_i2s_command(const char *line)
     if (strncmp(command, "AUDIO ", 6)) { return 0; }
     if (!strcmp(command, "AUDIO STATUS")) {
         audio_i2s_stats_t s; audio_i2s_stats(&s);
-        char text[256];
-        snprintf(text, sizeof(text), "AUDIO rate=%lu position=%lu running=%lu underruns=%lu min_ring=%lu errors=%lu recoveries=%lu decode_max_us=%llu\r\n",
+        snprintf(audio_i2s_text, sizeof(audio_i2s_text), "AUDIO rate=%lu position=%lu running=%lu underruns=%lu min_ring=%lu errors=%lu recoveries=%lu timeouts=%lu drain_timeouts=%lu decode_max_us=%llu\r\n",
             (unsigned long)s.rate, (unsigned long)s.position, (unsigned long)s.running, (unsigned long)s.underruns,
             (unsigned long)s.min_fill, (unsigned long)s.errors, (unsigned long)s.recoveries,
+            (unsigned long)s.timeouts, (unsigned long)s.drain_timeouts,
             (unsigned long long)(prof_hz() ? (uint64_t)s.decode_max_cycles * 1000000U / prof_hz() : 0));
-        cc35_console_write(text);
+        cc35_console_write(audio_i2s_text);
     } else if (sscanf(command, "AUDIO TONE %lu %lu %c", &hz, &ms, &extra) == 2 && hz && hz < 11025 && ms && ms <= 60000) {
-        audio_i2s_stop(); audio.tone_hz = (uint32_t)hz;
+        if (audio_i2s_stop()) { return 1; }
+        audio.tone_hz = (uint32_t)hz;
         if (audio_i2s_start(22050, (uint32_t)((uint64_t)ms * 22050U / 1000U), audio_i2s_tone, NULL)) {
             cc35_console_write("AUDIO ERROR start\r\n");
-        } else { cc35_console_write("AUDIO tone; silence after duration\r\n"); }
-    } else if (!strcmp(command, "AUDIO STOP")) { audio_i2s_stop(); cc35_console_write("AUDIO stopped\r\n"); }
+        } else { cc35_console_write("AUDIO tone; stops after duration\r\n"); }
+    } else if (!strcmp(command, "AUDIO STOP")) {
+        if (!audio_i2s_stop()) { cc35_console_write("AUDIO stopped\r\n"); }
+    }
     else { cc35_console_write("AUDIO STATUS | TONE <hz> <ms> | STOP\r\n"); }
     return 1;
 }

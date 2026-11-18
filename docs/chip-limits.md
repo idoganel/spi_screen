@@ -95,3 +95,51 @@ Do not treat an offline build as a hardware measurement.
   `firmware/cc35xx/cc35xx_freertos.cmd`, `tools/fw_audit.py`.
 - **Wish:** derive the linker FLASH_SIZE from the same app-slot calculation
   as the generated physical flash map.
+
+## 5. I2SWFF3 close can spin forever after an aborted drain
+
+- **When / task:** 2026-11-18, A5b; A5 board #2X console hang after Wi-Fi join.
+- **Scenario:** a >100 ms I2S stall triggers the 50 ms recovery drain; it
+  times out, stops clocks and writes NEXT=0. The next play closes the handle.
+- **Limit:** SDK 10.20.00.39 `I2SWFF3.c:167-169` spins on input/output current
+  and next pointers without a timeout. `I2S_stopClocks` writes AIFDMACFG=0
+  and disables clocks; it does not clear read-only AIFOUTPTR (0x2c).
+  `I2SSetOutPointer` only writes AIFOPTNXT (0x28). Stopping clocks before
+  current reaches zero violates the graceful stop precondition in driverlib
+  `i2s.h:397-420`; it is a DMA abort, not a safe SDK close. PRCM/driverlib
+  expose no documented I2S peripheral-reset API.
+- **Cost:** original console task can spin indefinitely while HTTP/ping work.
+  Retaining the handle reserves its pins/dependency while idle. A rate change
+  with stuck pointers is rejected until a same-rate playback drains cleanly.
+- **What we did:** retain the handle for same-rate starts; close only at a
+  rate change after all four pointers read zero with DMA/interrupts stopped.
+  Bound start/stop acknowledgements at 250 ms, cancel requests/DMA/source
+  ownership on timeout, report errors and cumulative timeout counters.
+- **Evidence:** `platform/cc35xx/audio_i2s.c`, corrected fake in
+  `tests/test_audio_i2s.c`, SDK driver and register definitions above;
+  `docs/audio.md` has the original board report and pending regression steps.
+  No board register capture or new hardware validation is claimed.
+- **Wish:** a timeout-capable SDK stop/close and documented peripheral abort/reset.
+
+## 6. Wi-Fi join can starve the priority-2 audio refill task
+
+- **When / task:** 2026-11-18, A5b analysis of the A5 board report.
+- **Scenario:** a 20 s tone streams while Wi-Fi joins; 29 watchdog underruns
+  and recoveries were reported (>100 ms without confirmed completion).
+- **Limit:** SDK transport/TCPIP run at priority 7, CME/supplicant and events
+  at 8. `cme_connection_mng.c:6616-6648` computes PMK synchronously with
+  4096 PBKDF2-SHA1 iterations; its comment at 335-338 explicitly warns about
+  seconds of lower-priority starvation. HIF also busy-waits and OSI critical
+  sections mask interrupts/disable scheduling. These mechanisms can outlast
+  the audio ring (23.22/46.44 ms); exact contributions to the observed gaps
+  need board tracing. This is distinct from doom limit #7's secure-XMEM DMA
+  problem, whose CPU bounce workaround is already in this application.
+- **Cost:** join-time audio glitches/replay and recovery retries; increasing
+  the watchdog alone cannot prevent ring starvation.
+- **What we did:** retain priorities and the 100 ms watchdog; use bounded
+  recovery/lifecycle with clean error returns. Recommend joining before A/V.
+  Raising audio above CME also preempts HIF and cannot bypass masked IRQs;
+  that scheduling change is not justified without latency measurements.
+- **Evidence:** SDK task constants/calls and PMK path listed in
+  `docs/audio.md`, original A5 board report; no new latency measurement.
+- **Wish:** yielding/accelerated key derivation and bounded SDK critical sections.

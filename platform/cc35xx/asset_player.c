@@ -264,7 +264,8 @@ playback_done:
     lcd_buffers_release(LCD_BUFFERS_BENCH);
     uint64_t us = asset_player_us(clock);
     uint32_t fps = us ? (uint32_t)((uint64_t)frames * 1000000000U / us) : 0;
-    char text[512];
+    /* This caller remains on the stack during the A/V dispatch above. */
+    static char text[512] __attribute__((section(".internalRAM.bss.assets")));
     snprintf(text, sizeof(text), "ASSET PLAY %s src=%s frames=%lu target_fps=%lu/%lu achieved_fps=%lu.%03lu late=%lu decode_us_avg=%llu decode_us_max=%llu spi_wait_us/frame=%llu decoded_bytes/frame=%llu sent_bytes/frame=%llu compressed_bytes/frame=%llu elapsed_us=%llu errors=%lu\r\n",
         e.name, asset_player_source(), (unsigned long)frames, (unsigned long)e.fps_num, (unsigned long)e.fps_den,
         (unsigned long)(fps / 1000), (unsigned long)(fps % 1000), (unsigned long)late,

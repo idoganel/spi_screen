@@ -28,6 +28,31 @@ the same 62,358-byte short fallback pack; large content is uploaded separately.
 No second pack buffer is allocated: boot copies a stored pack into the existing
 PSRAM pack buffer only when no valid retained pack was found.
 
+A5b validation note (2026-11-18): the generated tables below are the **pre-A5b
+baseline**, not a linked A5b result. Both clean firmware attempts compile the
+changed sources but fail assembling the existing `build/assets-short.bin`
+`.incbin` before link/sign/audit, so no final map or signed-image delta is
+available. The compiler says "Could not find incbin file" even though the
+regular 62,358-byte file exists; this task does not change that separate build
+issue. The saved baseline map is `build/a5b-before-wifi1.map` (parsed by
+`tools/memmap.py` into `build/a5b-before-memory.json`), signed image 1,698,056 B.
+
+Object inspection with TI `tiarmobjdump -h` confirms these **input-section**
+changes. They are not final region totals (linker alignment may add padding):
+
+| DMEM input | Before bytes | A5b bytes | Change |
+|---|---:|---:|---:|
+| audio_i2s `.internalRAM.bss.audio` | 7,616 | 8,016 | +400 |
+| asset_player `.internalRAM.bss.assets` | 91,024 | 91,536 | +512 |
+| av_player `.internalRAM.bss.assets` | 0 | 640 | +640 |
+| Total named inputs | 98,640 | 100,192 | +1,552 |
+
+The audio input remains below the existing 8,192-byte audit ceiling. After the
+embedding issue is resolved, rerun both required clean firmware builds and
+`scripts/memmap.ps1 -Variant a5b-wifi1 -Document` (and preserve/report Wi-Fi=0)
+before treating placement, slot fit, or the static RAM estimate as audited.
+Runtime console stack high-water is still a reviewer board measurement.
+
 P2 signed-image results (both clean builds, 0 project / 0 SDK warnings,
 placement/signing audits passed):
 

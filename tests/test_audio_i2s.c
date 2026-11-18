@@ -9,6 +9,8 @@
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 static uint32_t test_tick, test_cycles, test_pointer, test_next, test_starts, test_stops, test_fills;
 static int test_isr, test_clocks;
+static uint32_t test_suppress_request, test_opens, test_closes, test_in, test_in_next;
+static int test_lose_start_ack, test_errors;
 static I2S_Params test_params;
 static I2S_Config test_handle;
 static I2S_Transaction *test_head;
@@ -26,14 +28,20 @@ TaskHandle_t xTaskCreateStatic(void (*fn)(void *), const char *name, size_t dept
 SemaphoreHandle_t xSemaphoreCreateBinaryStatic(StaticSemaphore_t *storage) { return storage; }
 BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, TickType_t wait)
 {
-    (void)wait;
-    for (unsigned i = 0; i < 2000 && !sem->token; ++i) { audio_i2s_service(); ++test_tick; }
-    CHECK(sem->token); sem->token = 0; return 1;
+    CHECK(wait <= 250);
+    for (uint32_t i = 0; i < wait && !sem->token; ++i) {
+        int start = audio_i2s_state.request == 1;
+        if (!test_suppress_request || audio_i2s_state.request != test_suppress_request) { audio_i2s_service(); }
+        if (start && test_lose_start_ack) { sem->token = 0; }
+        ++test_tick;
+    }
+    if (!sem->token) { return 0; }
+    sem->token = 0; return 1;
 }
 BaseType_t xSemaphoreGive(SemaphoreHandle_t sem) { sem->token = 1; return 1; }
 uint32_t prof_cycles(void) { CHECK(!test_isr); test_cycles += 160; return test_cycles; }
 uint32_t prof_hz(void) { return 160000000U; }
-void cc35_console_write(const char *text) { (void)text; }
+void cc35_console_write(const char *text) { if (strstr(text, "AUDIO ERROR")) { ++test_errors; } }
 void List_clearList(List_List *l) { l->head = l->tail = NULL; }
 List_Elem *List_get(List_List *l) { List_Elem *e = l->head; if (e) List_remove(l, e); return e; }
 List_Elem *List_prev(List_Elem *e) { return e->prev; }
@@ -53,11 +61,12 @@ void I2S_init(void) {}
 void I2S_Params_init(I2S_Params *p) { memset(p, 0, sizeof(*p)); }
 I2S_Handle I2S_open(unsigned index, I2S_Params *p)
 {
-    CHECK(index == 0 && !test_clocks); test_params = *p; return &test_handle;
+    CHECK(index == 0 && !test_clocks); ++test_opens; test_params = *p; return &test_handle;
 }
-void I2S_close(I2S_Handle h) { (void)h; CHECK(!test_clocks && !test_pointer && !test_next); }
+void I2S_close(I2S_Handle h) { (void)h; CHECK(!test_clocks && !test_pointer && !test_next && !test_in && !test_in_next); ++test_closes; }
 void I2S_stopWrite(I2S_Handle h) { (void)h; CHECK(!test_pointer && !test_next); ++test_stops; }
-void I2S_stopClocks(I2S_Handle h) { (void)h; test_clocks = 0; test_pointer = 0; }
+/* AIFDMACFG=0 is a DMA barrier, not a write to read-only AIFOUTPTR. */
+void I2S_stopClocks(I2S_Handle h) { (void)h; CHECK(test_clocks); test_clocks = 0; }
 void I2S_startWrite(I2S_Handle h) { (void)h; CHECK(test_clocks); }
 void I2S_startClocks(I2S_Handle h) { (void)h; CHECK(!test_clocks); test_clocks = 1; ++test_starts; }
 void I2S_setWriteQueueHead(I2S_Handle h, I2S_Transaction *tx) { (void)h; test_head = tx; }
@@ -65,6 +74,8 @@ void I2S_Transaction_init(I2S_Transaction *tx) { memset(tx, 0, sizeof(*tx)); }
 void I2SDisableInt(uint32_t base, uint32_t bits) { CHECK(base == I2S_BASE && bits == I2S_INT_ALL); }
 uint32_t I2SGetOutPointerNext(uint32_t base) { (void)base; return test_next; }
 uint32_t I2SGetOutPointer(uint32_t base) { (void)base; return test_pointer; }
+uint32_t I2SGetInPointerNext(uint32_t base) { (void)base; return test_in_next; }
+uint32_t I2SGetInPointer(uint32_t base) { (void)base; return test_in; }
 void I2SSetOutPointer(uint32_t base, uint32_t pointer) { (void)base; CHECK(!test_clocks); test_next = pointer; }
 static void test_source(void *context, uint32_t position, int16_t *out, uint32_t frames)
 {
@@ -98,10 +109,12 @@ int main(void)
     uint32_t fills = test_fills, restart = test_starts;
     test_tick += 49; audio_i2s_service(); CHECK(test_fills == fills && test_clocks);
     ++test_tick; audio_i2s_service(); CHECK(!test_clocks && !test_next && !test_stops);
+    CHECK(test_pointer == 1); /* The old fake incorrectly erased the board bug. */
     test_tick += 49; audio_i2s_service(); CHECK(test_starts == restart);
     ++test_tick; audio_i2s_service(); CHECK(test_starts == restart + 1 && test_fills == fills + 4);
     CHECK(audio_i2s_state.stats.recoveries == 1 && audio_i2s_state.backoff == 100);
     CHECK(audio_i2s_state.tx[0].arg == 256); /* Replay unconfirmed queued samples. */
+    test_pointer = 0; /* Model normal consumption after AIF reinitialization. */
     test_fault(); audio_i2s_service();
     test_tick += 99; audio_i2s_service(); CHECK(test_starts == restart + 1);
     ++test_tick; audio_i2s_service(); CHECK(test_starts == restart + 2 && audio_i2s_state.backoff == 200);
@@ -129,6 +142,70 @@ int main(void)
     test_tick += 49; audio_i2s_service(); CHECK(test_starts == restart);
     ++test_tick; audio_i2s_service(); CHECK(test_starts == restart + 1U);
     audio_i2s_stop();
-    puts("I2S queue ownership, clocks, priority, watchdog, WS recovery/backoff, stuck drain, cancellation PASS");
+    /* Stop after repeated recovery with a permanently stuck current pointer.
+     * Same rate never closes; rate change refuses all four busy registers. */
+    CHECK(!audio_i2s_start(22050, 22050, test_source, &test_fills));
+    test_pointer = test_next = 1;
+    CHECK(!audio_i2s_stop());
+    CHECK(test_pointer == 1 && !test_next && !test_clocks);
+    unsigned opens = test_opens, closes = test_closes;
+    CHECK(audio_i2s_start(44100, 44100, test_source, &test_fills) == -1);
+    CHECK(test_opens == opens && test_closes == closes && !test_clocks);
+    CHECK(!audio_i2s_start(22050, 22050, test_source, &test_fills));
+    CHECK(test_opens == opens && test_closes == closes);
+    CHECK(!audio_i2s_stop());
+    test_pointer = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        uint32_t *pointer = i == 0 ? &test_next : i == 1 ? &test_in : &test_in_next;
+        *pointer = 1;
+        CHECK(audio_i2s_start(44100, 44100, test_source, &test_fills) == -1);
+        CHECK(test_closes == closes);
+        *pointer = 0;
+    }
+    CHECK(!audio_i2s_start(44100, 44100, test_source, &test_fills));
+    CHECK(test_closes == closes + 1 && test_opens == opens + 1);
+
+    /* Natural end uses confirmed output (including a partial final block). */
+    audio_i2s_state.completed = 44288;
+    audio_i2s_service();
+    CHECK(!audio_i2s_state.wanted && !audio_i2s_state.stats.running && !test_clocks);
+    CHECK(audio_i2s_position() == 44100);
+    CHECK(audio_i2s_command("AUDIO TONE 1000 1"));
+    CHECK(audio_i2s_state.total == 22 && test_clocks);
+    test_pointer = test_next = 1;
+    audio_i2s_state.completed = 256;
+    audio_i2s_service(); CHECK(!audio_i2s_state.stats.running && test_clocks);
+    test_tick += 50; audio_i2s_service(); CHECK(!test_clocks && !test_next);
+    CHECK(audio_i2s_position() == 22);
+    test_pointer = 0;
+
+    /* Missing start worker / missing stop worker / lost ack after priming:
+     * cancel borrowed callbacks and stale requests before returning an error. */
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        CHECK(!audio_i2s_start(22050, 22050, test_source, &test_fills));
+        uint32_t timeouts = audio_i2s_state.stats.timeouts;
+        int errors = test_errors;
+        test_suppress_request = mode == 0 ? 1U : mode == 1 ? 2U : 0U;
+        test_lose_start_ack = mode == 2;
+        uint32_t begin = test_tick;
+        int result = mode == 1 ? audio_i2s_stop() : audio_i2s_start(22050, 22050, test_source, &test_fills);
+        CHECK(result == -1 && test_tick - begin >= 250 && test_tick - begin <= 251);
+        CHECK(audio_i2s_state.stats.timeouts == timeouts + 1 && test_errors == errors + 1);
+        CHECK(!audio_i2s_state.source && !audio_i2s_state.context && !test_clocks);
+        CHECK(!audio_i2s_state.request && !audio_i2s_state.wanted);
+        fills = test_fills; restart = test_starts;
+        test_suppress_request = 0; test_lose_start_ack = 0;
+        audio_i2s_service(); CHECK(test_fills == fills && test_starts == restart);
+        /* A stale token must not acknowledge the next request. */
+        xSemaphoreGive(audio_i2s_state.ack);
+        test_suppress_request = 2;
+        CHECK(audio_i2s_stop() == -1);
+        test_suppress_request = 0;
+        CHECK(!audio_i2s_start(22050, 22050, test_source, &test_fills));
+        CHECK(!audio_i2s_stop());
+    }
+    CHECK(audio_i2s_command("AUDIO TONE 1000 20000"));
+    CHECK(audio_i2s_command("AUDIO STOP") && !test_clocks);
+    puts("I2S ownership, recovery, stuck current/next, guarded close/rate change, finite tone, bounded ack/cancellation PASS");
     return 0;
 }
