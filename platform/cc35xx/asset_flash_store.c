@@ -25,6 +25,16 @@ static int asset_flash_boot_entered;
 static uint32_t asset_flash_previous;
 static uint64_t asset_flash_elapsed_us;
 
+int asset_flash_store_layout_valid(void)
+{
+    return vendor_specific_physical_slot_address == ASSET_FLASH_PHYSICAL &&
+        vendor_specific_logical_slot_address == ASSET_FLASH_LOGICAL &&
+        vendor_specific_region_size == ASSET_STORE_REGION_BYTES &&
+        nvocmp_physical_slot_address == 0x21b000U && key_storage_physical_slot_address == 0x23b000U &&
+        vendor_image_physical_slot_1_address == ASSET_FLASH_APP_PHYSICAL &&
+        vendor_image_slot_1_region_size == 0x1bb000U;
+}
+
 static uint32_t asset_flash_ms(void *context)
 {
     (void)context;
@@ -91,12 +101,7 @@ int asset_flash_store_boot(void *psram, uint32_t capacity,
     memset(stored, 0, sizeof(*stored));
     const char *failure = NULL;
     if (had_magic && !requested) { cc35_console_write("ASSET SAVE failed reason=request_invalid\r\n"); }
-    if (vendor_specific_physical_slot_address != ASSET_FLASH_PHYSICAL ||
-        vendor_specific_logical_slot_address != ASSET_FLASH_LOGICAL ||
-        vendor_specific_region_size != ASSET_STORE_REGION_BYTES ||
-        nvocmp_physical_slot_address != 0x21b000U || key_storage_physical_slot_address != 0x23b000U ||
-        vendor_image_physical_slot_1_address != ASSET_FLASH_APP_PHYSICAL ||
-        vendor_image_slot_1_region_size != 0x1bb000U) { failure = "layout"; }
+    if (!asset_flash_store_layout_valid()) { failure = "layout"; }
     if (!failure) {
         XMEM_Params params = {0};
         params.regionBase = ASSET_FLASH_PHYSICAL;

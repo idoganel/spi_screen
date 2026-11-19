@@ -1,5 +1,10 @@
 # F2/F2b firmware: built, host-measured; board confirmation pending
 
+FR1 adds an opt-in `CC35_FLASH_RADIO_TEST=1` background flash experiment and
+`CC35_WIFI_BOUNCE_CPU=0` stock-HIF control. The default P2 boot-only policy stays
+in force. See [flash-radio.md](flash-radio.md) for commands, field definitions,
+build blockers and the reviewer matrix; no coexistence verdict is claimed.
+
 M1 adds independent `SYS RESET|CPU|MEM|STATS`, low-priority `SYS LOG <ms>|off`,
 optional `LV MEM 0|1`, and a diagnostic transport timeline. See
 [hardware-profile.md](hardware-profile.md) for definitions, validation limits,

@@ -52,6 +52,17 @@ static struct {
 } audio_i2s_state AUDIO_RAM;
 #define audio audio_i2s_state
 
+#if CC35_FLASH_RADIO_TEST
+static uint32_t audio_i2s_history_underruns, audio_i2s_history_recoveries, audio_i2s_history_errors;
+void audio_i2s_health(uint32_t *underruns, uint32_t *recoveries, uint32_t *errors)
+{
+    taskENTER_CRITICAL();
+    *underruns = audio_i2s_history_underruns + audio.stats.underruns;
+    *recoveries = audio_i2s_history_recoveries + audio.stats.recoveries;
+    *errors = audio_i2s_history_errors + audio.stats.errors;
+    taskEXIT_CRITICAL();
+}
+#endif
 static uint32_t audio_i2s_ms(void) { return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS; }
 static void audio_i2s_wake(void)
 {
@@ -305,7 +316,16 @@ int audio_i2s_start(uint32_t rate, uint32_t samples, audio_i2s_source_t source, 
         audio.handle_rate = rate;
     }
     uint32_t timeouts = audio.stats.timeouts, drains = audio.stats.drain_timeouts;
+#if CC35_FLASH_RADIO_TEST
+    taskENTER_CRITICAL();
+    audio_i2s_history_underruns += audio.stats.underruns;
+    audio_i2s_history_recoveries += audio.stats.recoveries;
+    audio_i2s_history_errors += audio.stats.errors;
+#endif
     memset(&audio.stats, 0, sizeof(audio.stats));
+#if CC35_FLASH_RADIO_TEST
+    taskEXIT_CRITICAL();
+#endif
     audio.stats.timeouts = timeouts; audio.stats.drain_timeouts = drains;
     audio.stats.rate = rate; audio.stats.min_fill = AUDIO_I2S_RING;
     audio.source = source; audio.context = context; audio.total = samples;

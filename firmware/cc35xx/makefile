@@ -16,6 +16,25 @@ CC35_WIFI ?= 1
 ifeq ($(filter $(CC35_WIFI),0 1),)
 $(error CC35_WIFI must be 0 or 1)
 endif
+CC35_FLASH_RADIO_TEST ?= 0
+CC35_WIFI_BOUNCE_CPU ?= 1
+ifneq ($(words $(CC35_FLASH_RADIO_TEST)),1)
+$(error CC35_FLASH_RADIO_TEST must be 0 or 1)
+endif
+ifeq ($(filter $(CC35_FLASH_RADIO_TEST),0 1),)
+$(error CC35_FLASH_RADIO_TEST must be 0 or 1)
+endif
+ifneq ($(words $(CC35_WIFI_BOUNCE_CPU)),1)
+$(error CC35_WIFI_BOUNCE_CPU must be 0 or 1)
+endif
+ifeq ($(filter $(CC35_WIFI_BOUNCE_CPU),0 1),)
+$(error CC35_WIFI_BOUNCE_CPU must be 0 or 1)
+endif
+ifeq ($(CC35_FLASH_RADIO_TEST),1)
+ifneq ($(CC35_WIFI),1)
+$(error CC35_FLASH_RADIO_TEST=1 requires CC35_WIFI=1)
+endif
+endif
 EXTRA_SOURCE_DIRS ?=
 EXTRA_INCLUDE_PATHS ?=
 ASSET_PACK ?= $(REPO_DIR)/build/assets-short.bin
@@ -55,6 +74,7 @@ ifeq ($(filter $(LV_PROF),0 1),)
 $(error LV_PROF must be 0 or 1)
 endif
 CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
+    -DCC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) -DCC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) \
     -include "$(REPO_DIR)/platform/cc35xx/idle.h" \
     -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
     -DSPI_TARGET_CC35=1 -DCC35_WIFI=$(CC35_WIFI) -DCC35_ENCODER=$(CC35_ENCODER) -DLV_PROF=$(LV_PROF) -DLV_TRACE=$(LV_TRACE) -I"$(REPO_DIR)/common" -DLV_CONF_PATH=\"$(REPO_DIR)/config/lv_conf.h\" \
@@ -76,6 +96,10 @@ SOURCES := $(FW_DIR)/app/main_app.c \
     $(foreach dir,$(EXTRA_SOURCE_DIRS),$(wildcard $(dir)/*.c)) \
     $(wildcard $(BUILD_DIR)/syscfg/*.c)
 SOURCES := $(filter-out %/wifi.c %/wifi_files.c %/wifi_port.c %/wifi_hif.c %/wifi_xmem.c %/web.c %/asset_service.c,$(SOURCES))
+SOURCES := $(filter-out %/flash_stress.c %/flash_stress_core.c,$(SOURCES))
+ifeq ($(CC35_FLASH_RADIO_TEST),1)
+SOURCES += $(REPO_DIR)/platform/cc35xx/flash_stress.c $(REPO_DIR)/common/flash_stress_core.c
+endif
 ifeq ($(CC35_WIFI),1)
 SDK_NET := $(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/examples/rtos/LP_EM_CC35X1/demos/network_terminal
 SOURCES += $(addprefix $(REPO_DIR)/platform/cc35xx/,wifi.c wifi_files.c wifi_port.c wifi_hif.c wifi_xmem.c web.c asset_service.c) \
@@ -105,6 +129,7 @@ all: configure
 	$(MAKE) -C "$(BUILD_DIR)" -f "$(FW_DIR)/makefile" compile
 	$(MAKE) -C "$(BUILD_DIR)" -f "$(FW_DIR)/makefile" images
 configure:
+	@echo CC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) CC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) CC35_WIFI=$(CC35_WIFI)
 	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)"
 	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/configure-wifi.ps1" -Wifi $(CC35_WIFI)
 	$(SYSCFG_CMD) --output "$(BUILD_DIR)/syscfg" "$(BUILD_DIR)/spi_screen.syscfg"

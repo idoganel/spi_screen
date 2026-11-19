@@ -7,6 +7,9 @@
 #include "lvport.h"
 #include "sys_stats.h"
 #include "wifi_join.h"
+#if CC35_FLASH_RADIO_TEST
+#include "flash_stress.h"
+#endif
 #if CC35_WIFI
 #include "wifi.h"
 #include "asset_service.h"
@@ -31,7 +34,7 @@ static int cc35_app_is_reset(const char *line)
 
 static void cc35_app(void *arg)
 {
-    char banner[192], line[256];
+    char banner[256], line[256];
     size_t used = 0;
     int overflow = 0;
     uint32_t last_byte = 0;
@@ -39,8 +42,8 @@ static void cc35_app(void *arg)
     (void)arg;
     cc35_console_init();
     snprintf(banner, sizeof(banner),
-        "\r\nSPI SCREEN build=%s %s %s board=#2X ET PSRAM=1 assets flash=IS25WJ032F UART1=115200\r\n",
-        CC35_BUILD_ID, __DATE__, __TIME__);
+        "\r\nSPI SCREEN build=%s %s %s board=#2X ET PSRAM=1 assets flash=IS25WJ032F UART1=115200 CC35_FLASH_RADIO_TEST=%d CC35_WIFI_BOUNCE_CPU=%d\r\n",
+        CC35_BUILD_ID, __DATE__, __TIME__, CC35_FLASH_RADIO_TEST, CC35_WIFI_BOUNCE_CPU);
     cc35_console_write(banner);
     cc35_memory_report();
     if (prof_init() != 0) { cc35_console_write("TIMEBASE ERROR; bench disabled\r\n"); }
@@ -81,6 +84,9 @@ static void cc35_app(void *arg)
                 /* Before the busy check: RESET must also work mid-upload. */
                 else if (cc35_app_is_reset(line)) { cc35_system_reset(); }
                 else if (sys_stats_command(line)) { }
+#if CC35_FLASH_RADIO_TEST
+                else if (flash_stress_command(line)) { }
+#endif
                 else if (asset_player_reset_pending()) { cc35_console_write("ERROR reset pending\r\n"); }
                 else if (
 #if CC35_WIFI

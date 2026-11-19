@@ -90,6 +90,13 @@ def audit():
         address, size = int(match[1], 16), int(match[2], 16)
         assert dmem['origin'] <= address and address + size <= dmem['origin'] + dmem['size'], 'DMEM input escaped to DTCM'
     placements = {}
+    stress = re.search(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+flash_stress\.obj\s+\(\.internalRAM.bss.flash_stress\)', allocation, re.M)
+    if stress:
+        address, size = int(stress[1], 16), int(stress[2], 16)
+        assert wifi and dmem['free'] >= 16384, 'Flash stress requires Wi-Fi and >=16 KiB free DMEM'
+        assert 8192 <= size <= 16384, 'Stress stack/TCB/buffer/statistics budget changed'
+        assert dmem['origin'] <= address and address + size <= dmem['origin'] + dmem['size'], 'Stress task must stay in DMEM'
+        placements['flash_stress:.internalRAM.bss.flash_stress'] = {'address': address, 'bytes': size}
     for obj, section, expected, region in (
             ('lcd_buffers', '.dtcm_dma', 32640, dtcm),
             ('lcd_buffers', '.internalRAM.bss.bands', 32640, dmem),

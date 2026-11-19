@@ -4,6 +4,9 @@
 #include <stddef.h>
 void cc35_start(void (*task)(void *));
 void cc35_console_init(void);
+#if CC35_FLASH_RADIO_TEST
+uint32_t cc35_console_overruns(void);
+#endif
 void cc35_console_write(const char *text);
 int cc35_console_read(uint8_t *byte);
 size_t cc35_console_read_bytes(void *bytes, size_t capacity);

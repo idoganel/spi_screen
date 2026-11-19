@@ -24,5 +24,9 @@ uint32_t audio_i2s_position(void);
 /* Cheap atomic completion/failure snapshot; interpolation is never progress. */
 void audio_i2s_progress(uint32_t *completed, uint32_t *failed);
 void audio_i2s_stats(audio_i2s_stats_t *stats);
+#if CC35_FLASH_RADIO_TEST
+/* Lifetime counters survive the ordinary per-play statistics reset. */
+void audio_i2s_health(uint32_t *underruns, uint32_t *recoveries, uint32_t *errors);
+#endif
 int audio_i2s_command(const char *line);
 #endif

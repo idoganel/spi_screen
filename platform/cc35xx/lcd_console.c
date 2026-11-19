@@ -16,6 +16,9 @@ void lcd_console_help(void)
         "LCD MADCTL <hex> | LCD INVERT 0|1 | LCD OFFSET <x> <y>\r\n"
         "LCD SPEED <hz=100000..40000000>\r\n"
         "LCD HZ <hz> (alias of SPEED)\r\n");
+#if CC35_FLASH_RADIO_TEST
+    cc35_console_write("FLASH STRESS <passes> [sectors] [gap_ms] [chunk] | READ <passes> [sectors] | STATUS | STOP\r\n");
+#endif
 }
 
 static int lcd_console_number(const char *text, int base, unsigned maximum, unsigned *value)

@@ -1,5 +1,47 @@
 # Memory map
 
+FR1 offline validation (2026-11-20): default, test/CPU-bounce and test/stock-HIF
+were attempted sequentially in `build/fw`. All encounter the existing asset
+`.incbin` failure before link/sign/audit. The map and signed image still dated
+2026-11-18 are **not FR1 artifacts**. `scripts/memmap.ps1 -Variant pre-FR1-stale`
+was run only to identify that reference; generated tables remain unchanged
+rather than publishing stale data as a successful FR1 build.
+
+| FR1 variant | Fresh DMEM used/free vs default | Fresh DTCM vs default | Fresh signed bytes vs default |
+|---|---|---|---|
+| Default (test=0, bounce=1) | Unavailable: no new map | Unavailable | Unavailable |
+| Test (test=1, bounce=1) | Unavailable: no new map | Unavailable | Unavailable |
+| Test (test=1, bounce=0) | Unavailable: no new map | Unavailable | Unavailable |
+
+`tiarmobjdump -h build/fw/flash_stress.obj` reports the test owner's dedicated
+DMEM input as **13,824 B** (`.internalRAM.bss.flash_stress`, stock test object).
+It includes the 4,096-byte stack, TCB, 4,096-byte sector buffer, core snapshots,
+health snapshots and 2,304-byte formatter. The earlier CPU-bounce test object
+reported 14,000 B before replacing full audio register snapshots with the
+minimal lifetime-counter getter; both settings use the same final storage.
+The module has 40 B ordinary `.data` (expected in DTCM), plus test-only lifetime
+audio counters (12 B) and UART overruns (4 B): **56 B expected DTCM cost**.
+Wi-Fi disconnects add 4 B in `.wifi_ram` (DMEM), beyond the 13,824 B dedicated
+input. These are not audited region deltas. Core code has no writable
+static storage. None of these objects/counters are in the default image.
+Object counts do not establish final DMEM free >=16 KiB, alignment overhead,
+signed fit, or stack high-water. The stress placement audit enforces the static
+margin when linking works; SYS MEM must establish runtime stack margins.
+
+Final `scripts/test-fr1.ps1 -FirmwareObjects` compiled all changed target paths
+with both bounce settings and **zero warnings**. This bypasses only the failing
+asset embedding/link step and does not count as a signed-image audit. Full host
+check passed 26/28 before final small core/test additions; two existing ffmpeg
+pack tests failed (including access-denied rename). The new adapter test and
+final host sources still need a successful host build after the denied SDK
+lookup is resolved; blocked operations were not retried.
+
+After resolving the pre-existing embedding blocker, rebuild all three variants,
+save each map/log before the next sequential build, compare them with memmap,
+and regenerate this document with `scripts/memmap.ps1 -Variant fr1-bounce
+-Document`. Classifier now assigns flash_stress inputs to `bench/test-only`.
+See [flash-radio.md](flash-radio.md) for the exact matrix and validation limits.
+
 M1 validation (2026-11-18): SYS now exposes these linker reservations alongside
 live heap/pool/stack data; see [hardware-profile.md](hardware-profile.md).
 The normal SYS object adds 9,224 B dedicated DMEM input, 296 B ordinary bss/data

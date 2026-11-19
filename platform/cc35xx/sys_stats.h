@@ -3,6 +3,10 @@
 #include <stdint.h>
 int sys_stats_start(void);
 int sys_stats_command(const char *line);
+#if CC35_FLASH_RADIO_TEST
+typedef struct { uint32_t frames, spi_errors, gap_us, missed; } sys_stats_health_t;
+void sys_stats_health(sys_stats_health_t *out);
+#endif
 /* All producers are bounded and allocation/output free. */
 void sys_stats_refresh(uint32_t us, uint32_t now_us);
 void sys_stats_video(uint32_t frame_us, uint32_t decode_us, uint32_t late, uint32_t dropped);

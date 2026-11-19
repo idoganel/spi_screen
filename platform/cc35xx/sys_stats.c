@@ -35,6 +35,14 @@ static uint32_t sys_pool_total, sys_pool_free, sys_pool_high, sys_pool_frag;
 static uint32_t sys_pool_at;
 static uint32_t sys_audio_underruns, sys_audio_min;
 static int sys_have_refresh;
+#if CC35_FLASH_RADIO_TEST
+void sys_stats_health(sys_stats_health_t *out)
+{
+    uintptr_t key = HwiP_disable();
+    *out = (sys_stats_health_t){sys_refresh_hist.count + sys_video_hist.count, sys_spi_errors, sys_gap, sys_missed};
+    HwiP_restore(key);
+}
+#endif
 
 void sys_stats_task_create(void *task, uint32_t bytes)
 {

@@ -28,6 +28,14 @@ static wifi_join_t wifi_credentials;
 static unsigned wifi_request;
 static int wifi_started, wifi_role, wifi_ready;
 static _Atomic int wifi_connected, wifi_reason;
+#if CC35_FLASH_RADIO_TEST
+static _Atomic unsigned wifi_disconnects;
+void wifi_health(uint32_t *associated, uint32_t *disconnects)
+{
+    *associated = (uint32_t)atomic_load(&wifi_connected);
+    *disconnects = atomic_load(&wifi_disconnects);
+}
+#endif
 static _Atomic unsigned wifi_channel, wifi_rx_packets, wifi_rx_bytes, wifi_rx_failed;
 static char wifi_snapshot[512];
 static uint8_t wifi_tx_frame[1536] __attribute__((section(".internalRAM.bss.wifi"), aligned(32)));
@@ -79,6 +87,9 @@ static void wifi_event(WlanEvent_t *event)
         UNLOCK_TCPIP_CORE();
         wifi_connected = wifi_reason == 0;
     } else if (event->Id == WLAN_EVENT_DISCONNECT || event->Id == WLAN_EVENT_CONNECT) {
+#if CC35_FLASH_RADIO_TEST
+        if (event->Id == WLAN_EVENT_DISCONNECT) { atomic_fetch_add(&wifi_disconnects, 1); }
+#endif
         wifi_reason = event->Id == WLAN_EVENT_DISCONNECT ? event->Data.Disconnect.ReasonCode : event->Data.Connect.Status;
         wifi_down();
     } else if (event->Id == WLAN_EVENT_AUTHENTICATION_REJECTED || event->Id == WLAN_EVENT_ASSOCIATION_REJECTED ||
@@ -176,8 +187,8 @@ static void wifi_status(int report)
         cc35_console_write(line);
         wifi_hif_stats_t h;
         wifi_hif_snapshot(&h);
-        snprintf(line, sizeof(line), "WIFI HIF bounce_cpu=1 secure_calls=%lu reads=%lu writes=%lu errors=%lu max_us=%lu\r\n",
-            (unsigned long)h.secure_calls, (unsigned long)h.hif_reads, (unsigned long)h.hif_writes,
+        snprintf(line, sizeof(line), "WIFI HIF bounce_cpu=%d secure_calls=%lu reads=%lu writes=%lu errors=%lu max_us=%lu\r\n",
+            CC35_WIFI_BOUNCE_CPU, (unsigned long)h.secure_calls, (unsigned long)h.hif_reads, (unsigned long)h.hif_writes,
             (unsigned long)h.hif_errors, (unsigned long)h.hif_max_us);
         cc35_console_write(line);
         snprintf(line, sizeof(line), "WIFI STATS rx_packets=%u rx_bytes=%u rx_failed=%u lwip_free=%u lwip_min=%u pbuf_used=%u pbuf_max=%u pbuf_avail=%u\r\n",

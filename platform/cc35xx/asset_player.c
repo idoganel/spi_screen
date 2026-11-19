@@ -2,6 +2,9 @@
 #include "asset_runtime.h"
 #include "asset_retain.h"
 #include "asset_flash_store.h"
+#if CC35_FLASH_RADIO_TEST
+#include "flash_stress.h"
+#endif
 #include "asset_video.h"
 #include "asset_anim.h"
 #include "asset_playback.h"
@@ -128,6 +131,9 @@ void asset_player_reset_poll(void)
 
 const char *asset_player_save_request(unsigned operation)
 {
+#if CC35_FLASH_RADIO_TEST
+    if (flash_stress_running()) { return "flash stress running"; }
+#endif
     if (asset_player_reset_queued) { return "reset pending"; }
     asset_store_request_t request = {0};
     request.operation = operation;
@@ -469,6 +475,13 @@ int asset_player_command(const char *line)
     int status = -1;
     uint32_t a = 0, b = 0, baud = 1000000;
     if (count == 2 && !strcmp(args[1], "LIST")) { asset_player_list(); status = 0; }
+#if CC35_FLASH_RADIO_TEST
+    else if (count == 2 && !strcmp(args[1], "STORE")) {
+        cc35_console_write(flash_stress_invalidated() ? "ASSET STORE absent reason=stress_invalidated\r\n" :
+            "ASSET STORE state=unchanged (boot log reports validation)\r\n");
+        status = 0;
+    }
+#endif
     else if (count == 2 && (!strcmp(args[1], "SAVE") || !strcmp(args[1], "ERASE"))) {
         const char *reason = asset_player_save_request(!strcmp(args[1], "SAVE") ? ASSET_STORE_SAVE : ASSET_STORE_ERASE);
         if (reason) { cc35_console_write("ASSET SAVE/ERASE refused reason="); cc35_console_write(reason); cc35_console_write("\r\n"); }

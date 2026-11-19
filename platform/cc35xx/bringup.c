@@ -16,6 +16,15 @@ static SemaphoreHandle_t cc35_console_mutex;
 #include "ti_drivers_config.h"
 
 static UART2_Handle cc35_uart;
+#if CC35_FLASH_RADIO_TEST
+static volatile uint32_t cc35_uart_overruns;
+static void cc35_uart_event(UART2_Handle handle, uint32_t event, uint32_t data, void *arg)
+{
+    (void)handle; (void)arg;
+    if (event & UART2_EVENT_OVERRUN) { cc35_uart_overruns = data; }
+}
+uint32_t cc35_console_overruns(void) { return cc35_uart_overruns; }
+#endif
 static char cc35_tx[256] __attribute__((section(".internalRAM.bss"), aligned(4)));
 static uint8_t cc35_rx __attribute__((section(".internalRAM.bss"), aligned(4)));
 static uint8_t cc35_rx_bulk[512] __attribute__((section(".internalRAM.bss"), aligned(4)));
@@ -58,6 +67,10 @@ int cc35_console_reopen(uint32_t baud)
     params.baudRate = baud;
     params.writeMode = UART2_Mode_BLOCKING;
     params.readMode = UART2_Mode_NONBLOCKING;
+#if CC35_FLASH_RADIO_TEST
+    params.eventMask = UART2_EVENT_OVERRUN;
+    params.eventCallback = cc35_uart_event;
+#endif
     cc35_uart = UART2_open(CONFIG_UART_CONSOLE, &params);
     if (cc35_uart == NULL) { return -1; }
     UART2_rxEnable(cc35_uart);
