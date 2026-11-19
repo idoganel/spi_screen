@@ -2,6 +2,7 @@
 #include "lvport_model.h"
 #include "lcd_buffers.h"
 #include "st7789.h"
+#include "lcd_console.h"
 #include "prof.h"
 #include "bringup.h"
 #include "lvgl.h"
@@ -38,6 +39,7 @@ static lvport_mode_t lvport_mode;
 static ui_bench_kind_t lvport_scene;
 static int lvport_paused, lvport_perf, lvport_recover;
 static int lvport_ready;
+static int lvport_pending;
 static int lvport_asset_was_paused;
 static uint32_t lvport_errors, lvport_window_start, lvport_render_start;
 static uint32_t lvport_window_errors;
@@ -193,7 +195,8 @@ static void lvport_frame(uint32_t scene_ms)
     uint64_t blocked = lvport_counts.wait - waits;
     if (delta >= blocked) { lvport_counts.busy += delta - blocked; }
     if (lvport_recover) {
-        if (st7789_init(&lvport_panel) == 0) {
+        if (!st7789_timeout_latched() &&
+            (st7789_current_panel() != NULL || st7789_init(&lvport_panel) == 0)) {
             lvport_recover = 0;
             lv_obj_invalidate(lv_display_get_screen_active(lvport_display));
         }
@@ -383,7 +386,7 @@ static void lvport_task(void *arg)
     lvport_display = lv_display_create(ST7789_WIDTH, ST7789_HEIGHT);
     if (!lvport_display || lcd_buffers_claim(LCD_BUFFERS_LVGL) != 0) {
         strcpy(lvport_response, "ERROR LVGL initialization\r\n");
-        xQueueSend(lvport_replies, &done, portMAX_DELAY);
+        xQueueSend(lvport_replies, &done, 0);
         vTaskSuspend(NULL);
     }
     lv_display_set_flush_cb(lvport_display, lvport_flush);
@@ -402,7 +405,7 @@ static void lvport_task(void *arg)
     ui_bench_create(lvport_display, UI_BENCH_FAN);
     if(input_lvgl_start() != 0) {
         strcpy(lvport_response, "ERROR input initialization\r\n");
-        xQueueSend(lvport_replies, &done, portMAX_DELAY);
+        xQueueSend(lvport_replies, &done, 0);
         vTaskSuspend(NULL);
     }
     snprintf(lvport_response, sizeof(lvport_response),
@@ -410,7 +413,7 @@ static void lvport_task(void *arg)
         LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH,
         lvport_modes[lvport_mode].name, (unsigned)LV_MEM_SIZE, LVPORT_STACK_BYTES);
     lvport_ready = 1;
-    xQueueSend(lvport_replies, &done, portMAX_DELAY);
+    xQueueSend(lvport_replies, &done, 0);
     uint32_t memory_at = lvport_tick() - 1000;
     for (;;) {
         if ((uint32_t)(lvport_tick() - memory_at) >= 1000) {
@@ -422,7 +425,7 @@ static void lvport_task(void *arg)
         }
         if (xQueueReceive(lvport_requests, &request, pdMS_TO_TICKS(1)) == pdTRUE) {
             lvport_execute(&request);
-            xQueueSend(lvport_replies, &done, portMAX_DELAY);
+            xQueueSend(lvport_replies, &done, 0);
         }
         if (!lvport_paused) { lvport_frame_paced(0); }
         else { vTaskDelay(pdMS_TO_TICKS(15)); }
@@ -438,22 +441,48 @@ int lvport_start(void)
     lvport_task_handle = xTaskCreateStatic(lvport_task, "lvgl", sizeof(lvport_stack) / sizeof(StackType_t),
         NULL, 1, lvport_stack, &lvport_task_state);
     if (!lvport_requests || !lvport_replies || !lvport_task_handle) { return -1; }
-    xQueueReceive(lvport_replies, &done, portMAX_DELAY);
+    lvport_pending = 1;
+    if (xQueueReceive(lvport_replies, &done, pdMS_TO_TICKS(5000)) != pdTRUE) { return -1; }
+    lvport_pending = 0;
     cc35_console_write(lvport_response);
     return lvport_ready ? 0 : -1;
 }
 
-static void lvport_submit(const lvport_request_t *r)
+static int lvport_available(void)
 {
     uint8_t done;
-    xQueueSend(lvport_requests, r, portMAX_DELAY);
-    xQueueReceive(lvport_replies, &done, portMAX_DELAY);
+    /* A timed-out request still owns response/injection storage until its
+     * late reply arrives. Never mistake that reply for a later request. */
+    if (lvport_pending && xQueueReceive(lvport_replies, &done, 0) == pdTRUE) { lvport_pending = 0; }
+    return !lvport_pending;
+}
+
+static int lvport_submit(const lvport_request_t *r)
+{
+    uint8_t done;
+    uint32_t ms = 5000;
+    if (r->operation == LVPORT_BENCH) { ms += 6u * (r->value * 1000u + 256u); }
+    if (r->operation == LVPORT_PROF) { ms += r->value * 1000u; }
+    if (!lvport_available() || xQueueSend(lvport_requests, r, 0) != pdTRUE) {
+        cc35_console_write("ERROR LV request still pending\r\n"); return -1;
+    }
+    lvport_pending = 1;
+    if (xQueueReceive(lvport_replies, &done, pdMS_TO_TICKS(ms)) != pdTRUE) {
+        cc35_console_write("ERROR LV reply timeout; LCD TIMEOUTS / SYS CPU / WIFI STATUS\r\n"); return -1;
+    }
+    lvport_pending = 0;
     cc35_console_write(lvport_response);
+    return 0;
 }
 
 int lvport_console_command(const char *line)
 {
     if (asset_player_command(line)) { return 1; }
+    /* Diagnostics bypass display ownership even if a previous request stalls. */
+    if (lcd_console_diagnostics(line)) { return 1; }
+    if (!lvport_available()) {
+        cc35_console_write("ERROR LV request still pending\r\n"); return 1;
+    }
     lvport_request_t request;
     int input_parsed = input_parse(line, &lvport_injection, &lvport_input_query);
     if(input_parsed) {
@@ -477,7 +506,7 @@ int lvport_console_command(const char *line)
         toupper((unsigned char)line[2]) == 'D' && (!line[3] || isspace((unsigned char)line[3]))) {
         if (lvport_ready) {
             request.operation = LVPORT_PAUSE; request.value = 0;
-            lvport_submit(&request);
+            if (lvport_submit(&request) != 0) { return 1; }
             cc35_console_write("LV paused for LCD; LV RESUME returns display\r\n");
         }
     }
@@ -498,7 +527,7 @@ int lvport_asset_pause(void)
 {
     if (!lvport_ready) { return -1; }
     lvport_request_t request = {LVPORT_ASSET_PAUSE, 0};
-    lvport_submit(&request);
+    if (lvport_submit(&request) != 0) { return -1; }
     return lvport_asset_was_paused;
 }
 

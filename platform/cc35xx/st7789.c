@@ -2,6 +2,9 @@
 #include "bringup.h"
 #include "prof.h"
 #include "sys_stats.h"
+#if defined(ST7789_HOST_TEST)
+#include "st7789_fake.h"
+#else
 #include <ti/drivers/GPIO.h>
 #include <ti/drivers/SPI.h>
 #include <ti/drivers/Power.h>
@@ -15,7 +18,15 @@
 #include DeviceFamily_constructPath(inc/hw_types.h)
 #include DeviceFamily_constructPath(inc/hw_spi.h)
 #include DeviceFamily_constructPath(inc/hw_memmap.h)
+#include DeviceFamily_constructPath(inc/hw_host_dma.h)
+#include DeviceFamily_constructPath(inc/hw_soc_aaon.h)
+#include DeviceFamily_constructPath(inc/hw_systim.h)
+#include DeviceFamily_constructPath(driverlib/dma.h)
 #include "ti_drivers_config.h"
+#if CC35_WIFI
+#include "wifi_hif.h"
+#endif
+#endif
 
 /* SPIWFF3DMA.c MAX_DMA_TRANSFER_AMOUNT = 0x3fff bytes. Keep whole pixels.
  * Explicit RX avoids DMA to the generated driver's DTCM scratch member. */
@@ -32,6 +43,10 @@ static size_t st7789_remaining;
 static st7789_stream_t st7789_stream;
 static st7789_window_stats_t st7789_windows;
 static int st7789_ready;
+static st7789_recovery_t st7789_recovery;
+static st7789_snapshot_t st7789_snapshot;
+static int st7789_quiesce_failed;
+static uint16_t st7789_job_x, st7789_job_y, st7789_job_w, st7789_job_h;
 
 /* The transaction must outlive SPI_transfer(), including an immediate callback. */
 static struct {
@@ -43,6 +58,9 @@ static struct {
     size_t left, frames;
     uint32_t switch_cycles;
     unsigned bits;
+    uint32_t start_us, timeout_ms;
+    TickType_t wait_ticks;
+    int staged;
     int active;
 } st7789_async __attribute__((section(".internalRAM.bss.lcd"), aligned(4)));
 
@@ -56,6 +74,101 @@ const st7789_config_t *st7789_current_panel(void)
 }
 
 static int st7789_open(uint32_t hz, unsigned bits);
+static void st7789_continuous_cs(void);
+
+void st7789_timeouts(st7789_recovery_t *state, st7789_snapshot_t *snapshot)
+{
+    uintptr_t key = HwiP_disable();
+    *state = st7789_recovery;
+    *snapshot = st7789_snapshot;
+    HwiP_restore(key);
+}
+
+int st7789_timeout_latched(void) { return (int)st7789_recovery.latched; }
+void st7789_timeout_rearm(void)
+{
+    if (!st7789_quiesce_failed && !st7789_async.active) {
+        st7789_recovery.latched = st7789_recovery.consecutive = 0;
+    }
+}
+
+static uint32_t st7789_read_register(uint32_t address, void *context)
+{
+    (void)context;
+    return HWREG(address);
+}
+
+/* Bounded equivalent of SPIWFF3DMA_transferCancel for our one callback-mode
+ * transaction. SDK cancel spins on DMA RUN/BUSY and resets SPI0 even for SPI1.
+ * Keep list/constraint semantics from SDK cancel+swiFxn, but reset our IP only.
+ * Caller masks IRQs, rechecks the semaphore and snapshots before entering. */
+static int st7789_cancel(void)
+{
+    const SPIWFF3DMA_HWAttrs *attrs = st7789_spi->hwAttrs;
+    SPIWFF3DMA_Object *object = st7789_spi->object;
+    uint32_t base = attrs->baseAddr;
+    uint32_t ctl1 = HWREG(base + SPI_O_CTL1);
+    unsigned channels[] = {attrs->txDmaChannel, attrs->rxDmaChannel};
+    int ok = 1;
+    HWREG(base + SPI_O_IMASK) = 0;
+    HWREG(base + SPI_O_DMACR) &= ~(SPI_DMACR_TXEN | SPI_DMACR_RXEN);
+    for (unsigned i = 0; i < 2; ++i) {
+        uint32_t channel_base = HOST_DMA_TGT_BASE + channels[i] * DMA_CH_OFFSET;
+        uint32_t job_control = HWREG(channel_base + HOST_DMA_O_CH0JCTL);
+        unsigned budget = 256;
+        HWREG(channel_base + HOST_DMA_O_CH0TCTL2) = DMA_CMD_ABORT;
+        /* SDK documents ABORT <=8 DMA clocks; leave ample bus margin. */
+        while (HWREG(channel_base + HOST_DMA_O_CH0STA) & HOST_DMA_CH0STA_RUN_M) {
+            if (!--budget) { ok = 0; break; }
+        }
+        if (budget) {
+            /* TRM CHnTSTA.STA persists after a bus exception until INIT;
+             * clearing the interrupt alone cannot make that channel reusable. */
+            HWREG(channel_base + HOST_DMA_O_CH0TCTL2) = DMA_CMD_INIT;
+            budget = 256;
+            while ((HWREG(channel_base + HOST_DMA_O_CH0STA) &
+                    (HOST_DMA_CH0STA_RUN_M | DMA_HW_EVT_EXC)) ||
+                   (HWREG(channel_base + HOST_DMA_O_CH0TSTA) & HOST_DMA_CH0TSTA_STA_M)) {
+                if (!--budget) { ok = 0; break; }
+            }
+            HWREG(channel_base + HOST_DMA_O_CH0JCTL) = job_control;
+        }
+    }
+    HWREG(base + SPI_O_CTL1) = ctl1 & ~SPI_CTL1_EN_M;
+    HWREG(base + SPI_O_CTL0) |= SPI_CTL0_FIFORST_RST_TRIG;
+    unsigned budget = 256;
+    while (HWREG(base + SPI_O_CTL0) & SPI_CTL0_FIFORST) {
+        if (!--budget) { ok = 0; break; }
+    }
+    HWREG(base + SPI_O_ICLR) = SPI_ICLR_RXOVF | SPI_ICLR_PER | SPI_ICLR_RTOUT |
+        SPI_ICLR_RX | SPI_ICLR_TX | SPI_ICLR_TXEMPTY | SPI_ICLR_IDLE |
+        SPI_ICLR_DMARX | SPI_ICLR_DMATX;
+    DMAClearInt((1u << attrs->txDmaChannel) | (1u << attrs->rxDmaChannel));
+    HwiP_clearInterrupt(attrs->intNum);
+    /* A late HWI may already have moved our job to the SWI list. Detach it
+     * under this same mask so it cannot post a stale semaphore on the next job. */
+    if ((object->headPtr == &st7789_async.transaction && !object->completedTransfers) ||
+        (!object->headPtr && object->completedTransfers == &st7789_async.transaction)) {
+        object->headPtr = object->tailPtr = object->completedTransfers = NULL;
+        object->framesQueued = object->framesTransferred = object->transferSize = 0;
+        st7789_async.transaction.nextPtr = NULL;
+        st7789_async.transaction.status = SPI_TRANSFER_CANCELED;
+        st7789_async.transaction.count = 0;
+        Power_releaseConstraint(PowerWFF3_DISALLOW_SLEEP);
+    } else { ok = 0; }
+    if (HWREG(base + SPI_O_DMACR) & (SPI_DMACR_TXEN | SPI_DMACR_RXEN)) { ok = 0; }
+    if (ok) {
+        /* F4 keeps controller pads muxed: enable before any new commands. */
+        HWREG(base + SPI_O_CTL1) = ctl1 | SPI_CTL1_EN;
+        st7789_continuous_cs();
+        uint32_t status = HWREG(base + SPI_O_STA);
+        if ((status & (SPI_STA_RFE | SPI_STA_TFE | SPI_STA_BUSY)) != (SPI_STA_RFE | SPI_STA_TFE)) {
+            HWREG(base + SPI_O_CTL1) &= ~SPI_CTL1_EN_M;
+            ok = 0;
+        }
+    }
+    return ok;
+}
 
 static void st7789_continuous_cs(void)
 {
@@ -134,6 +247,10 @@ static int st7789_start(const void *buffer, size_t bytes)
     transaction->txBuf = (void *)buffer;
     transaction->rxBuf = st7789_rx;
     st7789_async.frames = transaction->count;
+    st7789_async.timeout_ms = st7789_timeout_ms((uint32_t)bytes, st7789_clock);
+    /* Round up and cover the partial first RTOS tick; never use FOREVER. */
+    st7789_async.wait_ticks = pdMS_TO_TICKS(st7789_async.timeout_ms + portTICK_PERIOD_MS) + 1;
+    st7789_async.start_us = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U);
     st7789_async.active = 1;
     sys_stats_spi_begin((uint32_t)bytes);
     if (!SPI_transfer(st7789_spi, transaction)) {
@@ -150,6 +267,7 @@ static int st7789_start_chunk(void)
     const uint8_t *source = st7789_async.next;
     st7789_memory_t memory = st7789_memory(source, count * 2);
     st7789_dma_plan_t plan = st7789_dma_plan(memory, st7789_async.order);
+    st7789_async.staged = plan.stage;
     if (plan.stage) {
         uint8_t *out = (uint8_t *)st7789_tx;
         /* Native DTCM is CPU-swapped into DMEM; only wire-order DTCM is
@@ -169,12 +287,48 @@ static int st7789_start_chunk(void)
 int st7789_wait(void)
 {
     while (st7789_async.active) {
-        xSemaphoreTake(st7789_async.done, portMAX_DELAY);
+        if (xSemaphoreTake(st7789_async.done, st7789_async.wait_ticks) != pdTRUE) {
+            uintptr_t key = HwiP_disable();
+            /* Close the deadline/callback race before inspecting or canceling. */
+            if (xSemaphoreTake(st7789_async.done, 0) != pdTRUE) {
+                const SPIWFF3DMA_HWAttrs *attrs = st7789_spi->hwAttrs;
+                st7789_snapshot = (st7789_snapshot_t){0};
+                st7789_snapshot.spi_base = attrs->baseAddr;
+                st7789_snapshot.tx_channel = attrs->txDmaChannel;
+                st7789_snapshot.rx_channel = attrs->rxDmaChannel;
+                st7789_snapshot.bits = st7789_async.bits;
+                st7789_snapshot.order = st7789_async.order;
+                st7789_snapshot.staged = (uint32_t)st7789_async.staged;
+                st7789_snapshot.bytes = (uint32_t)(st7789_async.frames * (st7789_async.bits / 8));
+                st7789_snapshot.hz = st7789_clock;
+                st7789_snapshot.elapsed_us = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U) - st7789_async.start_us;
+                st7789_snapshot.timeout_ms = st7789_async.timeout_ms;
+                st7789_snapshot.x = st7789_job_x; st7789_snapshot.y = st7789_job_y;
+                st7789_snapshot.width = st7789_job_w; st7789_snapshot.height = st7789_job_h;
+                st7789_snapshot_capture(&st7789_snapshot, st7789_read_register, NULL);
+#if CC35_WIFI
+                wifi_hif_snapshot(&st7789_snapshot.hif);
+#endif
+                int quiesced = st7789_cancel();
+                st7789_quiesce_failed = !quiesced;
+                int latch = st7789_recovery_timeout(&st7789_recovery, quiesced);
+                st7789_async.active = 0;
+                st7789_async.left = st7789_remaining = 0;
+                st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_TIMEOUT);
+                HwiP_restore(key);
+                sys_stats_spi_end(0);
+                if (latch) { return st7789_error(); }
+                sys_stats_spi_error();
+                return -1;
+            }
+            HwiP_restore(key);
+        }
         st7789_async.active = 0;
         if (st7789_async.transaction.status != SPI_TRANSFER_COMPLETED ||
             st7789_async.transaction.count != st7789_async.frames) {
             return st7789_error();
         }
+        st7789_recovery_success(&st7789_recovery);
         /* Count only completed pixels, never merely queued or failed jobs. */
         if (st7789_stream.valid) {
             st7789_stream.pixels += st7789_async.frames * (st7789_async.bits / 8) / 2;
@@ -291,6 +445,7 @@ static int st7789_open(uint32_t hz, unsigned bits)
     ClockP_FreqHz cpu;
     const SPIWFF3DMA_HWAttrs *attrs;
     uint32_t prescaler, scr;
+    if (st7789_recovery.latched || st7789_quiesce_failed) { return -1; }
     st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_REOPEN);
     if (st7789_async.done == NULL) {
         st7789_async.done = xSemaphoreCreateBinaryStatic(&st7789_async.semaphore);
@@ -348,7 +503,7 @@ int st7789_init(const st7789_config_t *config)
     uint8_t color_mode = 0x55;
     uint32_t ram_w, ram_h;
     st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_INIT);
-    if (config == NULL) { return -1; }
+    if (config == NULL || st7789_recovery.latched) { return -1; }
     ram_w = (config->madctl & 0x20) != 0 ? 320 : 240;
     ram_h = (config->madctl & 0x20) != 0 ? 240 : 320;
     if (config->width == 0 || config->height == 0 ||
@@ -393,6 +548,7 @@ int st7789_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h)
         return st7789_error();
     }
     st7789_remaining = (size_t)w * h;
+    st7789_job_x = x; st7789_job_y = y; st7789_job_w = w; st7789_job_h = h;
     if (plan.continued) {
         ++st7789_windows.windows_continued;
         return 0;
@@ -432,6 +588,8 @@ int st7789_fill(uint16_t color)
         st7789_select_bits(16) != 0) { return -1; }
     /* Fill uses its own transfer path, outside cursor accounting. */
     st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_FILL);
+    st7789_async.order = ST7789_ORDER_NATIVE;
+    st7789_async.staged = 0;
     for (size_t i = 0; i < ST7789_CHUNK_BYTES / 2; ++i) { st7789_tx[i] = color; }
     while (st7789_remaining != 0) {
         size_t n = st7789_chunk_pixels(st7789_remaining);

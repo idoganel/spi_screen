@@ -10,9 +10,15 @@
 const st7789_config_t st7789_panel_240x240 = {240, 240, 0, 0, 0, 1, 40000000};
 static st7789_config_t test_panel = {240, 240, 0, 0, 0, 1, 40000000};
 static unsigned test_calls, test_frames, test_mem;
+static int test_ready = 1;
 static uint16_t test_color;
 static lcd_test_source_t test_source;
 static char test_output[1024];
+void st7789_timeouts(st7789_recovery_t *state, st7789_snapshot_t *snapshot)
+{
+    *state = (st7789_recovery_t){0}; *snapshot = (st7789_snapshot_t){0};
+}
+void st7789_timeout_rearm(void) { }
 
 void cc35_console_write(const char *text)
 {
@@ -20,7 +26,7 @@ void cc35_console_write(const char *text)
     strncat_s(test_output, sizeof(test_output), text, left);
 }
 void cc35_memory_report(void) { ++test_mem; }
-const st7789_config_t *st7789_current_panel(void) { return &test_panel; }
+const st7789_config_t *st7789_current_panel(void) { return test_ready ? &test_panel : NULL; }
 int st7789_init(const st7789_config_t *config) { test_panel = *config; ++test_calls; return 0; }
 uint32_t st7789_actual_hz(void) { return test_panel.spi_hz; }
 uint32_t st7789_switch_us(void) { return 12; }
@@ -51,6 +57,12 @@ static void test_command(const char *text, int success)
 int main(void)
 {
     unsigned before;
+    test_ready = 0;
+    test_command("lcd timeouts", 1);
+    CHECK(strstr(test_output, "LCD TIMEOUTS count=0 recovered=0 latched=0"));
+    test_command("LCD STATS", 1);
+    CHECK(strstr(test_output, "LCD TIMEOUTS count=0"));
+    test_ready = 1;
     test_command("help", 1);
     CHECK(strstr(test_output, "LCD SRC") && strstr(test_output, "LCD OFFSET"));
     test_command("  mEm\t", 1);

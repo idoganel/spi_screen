@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "st7789_math.h"
+#include "st7789_diag.h"
 typedef struct {
     uint16_t width, height, x_offset, y_offset;
     uint8_t madctl, invert;
@@ -17,6 +18,9 @@ uint32_t st7789_switch_us(void);
 typedef struct { uint32_t windows_cmd, windows_continued; } st7789_window_stats_t;
 st7789_window_stats_t st7789_window_stats(void);
 void st7789_window_stats_reset(void);
+void st7789_timeouts(st7789_recovery_t *state, st7789_snapshot_t *snapshot);
+int st7789_timeout_latched(void);
+void st7789_timeout_rearm(void);
 int st7789_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h);
 /* Single task owner; n counts pixels. One outstanding write; keep px alive
  * and unchanged until wait. Native = CPU RGB565, wire = high byte first.

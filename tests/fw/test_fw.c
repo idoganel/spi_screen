@@ -43,7 +43,7 @@ int main(void)
     CHECK(st7789_window_plan(&stream, 0, 240, 240, 5, 100, 23, 140, &plan) == 0 && plan.continued);
     CHECK(st7789_window_plan(&stream, 23, 240, 240, 5, 100, 23, 140, &plan) == 0 && !plan.continued);
     CHECK(st7789_window_plan(&stream, 0, 240, 240, 5, 89, 23, 10, &plan) == 0 && !plan.continued);
-    for (unsigned reason = ST7789_INVALID_COMMAND; reason <= ST7789_INVALID_SHORT_WRITE; ++reason) {
+    for (unsigned reason = ST7789_INVALID_COMMAND; reason <= ST7789_INVALID_TIMEOUT; ++reason) {
         stream = (st7789_stream_t){0, 0, 240, 240, 8160, 1};
         st7789_stream_invalidate(&stream, (st7789_invalidation_t)reason);
         CHECK(st7789_window_plan(&stream, 0, 240, 240, 0, 34, 240, 34, &plan) == 0 && !plan.continued);

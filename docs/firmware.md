@@ -1,5 +1,34 @@
 # F2/F2b firmware: built, host-measured; board confirmation pending
 
+M1b adds a bounded LCD DMA completion watchdog and `LCD STATS` / `LCD TIMEOUTS`.
+Both commands print lifetime `count`, `recovered`, `latched`, `consecutive`
+counters plus the last pre-cancel SPI/DMA/job/HIF snapshot, even if the display
+is unavailable or an upload is pending. No snapshot output occurs on failure
+until requested. One recovered job is dropped; consecutive timeouts latch the
+display off. `LCD INIT` rearms a quiesced display and `LV RESUME` returns it to
+LVGL; a failed DMA abort/FIFO reset requires a reset. Console LV replies now
+have bounds and diagnostic commands bypass display ownership. See
+[M1b evidence and register inventory](m1b-dma-timeout.md) for SDK file:line
+findings, exact timeout arithmetic, counters, success overhead, risks and the
+reviewer's reproduction/expected output. The upload hang's cause remains unknown.
+
+M1b validation (2026-11-20): `scripts/check.ps1` passes all 29 host tests and
+9 firmware-helper tests (MSVC Win32, project warnings as errors). The final
+default firmware builds/signs/audits with zero project or SDK warnings. Against
+the freshly built FR1-checkpoint default, signed size is 1,707,692 -> 1,710,476 B
+(+2,784); DTCM is 51,141 -> 51,621 B (+480), with 13,914 B free. DMEM remains
+484,541 B used / 36,211 B free; CRAM remains 14,072 B; PSRAM reservations are
+unchanged. The larger async metadata fits the existing LCD section alignment
+padding. See `docs/memory-map.md` for the generated region/subsystem breakdown.
+The final `-MakeVariables 'CC35_FLASH_RADIO_TEST=1'` build also signs and passes
+all audits with zero project or SDK warnings: 1,715,920 signed bytes (+5,444
+against M1b default), DTCM 51,757 B (+136; 13,778 free), DMEM 498,373 B
+(+13,832; 22,379 free). That variant delta includes the opt-in FR1 experiment;
+it is not an isolated M1b change against a checkpoint radio-test build. CRAM
+and PSRAM remain unchanged. Final `build/fw` artifacts are the radio-test
+variant; saved maps/JSON/logs use `build/m1b-default*` and `build/m1b-radio*`.
+Hardware recovery, runtime stack margins and RAW/BENCH timing remain unmeasured.
+
 FR1 adds an opt-in `CC35_FLASH_RADIO_TEST=1` background flash experiment and
 `CC35_WIFI_BOUNCE_CPU=0` stock-HIF control. The default P2 boot-only policy stays
 in force. See [flash-radio.md](flash-radio.md) for commands, field definitions,

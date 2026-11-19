@@ -84,8 +84,12 @@ static void cc35_app(void *arg)
                 /* Before the busy check: RESET must also work mid-upload. */
                 else if (cc35_app_is_reset(line)) { cc35_system_reset(); }
                 else if (sys_stats_command(line)) { }
+                else if (lcd_console_diagnostics(line)) { }
 #if CC35_FLASH_RADIO_TEST
                 else if (flash_stress_command(line)) { }
+#endif
+#if CC35_WIFI
+                else if ((!strcmp(line, "WIFI STATUS") || !strcmp(line, "WIFI STATS")) && wifi_command(line)) { }
 #endif
                 else if (asset_player_reset_pending()) { cc35_console_write("ERROR reset pending\r\n"); }
                 else if (

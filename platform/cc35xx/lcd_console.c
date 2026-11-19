@@ -12,13 +12,37 @@ void lcd_console_help(void)
     cc35_console_write("HELP | MEM | LCD INIT | LCD TEST | LCD FILL <rgb565hex>\r\n"
         "LCD SRC dmem16|dtcm8|dtcm8c | LCD BENCH [frames=30,1..1000]\r\n"
         "LCD RAW [frames=30,1..1000]\r\n"
-        "LCD COUNTERS RESET\r\n"
+        "LCD COUNTERS RESET | LCD STATS | LCD TIMEOUTS\r\n"
         "LCD MADCTL <hex> | LCD INVERT 0|1 | LCD OFFSET <x> <y>\r\n"
         "LCD SPEED <hz=100000..40000000>\r\n"
         "LCD HZ <hz> (alias of SPEED)\r\n");
 #if CC35_FLASH_RADIO_TEST
     cc35_console_write("FLASH STRESS <passes> [sectors] [gap_ms] [chunk] | READ <passes> [sectors] | STATUS | STOP\r\n");
 #endif
+}
+
+int lcd_console_diagnostics(const char *line)
+{
+    char command[24];
+    unsigned used = 0;
+    while (isspace((unsigned char)*line)) { ++line; }
+    while (*line && used + 1 < sizeof(command)) {
+        command[used++] = (char)toupper((unsigned char)*line++);
+    }
+    command[used] = 0;
+    while (used && isspace((unsigned char)command[used - 1])) { command[--used] = 0; }
+    if (*line || (strcmp(command, "LCD STATS") && strcmp(command, "LCD TIMEOUTS"))) { return 0; }
+    /* Console-owned copies: never format/UART-write under an IRQ mask, and
+     * never ask LVGL to pause just to inspect a failed display. */
+    static st7789_snapshot_t snapshot;
+    st7789_recovery_t state;
+    char text[384];
+    st7789_timeouts(&state, &snapshot);
+    unsigned rows = state.timeouts ? ST7789_DIAG_REGS + 3 : 1;
+    for (unsigned row = 0; row < rows; ++row) {
+        if (st7789_snapshot_format(text, sizeof(text), row, &state, &snapshot)) { cc35_console_write(text); }
+    }
+    return 1;
 }
 
 static int lcd_console_number(const char *text, int base, unsigned maximum, unsigned *value)
@@ -34,6 +58,7 @@ static int lcd_console_number(const char *text, int base, unsigned maximum, unsi
 
 void lcd_console_command(char *line)
 {
+    if (lcd_console_diagnostics(line)) { return; }
     char *args[6], *token;
     unsigned argc = 0, a = 0, b = 0;
     int status = -1;
@@ -52,6 +77,7 @@ void lcd_console_command(char *line)
             st7789_window_stats_reset();
             status = 0;
         } else if (argc == 2 && strcmp(args[1], "INIT") == 0) {
+            st7789_timeout_rearm();
             status = st7789_init(&st7789_panel_240x240);
         } else if (argc == 2 && strcmp(args[1], "TEST") == 0) {
             status = lcd_test_draw(LCD_TEST_DMEM16);
