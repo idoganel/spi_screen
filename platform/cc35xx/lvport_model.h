@@ -7,7 +7,7 @@ extern const lvport_mode_info_t lvport_modes[LVPORT_MODE_COUNT];
 typedef enum {
     LVPORT_STATS, LVPORT_MODE, LVPORT_SCENE, LVPORT_PERF,
     LVPORT_PAUSE, LVPORT_RESUME, LVPORT_BENCH, LVPORT_PROF, LVPORT_DEMO,
-    LVPORT_ASSET_PAUSE, LVPORT_ASSET_RETURN, LVPORT_INPUT
+    LVPORT_ASSET_PAUSE, LVPORT_ASSET_RETURN, LVPORT_INPUT, LVPORT_MEM
 } lvport_operation_t;
 typedef struct { lvport_operation_t operation; unsigned value; } lvport_request_t;
 /* 1 valid LV command, -1 malformed LV command, 0 another command. */

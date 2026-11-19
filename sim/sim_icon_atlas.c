@@ -31,6 +31,7 @@ int main(void)
     lv_display_set_buffers(display, sim_icon_buffer, NULL, sizeof(sim_icon_buffer), LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, sim_icon_flush);
     lv_sysmon_hide_performance(display);
+    lv_sysmon_hide_memory(display);
     lv_sysmon_performance_pause(display);
     lv_obj_t *screen = lv_display_get_screen_active(display);
     lv_obj_remove_style_all(screen);

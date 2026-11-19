@@ -11,7 +11,11 @@
 #ifndef LV_PROF
 #define LV_PROF 0
 #endif
-#define LV_USE_PROFILER LV_PROF
+#ifndef LV_TRACE
+#define LV_TRACE 0
+#endif
+/* Separate diagnostics keep the Wi-Fi build's 16 KiB DMEM audit margin. */
+#define LV_USE_PROFILER (LV_PROF && !LV_TRACE)
 #define LV_USE_PROFILER_BUILTIN 0
 #define LV_PROFILER_INCLUDE "draw_prof_hooks.h"
 #define LV_PROFILER_DRAW 1
@@ -177,7 +181,7 @@
 #define LV_USE_PERF_MONITOR 1
 #define LV_USE_PERF_MONITOR_POS LV_ALIGN_BOTTOM_RIGHT
 #define LV_USE_PERF_MONITOR_LOG_MODE 0
-#define LV_USE_MEM_MONITOR 0
+#define LV_USE_MEM_MONITOR 1
 #define LV_BUILD_EXAMPLES 0
 #define LV_BUILD_DEMOS 0
 

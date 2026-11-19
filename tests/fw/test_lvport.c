@@ -52,6 +52,10 @@ int main(void)
     CHECK(lvport_parse("LV SCENE full", &r) == 1 && r.value == 1);
     CHECK(lvport_parse("LV PERF 1", &r) == 1 && r.value == 1);
     CHECK(lvport_parse("LV PERF 2", &r) == -1);
+    CHECK(lvport_parse("LV MEM 1", &r) == 1 && r.operation == LVPORT_MEM && r.value == 1);
+    CHECK(lvport_parse("LV MEM 0", &r) == 1 && r.operation == LVPORT_MEM && r.value == 0);
+    CHECK(lvport_parse("LV MEM 2", &r) == -1);
+    CHECK(lvport_parse("LV MEM 0 extra", &r) == -1);
     CHECK(lvport_parse("LV PAUSE", &r) == 1 && r.operation == LVPORT_PAUSE);
     CHECK(lvport_parse("LV RESUME", &r) == 1 && r.operation == LVPORT_RESUME);
     CHECK(lvport_parse("LCD TEST", &r) == 0);

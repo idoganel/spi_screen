@@ -1,0 +1,280 @@
+# Hardware profile (M1)
+
+How board #2X (CC35x1E, Cortex-M33 at 160 MHz, ST7789 240x240 over 40 MHz SPI)
+handles the workload. Measured 2026-11-18 on the M1 image with
+`tools/perfrun.py --duration 10` (1 s warm-up, `SYS LOG 1000`, overlays off,
+Wi-Fi not joined unless stated). Raw data: `telemetry.csv`, `summary.md` and
+`charts.html` from the run (not committed; rerun with the command at the end).
+
+## CPU and frame rate
+
+| Scenario | CPU idle % | LVGL task % | Console/video task % | Audio task % | FPS | Frame p50 / p95 / max ms | Missed (>16 ms) | SPI busy % |
+|---|---:|---:|---:|---:|---:|---|---:|---:|
+| Idle (demo off) | 99 | 1.7 | 1.0 | – | 0 | – | 0 | 0 |
+| Fan UI, sweep demo | 33 | 65.7 | 2.7 | – | 56.7 | 11 / 19 / 27.6 | 238 of 583 | 16 |
+| Fan UI, realistic demo | 69 | 30.3 | 1.7 | – | 52.1 | 7 / 8 / 40.1 | 10 of 525 | 4 |
+| Full-screen scene, dtcm8s | 60 | 39.8 | 2.2 | – | 38.3 | 26 / 27.4 / 27.4 | all | 89 |
+| Full-screen scene, dtcm8c | 56 | 42.1 | 2.1 | – | 35.9 | 27 / 28.6 / 28.6 | all | 84 |
+| Full-screen scene, dmem16 | 60 | 45.6 | 2.2 | – | 38.2 | 26 / 27.5 / 27.5 | all | 89 |
+| Video + audio, `av_motion` (LZ4, 44.1 kHz PCM) | 64 | 0.2 | 31.8 | 5.6 | 29.7 video | 25 / 26 / 26.0 | 0 late, 0 dropped | 63 |
+| Video + audio, `av_sync_cheap` (22 kHz ADPCM) | 95 | 0.2 | 2.7 | 3.9 | 29.7 video | 1 / 24.7 / 24.7 | 0 late, 0 dropped | 4 |
+
+- The `sys_log` task itself costs 0.23–0.27% CPU at one line per second; the
+  input task 0.2–0.6%; the Wi-Fi task 0.05% while not joined.
+- **Full-screen rendering is SPI-bound**: 89% of wall time the LCD DMA is
+  moving pixels (wire limit 23.0 ms per 115 KB frame, F4), the CPU is 60% idle.
+  Every full frame exceeds a 16 ms refresh, so "missed" counts all of them;
+  ~38 FPS is the ceiling for full-screen redraws at 40 MHz.
+- **Partial-update UI is CPU-bound**: the sweep demo (large arc changing every
+  frame) uses 66% CPU for 57 FPS; the realistic demo (small changes) 30% for 52
+  FPS. Longest gap in the realistic demo (1.0 s) is the demo's own hold.
+- **Video**: decode p95 12.6 ms per frame for high-motion LZ4 content
+  (`av_motion`), 8.9 ms for the mostly static clip; I2S ring never below 3 of 4.
+
+## Memory
+
+| Region | Size | Static use | Free | Main users |
+|---|---:|---:|---:|---|
+| DTCM (160 MHz) | 64 KiB | 51,141 B (78%) | 14.4 KB | LVGL draw buffer pair 32,640 B, hot state |
+| DMEM (80 MHz) | 509 KiB | 484,565 B (93%) | 36.2 KB | 2nd draw pair 32,640 B, SPI stage/RX 32,768 B, LVGL pool 65,536 B, LVGL stack 12 KB, asset frames 86,400 B, audio ring 4 KB, SYS 9.2 KB |
+| PSRAM | 8 MiB | all reserved | – | pack 8,056,768 B, Wi-Fi RTOS heap |
+
+| Live (lifetime minimum / high-water) | Value |
+|---|---|
+| FreeRTOS heap (PSRAM) free, not joined | 314,136 B |
+| FreeRTOS heap minimum during a 4.7 MB Wi-Fi pack upload | 133,104 B |
+| LVGL pool high-water / total | 8,972 / 63,660 B (fragmentation 1–4%) |
+| Stack free min: lvgl / console / audio / input / sys_log | 8,592/12,284 · 1,528/4,092 · 2,680/3,068 · 1,896/2,044 · 2,680/4,092 B |
+| Stack free min: IDLE / timer / wifi | 396/512 · 412/512 · 6,568/8,188 B |
+
+DMEM is the tight region: 36 KB free in the Wi-Fi build. The 16 KiB timeline
+trace option (`LV_TRACE=1`) fits only in a profiling build.
+
+## Wi-Fi upload scenario
+
+Joined, then `tools/packpush.py` uploads repeated during the fan UI. One full
+4.7 MB pack arrived (`http_bytes=4,699,788`); the heap minimum dropped to
+133 KB. By design the pack-ownership protocol **pauses LVGL while a pack is
+replaced** (FPS ≈ 0 during the upload), so this scenario measures the upload,
+not UI-plus-traffic. A UI-under-network-load scenario needs a traffic source
+that does not replace the pack.
+
+**Open issue (2026-11-19):** after the runner's wifi-upload scenario the console
+stopped answering once (`spi_pct=99`, `spi_errors=1`, FPS ≈ 0, `SYS LOG off`
+not processed). A manual repro with the debug probe attached did not fail: one
+upload, then three back-to-back uploads with `SYS LOG 1000` on, all at about
+690 KB/s, with LVGL running afterwards. Root cause unknown; candidates are the
+F4 polled command path, the M1 SPI hooks, the runner's concurrency, or the
+unbounded `st7789_wait` semaphore. Tracked as a ROADMAP follow-up.
+
+## Measurement definitions and costs
+
+`SYS RESET` starts an independent scenario window. Existing `LV STATS`, scene,
+mode and bench resets do not clear it. SYS lines are cumulative snapshots since
+RESET; use the final snapshot, not averages of cumulative FPS/percentiles.
+Allocator and stack high-water values retain their lifetime meanings.
+
+| Metric | Method | Cost and limits |
+| --- | --- | --- |
+| Task CPU | FreeRTOS run-time stats, 64-bit task counters; subtract RESET baselines matched by handle and task number; divide by elapsed counter ticks | One cheap read per switch. RESET/CPU/MEM enumerate tasks only on request. ISR/scheduler time is charged to the scheduled task. No allocation. |
+| Clock/wrap | SDK `TimestampP_getNative32`, RTC TIME8U, 125 kHz; unsigned 32-bit deltas extended under a short IRQ mask | 8 us resolution, 125 times scheduler tick rate. Read within 9.54 hours: switches and the 50 ms SYS service do this. Interrupt-safe, unlike the existing task-only SysTick profiler clock which retries pending ticks. DWT availability varies. Frame/decode durations retain the existing cycle profiler. |
+| Idle/other | Existing idle-task identity and scheduled ticks; high-resolution IDLE task row also printed | Legacy idle has 1 ms resolution and includes ISRs while idle is scheduled. `other_pct=unavailable`: no independent ISR accounting. `unaccounted_us` includes the current uncommitted slice, deleted tasks and snapshot skew; it is not ISR time. |
+| Static RAM | Same linker extents as MEM for DTCM/DMEM; exported sum of PSRAM scratch/header/pack/heap section sizes | Request-only formatting. Contiguous extents include alignment holes. `memmap.py` remains the subsystem audit; no duplicated map parser. |
+| Live RAM | FreeRTOS heap free/minimum; `lv_mem_monitor` total/used/high/fragmentation cached by the LVGL owner approximately once a second | No LVGL calls in console/logger. Cache age printed; synchronous LV BENCH/PROF can make it older. Pool and heap minima are lifetime values. |
+| Stacks | RTOS high-water scans converted from words to bytes; kernel creation hook records exact allocated span including alignment | RESET/CPU/MEM only, never periodic LOG. `stack_free_min=minimum_free/allocated_bytes`. Fixed 32-entry snapshots/stack registry; failures/overflow are explicit. |
+| LV frame | Existing frame bracket: scene update, timer/render, flush waits and final DMA drain; count only calls producing render events | One extra histogram update per rendered refresh. FPS is rendered refreshes; stationary scenes correctly report zero. No output/allocation. |
+| Missed refresh | Count each rendered refresh once if its work exceeds the configured 16 ms period | Not the number of elapsed 16 ms slots and not panel VSync. Full-frame SPI transfers necessarily exceed 16 ms. Idle with no invalidation is not missed work. |
+| Longest gap | Difference between completed rendered refresh timestamps | Includes holds and upload pauses between actual refreshes. Zero until two completions. Modulo microsecond timestamps require gaps below 71.6 minutes. |
+| Percentiles | Three fixed 128-bin histograms, 1 ms bins; nearest-rank p50/p95/p99 plus exact max | 1560 B total, included in SYS DMEM. Quantiles use bin upper bounds, capped at maximum; error below 1 ms except the >=127 ms overflow bin, which conservatively returns the exact maximum. |
+| VIDEO frame/decode | Bracket `asset_playback_frame` through drain; use existing summed decode cycles | Excludes intentional hold. Late means processing finished after its absolute rational end-of-frame deadline. VIDEO does not drop dependency frames. |
+| A/V frame/decode | After audio-master frame selection through final DMA drain; sum band decode cycles | Excludes waiting for the audio deadline. Late means presentation at/after the next frame's sample deadline. If more than one period behind, scheduler skips to latest due frame; skipped frames are dropped. |
+| SPI | Submission start to completion callback RTC ticks; accumulate wall time and successful complete bytes, including partial in-flight time in snapshots | Two timing hooks per job. Includes SDK submit/callback latency; excludes polled FIFO commands. Bytes are credited whole on completion, even across RESET. Driver errors counted once. Compare LCD RAW for physical wire efficiency. |
+| I2S | Existing underrun sites and queue minima update SYS directly, including short clips/restarts | One fixed update per completion/error. Minimum ring is queued transactions out of four; `i2s_running` is a current state. RESET clears SYS window counters, not existing audio stats. |
+| HTTP RX | Successful socket receive lengths, headers plus body | One integer addition per receive chunk. Zero offline. This is application HTTP traffic, not total radio RX. |
+| Logging | Static priority-zero task, 4096 B DMEM stack; identical formatter for STATS and LOG, periods 250..60000 ms | Formatting/UART output only in the task. Shared UART mutex in both variants. Higher-priority work can delay logging. Stack scans never occur in periodic logging. |
+
+Check `registry_overflow=0`, nonzero stack sizes, and CPU totals close to 100%
+over a multi-second window. The fixed stack registry flags excess task churn;
+it never silently grows. Preserve all per-task rows, including IDLE, audio,
+console/video, LVGL, sys_log and the SDK network tasks.
+
+Rendering storage is **32,640 B DTCM draw pair + 32,640 B DMEM draw pair**,
+shared with LCD/video, plus **32,768 B DMEM SPI TX/RX staging**. LVGL uses one
+pair at a time, but both stay reserved. Pool/stack are 65,536/12,288 B DMEM.
+Decoded ANIM/still buffers total 86,400 B DMEM; the audio ring is 4096 B DMEM
+(its stack/control state is additional). Pack/header are PSRAM: 64 B header,
+8,056,768 B pack with Wi-Fi or 8,384,448 B offline. Do not add these reservations
+again to the map totals or confuse them with pool/heap live allocations.
+
+## Profiler evaluation and overhead
+
+The evaluated source is LVGL 9.6 `src/debugging/profiler/lv_profiler_builtin.c`
+and its public header. Its hooks and `draw_prof_hooks.h` define the same four
+LV_PROFILER macros. Its ARM item is 16 B (64-bit tick, char, aligned pointer),
+allocated from the LVGL pool with a context. A 16 KiB buffer holds 1024 items.
+When full, `lv_profiler_builtin_write` calls `flush_no_lock`, which formats
+every event with `lv_snprintf`. It is a synchronous flush buffer, not a retained
+ring. A console callback would print during rendering; even discarding text
+pays that formatting cost and loses the timeline. **Built-in remains disabled**;
+no invented measured CPU percentage is assigned to this rejected backend.
+
+Normal builds compile drawing/timeline hooks out. `LV_PROF=1` keeps the existing
+custom inclusive/self drawing profiler. `LV_PROF=1 LV_TRACE=1` selects the
+boundary timeline instead: refresh, render, flush, wait and asynchronous DMA.
+It reserves **2048 x 8 = 16,384 B DMEM**, plus control state. Drawing hooks and
+their accumulator are omitted in this variant to preserve the Wi-Fi DMEM
+margin; `LV PROF` explicitly directs the owner to SYS TRACE. Normal/drawing
+profile output fields retain their existing names and order.
+
+`SYS TRACE on` arms three seconds, stopped by the SYS task (up to a service
+interval late); `off` stops early. Overflow replaces oldest records, so a busy
+capture retains less than three seconds. `dump` stops recording before printing
+and reports written/retained counts. Use actual first/last timestamps. The host
+converter discards incomplete edge scopes and puts refresh, nested LVGL work,
+and DMA on separate lanes. Optional trace record/IRQ-mask cost is separate
+from normal stats, and needs a board measurement.
+
+One million Win32 Debug histogram+counter samples measured **0.005 us/sample**,
+equivalent to **0.000031% CPU at 62.5 samples/s**. This covers common arithmetic
+only, excluding target clock reads, scheduler hooks, bus/audio updates, pool
+scans and formatting. No fresh simulator comparison is available because host
+cleanup was denied. After a successful host build, run three times each and
+compare median `workload_us/frame`:
+
+```powershell
+build/host/Debug/spi_sim.exe --bench 4000 --scene fan --format rgb565s --demo sweep --metrics 0 --mem 0
+build/host/Debug/spi_sim.exe --bench 4000 --scene fan --format rgb565s --demo sweep --metrics 1 --mem 0
+build/host/Debug/spi_sim.exe --bench 4000 --scene fan --format rgb565s --demo sweep --metrics 1 --mem 1
+```
+
+Memory overlay is hidden by default in all simulator/firmware displays. LVGL
+still runs its stock 300 ms memory timer while hidden; SYS's cached pool scan
+runs once a second. Include both costs in normal measurements. An engineering
+budget of 200 cycles per clock read at 1000 switches/s, 200 cycles per bus/audio
+hook at 1000 hooks/s, and 1000 cycles per LV frame at 62.5 FPS is about **0.29%
+of 160 MHz**, before occasional scans/formatting. Expected normal fan overhead
+is below 1%; this estimate is **not board verification**.
+
+Compare matched uninstrumented F4 and M1 normal fan captures with overlays off;
+then M1 LOG off vs LOG 1000. Record idle/task CPU, FPS, render time, SYS task CPU
+and pool high-water. Repeat `LV MEM 0` versus `LV MEM 1` to measure overlay render
+cost separately. Board #2X 2026-11-19: the `sys_log` task itself uses
+**0.23–0.27% CPU** at `SYS LOG 1000`; F4 → M1 full-scene FPS stayed within
+noise (39.3 → 38.3 dtcm8s). Not yet measured: `LV MEM 1` overlay render cost
+and trace build CPU cost.
+
+## Offline validation and budgets
+
+Standalone `scripts/test-fw-host.ps1`: **8/8 PASS**, MSVC Win32 `/W4 /WX`.
+Coverage includes histogram edges/overflow/quantiles, repeated counter wraps,
+formatter truncation/max values, recorded/fake serial parsing, scenario matrix,
+echoes, upload-failure cleanup, reports and trace wrap, plus existing transport,
+LV parser, idle, real audio service and A/V watchdog tests. Python tests open no
+COM port, socket, subprocess join or credential file. `git diff --check` passes.
+An isolated TI linker fixture also validates the new PSRAM RUN_SIZE symbols:
+4096-byte scratch + 64-byte header + 128-byte test payload exports 4288 bytes.
+This checks linker syntax/arithmetic only; it is not an application placement audit.
+
+| Required check | Result (reviewer rerun, outside the Codex sandbox) |
+| --- | --- |
+| `scripts/check.ps1` | PASS (after the reviewer's `sim_main.c` fix: the `SYS HOST` line prints only with `--metrics`/`--memory`) |
+| `scripts/build-fw.ps1` | PASS, 0 warnings in our files, signed image **1,707,596 B**, audits pass |
+| `CC35_WIFI=0` and `LV_PROF=1 LV_TRACE=1` variants | not rerun by the reviewer |
+
+The Codex sandbox could not read the ignored pack inputs, so its own firmware
+builds stopped at the pack `.incbin`; the table above is the reviewer's rerun.
+
+Saved pre-M1 `build/m1/before-wifi1.map` parses with memmap. Its signed image
+was **1,701,832 B**, DTCM **50,721 B**, DRAM **475,301 B**, CRAM **14,072 B**,
+PSRAM reserved **8,388,608 B**. This is a saved starting artifact, not a fresh
+baseline rebuild. Generated memory-map.md tables are older.
+
+| Evidence | Before | M1 delta/result |
+| --- | ---: | --- |
+| Final signed image / RAM regions | Saved baseline above | signed 1,707,596 B (+5,764); DTCM 51,141 B; DMEM 484,565 / 520,752 B; audits pass |
+| SYS DMEM input, normal | 0 | 9224 B `.internalRAM.bss.sys`, including stack/TCB/tables/histograms/text |
+| SYS ordinary bss/data input, normal | 0 | 296 B, expected DTCM, excluding linker padding |
+| RTC extension state | 0 | +16 B ordinary bss, expected DTCM |
+| Timeline ring | 0 | +16,384 B DMEM plus small control state; trace only |
+| Existing DMA/pool/asset reservations | Existing sizes | unchanged sizes and regions |
+
+Object counts are not linked region deltas. Widened kernel counters, alignment,
+queues/mutexes and TCB changes also cost memory. Final image margin (>=64 KiB)
+and Wi-Fi DMEM margin (>=16 KiB) still need the audit. After successful linking,
+preserve each variant map and regenerate/compare with the existing tools:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/memmap.ps1 -Variant m1-wifi1 -Document
+python -B tools/memmap.py --map build/m1/before-wifi1.map --variant before --map build/fw/spi_screen.map --variant m1
+```
+
+## Exact reviewer steps
+
+After successful clean builds/audits and review/flashing by the owner, open
+COM17, 115200 8N1, no flow control. Leave physical controls untouched:
+
+```text
+LV PERF 0
+LV MEM 0
+LV SCENE fan
+LV MODE dtcm8s
+LV DEMO sweep
+SYS RESET
+SYS LOG 1000
+```
+
+Wait ten seconds, then:
+
+```text
+SYS LOG off
+SYS CPU
+SYS MEM
+SYS STATS
+LV MEM 1
+LV MEM 0
+```
+
+Expect `SYS RESET OK`, `SYS LOG OK`, then a complete `SYS t=<ms> cpu_idle=<0..100>
+fps=<n.nnn> p95_ms=<n.nnn> spi_pct=<n> heap_min=<B> ...` once a second. Off stops
+the stream. CPU prints `task=<name> id=<n> pct=<n.nn> runtime_us=<n>` for every
+task, followed by idle %, unavailable-other, residual and registry overflow.
+MEM prints static regions, live heap/pool/fragmentation/cache age, named buffers
+and each task's `stack_free_min=<B>/<size>`, ending `SYS MEM END`. Require positive
+heap/pool free, useful stack margins, nonzero stack sizes and overflow=0.
+STATS does not reset counts. LV MEM shows/hides the memory overlay.
+
+Generate local fixtures, close the serial terminal, then run the full matrix:
+
+```powershell
+python -B tools/assetpack.py testpack build/assets-test.bin
+python -B tools/assetpack.py testpack build/av.bin --av
+python -B tools/perfrun.py --port COM17 --duration 10 --warmup 1 --period 1000 --assets-pack build/assets-test.bin --av-pack build/av.bin --out build/m1/board --scenarios idle sweep realistic full-dtcm8s full-dtcm8c full-dmem16 assets av_motion av_sync_cheap wifi-upload --upload-pack build/assets-test.bin --join-credentials secrets/wifi.json
+```
+
+Only the reviewer executes board commands. Optional join delegates credentials
+to existing wifi.py before opening the capture port; subprocess output is
+discarded and failures are generic. The runner does not read/print credentials.
+Omit the join option if already joined. Omit wifi-upload and its upload/join
+options for an offline matrix. Pack changes use existing packload into volatile
+PSRAM outside measurement, with baud restored to 115200; no flashes or resets.
+Without explicit `--port` and `--out`, parsing exits before serial import/I/O.
+
+Outputs: `telemetry.csv`, Markdown summary including per-task CPU/live memory,
+and self-contained `charts.html` with scenario/metric selectors and no network
+libraries. Playback rounds duration up to whole clips (maximum 1000 loops).
+Failures attempt to stop logging and preserve captured partial data; missing clips
+and board errors fail the run. SYS fields accept additions without changing
+existing field names. HTTP uploads repeat during the window and finish the
+last bounded request before final capture.
+
+For the trace image, send `SYS TRACE on`, wait at least 3.1 seconds, then
+`SYS TRACE dump`. Save that section as `build/m1/trace.txt` and convert:
+
+```powershell
+python -B tools/tracejson.py build/m1/trace.txt build/m1/trace.json
+```
+
+Expect `TRACE BEGIN ticks_hz=125000 written=<n> retained=<min(n,2048)>`, bounded
+records and `TRACE END`. Open JSON in an existing Chrome/Perfetto viewer.
+Only board review can establish physical SPI/DAC correctness, scanout latency,
+radio contention and the remaining <1% CPU acceptance criterion.

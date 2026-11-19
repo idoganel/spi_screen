@@ -7,6 +7,11 @@
 #include "asset_http.h"
 #include "asset_runtime.h"
 #include "bringup.h"
+#if defined(SPI_TARGET_CC35)
+#include "sys_stats.h"
+#else
+#define sys_stats_http(bytes) ((void)0)
+#endif
 #include <FreeRTOS.h>
 #include <task.h>
 #include "lwip/sockets.h"
@@ -75,6 +80,7 @@ static void web_client(int socket)
     for (;;) {
         int count = lwip_recv(socket, web_input, sizeof(web_input), 0);
         if (count <= 0) { failed = 1; break; }
+        sys_stats_http((uint32_t)count);
         size_t consumed = 0;
         if (!request.ready) {
             int error = asset_http_headers(&request, web_input, (size_t)count, &consumed, ASSET_PSRAM_CAPACITY);

@@ -3,6 +3,7 @@
 #include "asset_av.h"
 #include "bringup.h"
 #include "idle.h"
+#include "sys_stats.h"
 #include "prof.h"
 #include "st7789.h"
 #if CC35_WIFI
@@ -74,9 +75,11 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
             uint32_t position = audio_i2s_position();
             error = av_player_check(&watch, &completed);
             if (error) { break; }
+            uint32_t dropped_before = av.dropped;
             int32_t due = asset_av_due(&av, next, video->frames, position);
             if (due < 0) { vTaskDelay(pdMS_TO_TICKS(1)); continue; }
             uint32_t frame = (uint32_t)due, frame_decode = 0, buffer_index = 0;
+            uint32_t frame_start = prof_cycles(), late_before = av.late;
             for (uint32_t band = 0; band < 8; ++band) {
                 asset_block_t block;
                 uint32_t begin = prof_cycles();
@@ -101,6 +104,10 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
             decode += frame_decode;
             if (frame_decode > maximum) { maximum = frame_decode; }
             if (!error) { asset_av_present(&av, frame, audio_i2s_position()); }
+            if (!error) {
+                sys_stats_video(prof_cycles_to_us(prof_cycles() - frame_start), prof_cycles_to_us(frame_decode),
+                    av.late - late_before, av.dropped - dropped_before);
+            }
             next = frame + 1U;
         }
         /* Do not cut off the last frame's audio when video decode finishes early. */

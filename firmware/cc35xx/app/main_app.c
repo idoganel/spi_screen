@@ -5,6 +5,7 @@
 #include "st7789.h"
 #include "lcd_console.h"
 #include "lvport.h"
+#include "sys_stats.h"
 #include "wifi_join.h"
 #if CC35_WIFI
 #include "wifi.h"
@@ -58,6 +59,7 @@ static void cc35_app(void *arg)
     cc35_memory_report();
     lcd_console_help();
     lvport_help();
+    if (sys_stats_start()) { cc35_console_write("ERROR SYS start\r\n"); }
     cc35_console_write("> ");
     for (;;) {
         asset_player_reset_poll();
@@ -78,6 +80,7 @@ static void cc35_app(void *arg)
                 if (overflow) { cc35_console_write("ERROR line too long\r\n"); }
                 /* Before the busy check: RESET must also work mid-upload. */
                 else if (cc35_app_is_reset(line)) { cc35_system_reset(); }
+                else if (sys_stats_command(line)) { }
                 else if (asset_player_reset_pending()) { cc35_console_write("ERROR reset pending\r\n"); }
                 else if (
 #if CC35_WIFI

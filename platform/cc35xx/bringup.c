@@ -4,10 +4,8 @@
 #include <string.h>
 #include <FreeRTOS.h>
 #include <task.h>
-#if CC35_WIFI
 #include <semphr.h>
 static SemaphoreHandle_t cc35_console_mutex;
-#endif
 #include <ti/drivers/Board.h>
 #include <ti/drivers/GPIO.h>
 #include <ti/drivers/Power.h>
@@ -47,10 +45,8 @@ void cc35_start(void (*task)(void *))
 
 void cc35_console_init(void)
 {
-#if CC35_WIFI
     cc35_console_mutex = xSemaphoreCreateMutex();
     if (!cc35_console_mutex) { cc35_fail(); }
-#endif
     if (cc35_console_reopen(115200) != 0) { cc35_fail(); }
 }
 
@@ -79,9 +75,7 @@ size_t cc35_console_read_bytes(void *bytes, size_t capacity)
 
 void cc35_console_write(const char *text)
 {
-#if CC35_WIFI
     if (cc35_console_mutex) { xSemaphoreTake(cc35_console_mutex, portMAX_DELAY); }
-#endif
     size_t remaining = strlen(text);
     while (remaining) {
         size_t n = remaining < sizeof(cc35_tx) ? remaining : sizeof(cc35_tx);
@@ -93,9 +87,7 @@ void cc35_console_write(const char *text)
         text += sent;
         remaining -= sent;
     }
-#if CC35_WIFI
     if (cc35_console_mutex) { xSemaphoreGive(cc35_console_mutex); }
-#endif
 }
 
 int cc35_console_read(uint8_t *byte)

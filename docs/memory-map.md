@@ -1,5 +1,20 @@
 # Memory map
 
+M1 validation (2026-11-18): SYS now exposes these linker reservations alongside
+live heap/pool/stack data; see [hardware-profile.md](hardware-profile.md).
+The normal SYS object adds 9,224 B dedicated DMEM input, 296 B ordinary bss/data
+expected in DTCM, and the RTC extension adds 16 B ordinary bss. Optional timeline
+storage adds 16,384 B DMEM plus control state; its drawing accumulator is omitted.
+Existing draw bands, LVGL pool, audio ring and retained-pack reservations do not
+move. All three M1 firmware configurations compile without warnings but fail at
+the existing pack `.incbin` step before linking. These are **object-only counts**,
+not final image/region deltas or audited placements. The saved pre-M1 Wi-Fi map
+(`build/m1/before-wifi1.map`, parsed by memmap) has DTCM 50,721 B, DRAM 475,301 B,
+CRAM 14,072 B and PSRAM 8,388,608 B reserved; signed image was 1,701,832 B.
+Generated tables below remain the older baseline. Regenerate with
+`scripts/memmap.ps1 -Variant m1-wifi1 -Document` after a successful build; no
+replacement table has been fabricated from unlinked objects.
+
 Date: 2026-11-18
 Commit: `81c49e7` (working tree)
 

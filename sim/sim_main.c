@@ -11,6 +11,7 @@
 #include "sim_assets_scene.h"
 #include "ui_fan.h"
 #include "input_core.h"
+#include "sys_metrics.h"
 
 #define SIM_WIDTH 240U
 #define SIM_HEIGHT 240U
@@ -28,6 +29,8 @@ typedef struct {
     ui_bench_kind_t scene;
     const char *input;
     bool print_state;
+    bool memory;
+    bool metrics;
 } sim_options_t;
 
 static uint16_t sim_frame[SIM_WIDTH * SIM_HEIGHT];
@@ -116,6 +119,11 @@ static bool sim_parse(int argc, char **argv, sim_options_t *options)
             if(!sim_parse_number(value, SIM_HEIGHT, &options->band_rows) || options->band_rows == 0) return false;
         }
         else if(strcmp(key, "--input") == 0) options->input = value;
+        else if(options->bench && (strcmp(key, "--mem") == 0 || strcmp(key, "--metrics") == 0)) {
+            if(strcmp(value, "0") && strcmp(value, "1")) return false;
+            if(!strcmp(key, "--mem")) options->memory = !strcmp(value, "1");
+            else options->metrics = !strcmp(value, "1");
+        }
         else return false;
     }
     if((options->input || options->print_state) && (!options->dump || options->scene != UI_BENCH_FAN)) return false;
@@ -248,6 +256,8 @@ static int sim_headless(const sim_options_t *options)
     lv_display_set_flush_cb(disp, sim_flush);
     lv_sysmon_hide_performance(disp);
     lv_sysmon_performance_pause(disp);
+    if(options->memory) lv_sysmon_show_memory(disp);
+    else lv_sysmon_hide_memory(disp);
     ui_bench_create(disp, options->scene);
     if(!sim_input_script(options->input)) {
         fprintf(stderr, "Invalid input script\n");
@@ -272,6 +282,9 @@ static int sim_headless(const sim_options_t *options)
             double minimum = 1.0e30;
             double maximum = 0;
             double sum = 0;
+            sys_hist_t histogram = {0};
+            sys_counter_t counter = {0};
+            LARGE_INTEGER workload_start, workload_end;
             sim_bands = 0;
             sim_bytes = 0;
 #if LV_PROF
@@ -282,6 +295,7 @@ static int sim_headless(const sim_options_t *options)
                 draw_prof_set_context(sim_prof_context);
             }
 #endif
+            QueryPerformanceCounter(&workload_start);
             for(uint32_t frame = 1; frame <= options->count; ++frame) {
                 LARGE_INTEGER start, end;
                 sim_tick = frame * SIM_STEP_MS;
@@ -291,10 +305,15 @@ static int sim_headless(const sim_options_t *options)
                 lv_refr_now(disp);
                 QueryPerformanceCounter(&end);
                 double us = (double)(end.QuadPart - start.QuadPart) * 1000000.0 / (double)frequency.QuadPart;
+                if(options->metrics) {
+                    sys_hist_add(&histogram, (uint32_t)us);
+                    (void)sys_counter_extend(&counter, (uint32_t)end.QuadPart);
+                }
                 if(us < minimum) minimum = us;
                 if(us > maximum) maximum = us;
                 sum += us;
             }
+            QueryPerformanceCounter(&workload_end);
 #if LV_PROF
             if(options->prof) {
                 draw_prof_stop();
@@ -310,6 +329,12 @@ static int sim_headless(const sim_options_t *options)
                    (unsigned long long)sim_bands, (double)sim_bands / options->count,
                    (unsigned long long)sim_bytes, (double)sim_bytes / options->count,
                    ui_demo_name(), LV_PROF);
+            /* Only on request: existing bench consumers parse a single line. */
+            if(options->metrics || options->memory) printf("SYS HOST metrics=%u mem=%u workload_us/frame=%.3f p95_us=%lu\n",
+                options->metrics, options->memory,
+                (double)(workload_end.QuadPart - workload_start.QuadPart) * 1000000.0 /
+                    (double)frequency.QuadPart / options->count,
+                (unsigned long)sys_hist_percentile(&histogram, 95));
 #if LV_PROF
             if(options->prof) {
                 char report[2048];
@@ -355,6 +380,7 @@ static int sim_window(void)
                                                    SIM_WIDTH, SIM_HEIGHT, 200, true, true);
     if(disp == NULL) return 1;
     lv_lock();
+    lv_sysmon_hide_memory(disp);
     lv_indev_t *pointer = lv_windows_acquire_pointer_indev(disp);
     lv_indev_t *keypad = lv_windows_acquire_keypad_indev(disp);
     if(pointer == NULL || keypad == NULL) {
@@ -410,7 +436,7 @@ int main(int argc, char **argv)
     if(!sim_parse(argc, argv, &options)) {
         fprintf(stderr, "Usage: spi_sim [--dump time_ms out.bmp | --bench frames | --prof frames] "
                         "[--scene fan|full] [--demo off|sweep|realistic] [--format rgb565|rgb565s] [--band-rows 1..240 (bench)] "
-                        "[--input +5,click,-1 --print-state (fan dump)]\n");
+                        "[--mem 0|1 --metrics 0|1 (bench)] [--input +5,click,-1 --print-state (fan dump)]\n");
         return 2;
     }
     ui_demo_set_profile(options.demo);

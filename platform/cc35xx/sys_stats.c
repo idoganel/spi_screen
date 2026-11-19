@@ -1,0 +1,381 @@
+#include "sys_stats.h"
+#include "sys_metrics.h"
+#include "prof.h"
+#include "bringup.h"
+#include "audio_i2s.h"
+#include "idle.h"
+#include "asset_runtime.h"
+#include <FreeRTOS.h>
+#include <task.h>
+#include <queue.h>
+#include <ti/drivers/dpl/HwiP.h>
+#include <stdio.h>
+#include <string.h>
+#include <ctype.h>
+#include <stdlib.h>
+
+#define SYS_TASKS 32U
+#define SYS_RAM __attribute__((section(".internalRAM.bss.sys"), aligned(8)))
+typedef struct { void *handle; uint32_t size, number; uint64_t base; } sys_task_t;
+static sys_task_t sys_tasks[SYS_TASKS] SYS_RAM;
+static TaskStatus_t sys_status[SYS_TASKS] SYS_RAM;
+static char sys_names[SYS_TASKS][configMAX_TASK_NAME_LEN] SYS_RAM;
+static uint32_t sys_registry_overflow;
+static StackType_t sys_stack[4096 / sizeof(StackType_t)] SYS_RAM;
+static StaticTask_t sys_task_state SYS_RAM;
+static StaticQueue_t sys_request_state, sys_reply_state;
+static uint8_t sys_request_storage[sizeof(unsigned)], sys_reply_storage[1];
+static QueueHandle_t sys_requests, sys_replies;
+static char sys_text[1024] SYS_RAM;
+static sys_hist_t sys_refresh_hist SYS_RAM, sys_video_hist SYS_RAM, sys_decode_hist SYS_RAM;
+static uint64_t sys_origin, sys_cpu_origin, sys_spi_ticks, sys_spi_start, sys_spi_bytes;
+static uint32_t sys_spi_pending, sys_spi_errors, sys_http_bytes, sys_last_refresh, sys_gap, sys_missed;
+static uint32_t sys_idle_origin, sys_period, sys_log_at, sys_late, sys_dropped;
+static uint32_t sys_pool_total, sys_pool_free, sys_pool_high, sys_pool_frag;
+static uint32_t sys_pool_at;
+static uint32_t sys_audio_underruns, sys_audio_min;
+static int sys_have_refresh;
+
+void sys_stats_task_create(void *task, uint32_t bytes)
+{
+    uintptr_t key = HwiP_disable();
+    for (unsigned i = 0; i < SYS_TASKS; ++i) {
+        if (sys_tasks[i].handle == task || !sys_tasks[i].handle) {
+            sys_tasks[i] = (sys_task_t){task, bytes, 0, 0};
+            HwiP_restore(key); return;
+        }
+    }
+    ++sys_registry_overflow;
+    HwiP_restore(key);
+}
+
+void sys_stats_refresh(uint32_t us, uint32_t now_us)
+{
+    uintptr_t key = HwiP_disable();
+    sys_hist_add(&sys_refresh_hist, us);
+    if (us > 16000) { ++sys_missed; }
+    uint32_t gap = now_us - sys_last_refresh;
+    if (sys_have_refresh && gap > sys_gap) { sys_gap = gap; }
+    sys_last_refresh = now_us; sys_have_refresh = 1;
+    HwiP_restore(key);
+}
+
+void sys_stats_video(uint32_t frame_us, uint32_t decode_us, uint32_t late, uint32_t dropped)
+{
+    uintptr_t key = HwiP_disable();
+    sys_hist_add(&sys_video_hist, frame_us); sys_hist_add(&sys_decode_hist, decode_us);
+    sys_late += late; sys_dropped += dropped;
+    HwiP_restore(key);
+}
+
+void sys_stats_pool(uint32_t total, uint32_t free_bytes, uint32_t high, uint32_t frag)
+{
+    taskENTER_CRITICAL();
+    sys_pool_total = total; sys_pool_free = free_bytes; sys_pool_high = high; sys_pool_frag = frag;
+    sys_pool_at = (uint32_t)xTaskGetTickCount();
+    taskEXIT_CRITICAL();
+}
+
+void sys_stats_spi_begin(uint32_t bytes)
+{
+    uintptr_t key = HwiP_disable();
+    sys_spi_start = prof_runtime_ticks(); sys_spi_pending = bytes;
+    HwiP_restore(key);
+    sys_trace(SYS_TRACE_DMA, 1);
+}
+void sys_stats_spi_end(int success)
+{
+    uintptr_t key = HwiP_disable();
+    if (sys_spi_pending) {
+        sys_spi_ticks += prof_runtime_ticks() - sys_spi_start;
+        if (success) { sys_spi_bytes += sys_spi_pending; }
+        sys_spi_pending = 0;
+    }
+    HwiP_restore(key);
+    sys_trace(SYS_TRACE_DMA, 0);
+}
+void sys_stats_spi_error(void)
+{
+    uintptr_t key = HwiP_disable(); ++sys_spi_errors; HwiP_restore(key);
+}
+void sys_stats_http(uint32_t bytes)
+{
+    uintptr_t key = HwiP_disable(); sys_http_bytes += bytes; HwiP_restore(key);
+}
+void sys_stats_audio(uint32_t underruns, uint32_t fill)
+{
+    uintptr_t key = HwiP_disable();
+    sys_audio_underruns += underruns;
+    if (fill < sys_audio_min) { sys_audio_min = fill; }
+    HwiP_restore(key);
+}
+
+static UBaseType_t sys_snapshot(uint64_t *now)
+{
+    /* Stack scans are only requested explicitly by CPU/MEM/RESET, never LOG. */
+    *now = prof_runtime_ticks();
+    vTaskSuspendAll();
+    UBaseType_t n = uxTaskGetSystemState(sys_status, SYS_TASKS, now);
+    for (UBaseType_t i = 0; i < n; ++i) {
+        strncpy(sys_names[i], sys_status[i].pcTaskName, configMAX_TASK_NAME_LEN - 1);
+        sys_names[i][configMAX_TASK_NAME_LEN - 1] = 0;
+    }
+    (void)xTaskResumeAll();
+    return n;
+}
+
+static void sys_reset(void)
+{
+    uint64_t now;
+    UBaseType_t n = sys_snapshot(&now);
+    if (!n) { cc35_console_write("ERROR SYS task snapshot capacity\r\n"); return; }
+    taskENTER_CRITICAL();
+    sys_cpu_origin = now;
+    for (unsigned j = 0; j < SYS_TASKS; ++j) {
+        sys_tasks[j].base = 0; sys_tasks[j].number = 0;
+        for (UBaseType_t i = 0; i < n; ++i) {
+            if (sys_tasks[j].handle == sys_status[i].xHandle) {
+                sys_tasks[j].base = sys_status[i].ulRunTimeCounter;
+                sys_tasks[j].number = sys_status[i].xTaskNumber;
+            }
+        }
+    }
+    memset(&sys_refresh_hist, 0, sizeof(sys_refresh_hist));
+    memset(&sys_video_hist, 0, sizeof(sys_video_hist));
+    memset(&sys_decode_hist, 0, sizeof(sys_decode_hist));
+    sys_origin = prof_runtime_ticks(); sys_spi_ticks = sys_spi_bytes = 0;
+    if (sys_spi_pending) { sys_spi_start = sys_origin; }
+    sys_spi_errors = sys_http_bytes = sys_missed = sys_gap = sys_late = sys_dropped = 0;
+    sys_audio_underruns = 0; sys_audio_min = AUDIO_I2S_RING;
+    sys_have_refresh = 0; sys_idle_origin = cc35_idle_ticks();
+    taskEXIT_CRITICAL();
+    cc35_console_write("SYS RESET OK\r\n");
+}
+
+static void sys_cpu(void)
+{
+    uint64_t now;
+    UBaseType_t n = sys_snapshot(&now);
+    uint64_t wall = now - sys_cpu_origin, accounted = 0;
+    if (!n) { cc35_console_write("ERROR SYS task snapshot capacity\r\n"); return; }
+    for (UBaseType_t i = 0; i < n; ++i) {
+        uint64_t base = 0;
+        for (unsigned j = 0; j < SYS_TASKS; ++j) {
+            if (sys_tasks[j].handle == sys_status[i].xHandle && sys_tasks[j].number == sys_status[i].xTaskNumber) {
+                base = sys_tasks[j].base; break;
+            }
+        }
+        uint64_t used = sys_status[i].ulRunTimeCounter - base;
+        uint32_t pct = wall ? (uint32_t)(used * 10000 / wall) : 0;
+        accounted += used;
+        snprintf(sys_text, sizeof(sys_text), "SYS CPU task=%s id=%lu pct=%lu.%02lu runtime_us=%llu\r\n",
+            sys_names[i], (unsigned long)sys_status[i].xTaskNumber,
+            (unsigned long)(pct / 100), (unsigned long)(pct % 100), (unsigned long long)(used * 8));
+        cc35_console_write(sys_text);
+    }
+    uint32_t ms = (uint32_t)((prof_runtime_ticks() - sys_origin) * 8 / 1000);
+    uint32_t idle = ms ? (uint32_t)((uint64_t)(cc35_idle_ticks() - sys_idle_origin) * 100 / ms) : 0;
+    snprintf(sys_text, sizeof(sys_text), "SYS CPU window_ms=%llu other_pct=unavailable unaccounted_us=%llu registry_overflow=%lu idle_pct=%lu\r\n",
+        (unsigned long long)(wall * 8 / 1000), (unsigned long long)(wall > accounted ? (wall - accounted) * 8 : 0),
+        (unsigned long)sys_registry_overflow, (unsigned long)(idle > 100 ? 100 : idle));
+    cc35_console_write(sys_text);
+}
+
+extern unsigned char st7789_dtcm_begin[], st7789_dtcm_end[], st7789_dtcm_alloc_end[];
+extern unsigned char st7789_dmem_begin[], st7789_dmem_end[], st7789_dmem_alloc_end[];
+extern unsigned char sys_psram_begin[], sys_psram_end[], sys_psram_reserved[];
+#if CC35_WIFI
+extern unsigned char wifi_dmem_alloc_end[];
+#endif
+static void sys_mem(void)
+{
+    uintptr_t dmem_end = (uintptr_t)st7789_dmem_alloc_end;
+#if CC35_WIFI
+    if ((uintptr_t)wifi_dmem_alloc_end > dmem_end) { dmem_end = (uintptr_t)wifi_dmem_alloc_end; }
+#endif
+    snprintf(sys_text, sizeof(sys_text), "SYS MEM DTCM static=%lu size=%lu DMEM static=%lu size=%lu PSRAM static=%lu size=%lu heap_free=%lu heap_min=%lu\r\n",
+        (unsigned long)((uintptr_t)st7789_dtcm_alloc_end - (uintptr_t)st7789_dtcm_begin),
+        (unsigned long)((uintptr_t)st7789_dtcm_end - (uintptr_t)st7789_dtcm_begin),
+        (unsigned long)(dmem_end - (uintptr_t)st7789_dmem_begin),
+        (unsigned long)((uintptr_t)st7789_dmem_end - (uintptr_t)st7789_dmem_begin),
+        (unsigned long)(uintptr_t)sys_psram_reserved,
+        (unsigned long)((uintptr_t)sys_psram_end - (uintptr_t)sys_psram_begin),
+        (unsigned long)xPortGetFreeHeapSize(), (unsigned long)xPortGetMinimumEverFreeHeapSize());
+    cc35_console_write(sys_text);
+    taskENTER_CRITICAL();
+    uint32_t total = sys_pool_total, free_bytes = sys_pool_free, high = sys_pool_high, frag = sys_pool_frag;
+    taskEXIT_CRITICAL();
+    snprintf(sys_text, sizeof(sys_text), "SYS MEM pool_total=%lu pool_used=%lu pool_high=%lu pool_frag_pct=%lu cache_age_ms=%lu\r\n",
+        (unsigned long)total, (unsigned long)(total - free_bytes), (unsigned long)high, (unsigned long)frag,
+        (unsigned long)((uint32_t)xTaskGetTickCount() - sys_pool_at));
+    cc35_console_write(sys_text);
+    snprintf(sys_text, sizeof(sys_text), "SYS MEM draw_pair_DTCM=32640 draw_pair_DMEM=32640 SPI_stage_rx_DMEM=32768 asset_frames_DMEM=86400 audio_ring_DMEM=4096 pack_PSRAM=%u retained_header_PSRAM=64\r\n", ASSET_PSRAM_CAPACITY);
+    cc35_console_write(sys_text);
+    uint64_t now;
+    UBaseType_t n = sys_snapshot(&now);
+    if (!n) { cc35_console_write("ERROR SYS task snapshot capacity\r\n"); }
+    for (UBaseType_t i = 0; i < n; ++i) {
+        uint32_t size = 0;
+        for (unsigned j = 0; j < SYS_TASKS; ++j) {
+            if (sys_tasks[j].handle == sys_status[i].xHandle) { size = sys_tasks[j].size; break; }
+        }
+        snprintf(sys_text, sizeof(sys_text), "SYS MEM task=%s stack_free_min=%lu/%lu\r\n", sys_names[i],
+            (unsigned long)(sys_status[i].usStackHighWaterMark * sizeof(StackType_t)), (unsigned long)size);
+        cc35_console_write(sys_text);
+    }
+    cc35_console_write("SYS MEM END\r\n");
+}
+
+static void sys_stats_line(void)
+{
+    sys_line_t s = {0};
+    taskENTER_CRITICAL();
+    uint64_t now = prof_runtime_ticks(), wall = now - sys_origin;
+    uint64_t spi = sys_spi_ticks + (sys_spi_pending ? now - sys_spi_start : 0);
+    s.t = (uint32_t)(wall * 8 / 1000);
+    s.cpu_idle = s.t ? (uint32_t)((uint64_t)(cc35_idle_ticks() - sys_idle_origin) * 100 / s.t) : 0;
+    if (s.cpu_idle > 100) { s.cpu_idle = 100; }
+    s.frames = sys_refresh_hist.count;
+    s.p50_us = sys_hist_percentile(&sys_refresh_hist, 50);
+    s.p95_us = sys_hist_percentile(&sys_refresh_hist, 95);
+    s.p99_us = sys_hist_percentile(&sys_refresh_hist, 99); s.max_us = sys_refresh_hist.maximum;
+    s.missed = sys_missed; s.gap_us = sys_gap;
+    s.spi_pct = wall ? (uint32_t)(spi * 100 / wall) : 0;
+    s.spi_bps = wall ? (uint32_t)(sys_spi_bytes * 125000 / wall) : 0;
+    s.spi_errors = sys_spi_errors; s.http_bytes = sys_http_bytes;
+    s.video_frames = sys_video_hist.count;
+    s.video_p50_us = sys_hist_percentile(&sys_video_hist, 50);
+    s.video_p95_us = sys_hist_percentile(&sys_video_hist, 95);
+    s.video_p99_us = sys_hist_percentile(&sys_video_hist, 99); s.video_max_us = sys_video_hist.maximum;
+    s.decode_p50_us = sys_hist_percentile(&sys_decode_hist, 50);
+    s.decode_p95_us = sys_hist_percentile(&sys_decode_hist, 95);
+    s.decode_p99_us = sys_hist_percentile(&sys_decode_hist, 99); s.decode_max_us = sys_decode_hist.maximum;
+    s.late = sys_late; s.dropped = sys_dropped;
+    s.underruns = sys_audio_underruns; s.min_ring = sys_audio_min;
+    taskEXIT_CRITICAL();
+    audio_i2s_stats_t audio; audio_i2s_stats(&audio);
+    s.i2s_running = audio.running; s.heap_min = (uint32_t)xPortGetMinimumEverFreeHeapSize();
+    if (sys_line_format(sys_text, sizeof(sys_text), &s)) { cc35_console_write(sys_text); }
+}
+
+#if LV_TRACE
+#define SYS_TRACE_ITEMS 2048U
+typedef struct { uint32_t tick; uint8_t tag, begin; uint16_t reserved; } sys_trace_item_t;
+static sys_trace_item_t sys_trace_ring[SYS_TRACE_ITEMS] SYS_RAM;
+static uint32_t sys_trace_written;
+static int sys_trace_enabled;
+static uint32_t sys_trace_at;
+void sys_trace(unsigned tag, unsigned begin)
+{
+    uintptr_t key = HwiP_disable();
+    if (sys_trace_enabled) {
+        sys_trace_ring[sys_trace_written++ % SYS_TRACE_ITEMS] =
+            (sys_trace_item_t){(uint32_t)prof_runtime_ticks(), (uint8_t)tag, (uint8_t)begin, 0};
+    }
+    HwiP_restore(key);
+}
+static void sys_trace_control(unsigned action)
+{
+    taskENTER_CRITICAL();
+    sys_trace_enabled = action == 1;
+    if (action == 1) { sys_trace_written = 0; sys_trace_at = (uint32_t)xTaskGetTickCount(); }
+    uint32_t written = sys_trace_written;
+    taskEXIT_CRITICAL();
+    if (action != 2) { cc35_console_write("SYS TRACE OK\r\n"); return; }
+    snprintf(sys_text, sizeof(sys_text), "TRACE BEGIN ticks_hz=125000 written=%lu retained=%lu\r\n",
+        (unsigned long)written, (unsigned long)(written < SYS_TRACE_ITEMS ? written : SYS_TRACE_ITEMS));
+    cc35_console_write(sys_text);
+    for (uint32_t i = written > SYS_TRACE_ITEMS ? written - SYS_TRACE_ITEMS : 0; i < written; ++i) {
+        const sys_trace_item_t *item = &sys_trace_ring[i % SYS_TRACE_ITEMS];
+        snprintf(sys_text, sizeof(sys_text), "TRACE tick=%lu tag=%u phase=%c\r\n", (unsigned long)item->tick,
+            item->tag, item->begin ? 'B' : 'E'); cc35_console_write(sys_text);
+    }
+    cc35_console_write("TRACE END\r\n");
+}
+#endif
+
+static void sys_task(void *arg)
+{
+    unsigned request;
+    uint8_t done = 1;
+    (void)arg;
+    sys_reset();
+    for (;;) {
+        if (xQueueReceive(sys_requests, &request, pdMS_TO_TICKS(50)) == pdTRUE) {
+            if (request == 0) { sys_reset(); }
+            else if (request == 1) { sys_cpu(); }
+            else if (request == 2) { sys_mem(); }
+            else if (request == 3) { sys_stats_line(); }
+#if LV_TRACE
+            else if (request >= 4 && request <= 6) { sys_trace_control(request - 4); }
+#endif
+            else { cc35_console_write("SYS LOG OK\r\n"); }
+            xQueueSend(sys_replies, &done, portMAX_DELAY);
+        }
+        uint32_t now = (uint32_t)xTaskGetTickCount();
+#if LV_TRACE
+        if (sys_trace_enabled && (uint32_t)(now - sys_trace_at) >= pdMS_TO_TICKS(3000)) {
+            taskENTER_CRITICAL(); sys_trace_enabled = 0; taskEXIT_CRITICAL();
+        }
+#endif
+        if (sys_period && (uint32_t)(now - sys_log_at) >= pdMS_TO_TICKS(sys_period)) {
+            sys_log_at = now; sys_stats_line();
+        }
+        (void)prof_runtime_ticks();
+    }
+}
+
+int sys_stats_start(void)
+{
+    sys_requests = xQueueCreateStatic(1, sizeof(unsigned), sys_request_storage, &sys_request_state);
+    sys_replies = xQueueCreateStatic(1, 1, sys_reply_storage, &sys_reply_state);
+    return !sys_requests || !sys_replies || !xTaskCreateStatic(sys_task, "sys_log",
+        sizeof(sys_stack) / sizeof(StackType_t), NULL, 0, sys_stack, &sys_task_state) ? -1 : 0;
+}
+
+int sys_stats_command(const char *line)
+{
+    char word[4][16] = {{0}}; unsigned count = 0;
+    while (isspace((unsigned char)*line)) { ++line; }
+    if (toupper((unsigned char)line[0]) != 'S' || toupper((unsigned char)line[1]) != 'Y' ||
+        toupper((unsigned char)line[2]) != 'S' || (line[3] && !isspace((unsigned char)line[3]))) { return 0; }
+    int bad = 0;
+    while (*line && count < 4) {
+        unsigned n = 0;
+        while (isspace((unsigned char)*line)) { ++line; }
+        if (!*line) { break; }
+        while (*line && !isspace((unsigned char)*line)) {
+            if (n < 15) { word[count][n++] = (char)toupper((unsigned char)*line); }
+            else { bad = 1; }
+            ++line;
+        }
+        ++count;
+    }
+    unsigned request = 99;
+    if (!bad && count == 2) {
+        const char *names[] = {"RESET", "CPU", "MEM", "STATS"};
+        for (unsigned i = 0; i < 4; ++i) { if (!strcmp(word[1], names[i])) { request = i; } }
+    }
+    if (!bad && count == 3 && !strcmp(word[1], "LOG")) {
+        char *end; unsigned long period = strtoul(word[2], &end, 10);
+        if (!strcmp(word[2], "OFF")) { period = 0; end = word[2] + strlen(word[2]); }
+        if (!*end && (!strcmp(word[2], "OFF") || (period >= 250 && period <= 60000)) &&
+            (!strcmp(word[2], "OFF") || isdigit((unsigned char)word[2][0]))) {
+            sys_period = (uint32_t)period; sys_log_at = (uint32_t)xTaskGetTickCount(); request = 7;
+        }
+    }
+#if LV_TRACE
+    if (!bad && count == 3 && !strcmp(word[1], "TRACE")) {
+        if (!strcmp(word[2], "OFF")) { request = 4; }
+        if (!strcmp(word[2], "ON")) { request = 5; }
+        if (!strcmp(word[2], "DUMP")) { request = 6; }
+    }
+#endif
+    if (request == 99 || !sys_requests) {
+        cc35_console_write("ERROR SYS RESET|CPU|MEM|STATS|LOG <250..60000|off>; TRACE on|off|dump requires LV_PROF=1 LV_TRACE=1\r\n");
+    } else {
+        uint8_t done;
+        xQueueSend(sys_requests, &request, portMAX_DELAY); xQueueReceive(sys_replies, &done, portMAX_DELAY);
+    }
+    return 1;
+}

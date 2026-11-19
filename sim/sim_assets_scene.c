@@ -165,6 +165,7 @@ int sim_assets_scene_main(int argc, char **argv)
             lv_display_set_flush_cb(display, sim_assets_scene_flush);
         }
         lv_sysmon_hide_performance(display); lv_sysmon_performance_pause(display);
+        lv_sysmon_hide_memory(display);
         ok = ui_assets_create(display, &source) == 0;
         lv_unlock();
     }

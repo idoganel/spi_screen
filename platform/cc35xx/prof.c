@@ -1,6 +1,18 @@
 #include <FreeRTOS.h>
 #include <task.h>
 #include "prof.h"
+#include "sys_metrics.h"
+#include <ti/drivers/dpl/HwiP.h>
+#include <ti/drivers/dpl/TimestampP.h>
+
+static sys_counter_t prof_runtime_counter;
+uint64_t prof_runtime_ticks(void)
+{
+    uintptr_t key = HwiP_disable();
+    uint64_t result = sys_counter_extend(&prof_runtime_counter, TimestampP_getNative32());
+    HwiP_restore(key);
+    return result;
+}
 
 static uint32_t prof_measured_hz;
 static uint32_t prof_active_source;

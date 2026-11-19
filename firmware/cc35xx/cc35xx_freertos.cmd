@@ -55,6 +55,14 @@ st7789_dtcm_begin = start(TCM_DRAM_NON_SECURE);
 st7789_dtcm_end = end(TCM_DRAM_NON_SECURE);
 st7789_dmem_begin = start(DRAM);
 st7789_dmem_end = end(DRAM);
+sys_psram_begin = start(PSRAM);
+sys_psram_end = end(PSRAM);
+/* All PSRAM is reserved: scratch, retained header/pack, and optional heap. */
+#if CC35_WIFI
+sys_psram_reserved = sys_psram_scratch_size + sys_psram_header_size + sys_psram_pack_size + sys_psram_heap_size;
+#else
+sys_psram_reserved = sys_psram_scratch_size + sys_psram_header_size + sys_psram_pack_size;
+#endif
 /* Ordered groups below export actual extents for the runtime MEM command. */
 SECTIONS
 {
@@ -79,7 +87,7 @@ SECTIONS
     .TI.ramfunc : {} load=FLASH, run=CRAM, table(BINIT)
     .asset_save_request : {} > ASSET_HANDOFF, type = NOINIT, ALIGN(32)
 #if CC35_WIFI
-    .externalRAM.rtos_heap : { *(.bss.ucHeap) } > 0x607b0000, ALIGN(32)
+    .externalRAM.rtos_heap : { *(.bss.ucHeap) } > 0x607b0000, ALIGN(32), RUN_SIZE(sys_psram_heap_size)
     .wifi_ram : {
         wifi*.obj(.bss* .data* .COMMON*)
         web.obj(.bss* .data*)
@@ -118,9 +126,9 @@ SECTIONS
      * are NOINIT: no load image, no zero-init or copy record, nothing in the C
      * runtime touches them (tools/fw_audit.py checks the map). The 64-byte header
      * comes first, the pack follows it. */
-    .psram_boot_scratch : { . += 4096; } > 0x60000000, type = NOLOAD
-    .asset_psram_hdr : {} > 0x60001000, type = NOINIT, ALIGN(32)
-    .asset_psram : {} > 0x60001040, type = NOINIT, ALIGN(32)
+    .psram_boot_scratch : { . += 4096; } > 0x60000000, type = NOLOAD, RUN_SIZE(sys_psram_scratch_size)
+    .asset_psram_hdr : {} > 0x60001000, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_header_size)
+    .asset_psram : {} > 0x60001040, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_pack_size)
     .externalRAM : > PSRAM
     .externalRAM.bss : > PSRAM
     .externalRAM.data : > PSRAM

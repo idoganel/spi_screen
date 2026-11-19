@@ -25,6 +25,7 @@ int main(void)
     lv_display_set_buffers(display, bands, NULL, sizeof(bands), LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, ui_test_flush);
     lv_sysmon_hide_performance(display); lv_sysmon_performance_pause(display);
+    lv_sysmon_hide_memory(display);
     ui_assets_source_t source = {0};
     source.id = "timer"; source.frames = 90; source.fps_num = 30; source.fps_den = 1;
     source.provide = ui_test_provide;

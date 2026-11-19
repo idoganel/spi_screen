@@ -1,6 +1,7 @@
 #include "st7789.h"
 #include "bringup.h"
 #include "prof.h"
+#include "sys_stats.h"
 #include <ti/drivers/GPIO.h>
 #include <ti/drivers/SPI.h>
 #include <ti/drivers/Power.h>
@@ -98,7 +99,7 @@ static st7789_memory_t st7789_memory(const void *buffer, size_t bytes)
 static void st7789_callback(SPI_Handle handle, SPI_Transaction *transaction)
 {
     (void)handle;
-    (void)transaction;
+    sys_stats_spi_end(transaction->status == SPI_TRANSFER_COMPLETED && transaction->count == st7789_async.frames);
     /* SDK SemaphoreP_post omits an ISR yield. That would add up to a tick
      * per band; request PendSV now, after the driver's SWI callback exits. */
     if (HwiP_inISR()) {
@@ -112,6 +113,7 @@ static void st7789_callback(SPI_Handle handle, SPI_Transaction *transaction)
 
 static int st7789_error(void)
 {
+    sys_stats_spi_error();
     st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_ERROR);
     st7789_remaining = 0;
     st7789_ready = 0;
@@ -133,7 +135,9 @@ static int st7789_start(const void *buffer, size_t bytes)
     transaction->rxBuf = st7789_rx;
     st7789_async.frames = transaction->count;
     st7789_async.active = 1;
+    sys_stats_spi_begin((uint32_t)bytes);
     if (!SPI_transfer(st7789_spi, transaction)) {
+        sys_stats_spi_end(0);
         st7789_async.active = 0;
         return st7789_error();
     }

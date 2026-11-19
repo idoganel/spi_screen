@@ -115,6 +115,7 @@ static int sim_asset_scene(sim_asset_t *state, int window)
         lv_display_set_flush_cb(state->display, sim_asset_capture);
     }
     lv_sysmon_hide_performance(state->display);
+    lv_sysmon_hide_memory(state->display);
     lv_sysmon_performance_pause(state->display);
     lv_obj_t *screen = lv_display_get_screen_active(state->display);
     lv_obj_remove_style_all(screen);

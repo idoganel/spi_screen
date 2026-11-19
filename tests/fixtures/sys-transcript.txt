@@ -1,0 +1,7 @@
+> SYS LOG 1000
+SYS LOG OK
+SYS t=1000 cpu_idle=42 fps=61.000 p95_ms=12.000 spi_pct=18 heap_min=135000 frames=61 missed=0 gap_us=18000 video_p95_us=0 decode_p95_us=0 late=0 dropped=0 underruns=0 min_ring=4 http_bytes=0
+> INPUT
+STATE speed=25 mode=1 heat=1 focus=speed demo=sweep
+SYS t=2000 cpu_idle=43 fps=61.500 p95_ms=13.000 spi_pct=19 heap_min=134000 frames=123 missed=1 gap_us=19000 video_p95_us=0 decode_p95_us=0 late=0 dropped=0 underruns=0 min_ring=4 http_bytes=1464598 future_field=7
+SYS LOG OK

@@ -12,6 +12,7 @@
 #include "lvport.h"
 #include "prof.h"
 #include "idle.h"
+#include "sys_stats.h"
 #include "st7789.h"
 #include "ui_assets.h"
 #if CC35_WIFI
@@ -240,6 +241,7 @@ static int asset_player_play(const char *id, uint32_t loops)
             /* Yield pack ownership at a frame boundary before an HTTP upload. */
             if (asset_service_upload_pending()) { goto playback_done; }
 #endif
+            uint32_t frame_start = prof_cycles();
             asset_playback_frame_t stats;
             if (asset_playback_frame(&video, &pipeline, &io, &stats)) { ++errors; }
             wait += stats.wait; decode += stats.decode;
@@ -250,6 +252,8 @@ static int asset_player_play(const char *id, uint32_t loops)
             uint32_t now = prof_cycles();
             clock += (uint32_t)(now - previous); previous = now;
             uint64_t deadline = asset_frame_deadline(frames, e.fps_num, e.fps_den);
+            sys_stats_video(prof_cycles_to_us(prof_cycles() - frame_start),
+                prof_cycles_to_us(stats.decode), asset_player_us(clock) > deadline, 0);
             if (asset_player_us(clock) > deadline) { ++late; }
             while (asset_player_us(clock) < deadline) {
                 uint64_t remaining = deadline - asset_player_us(clock);

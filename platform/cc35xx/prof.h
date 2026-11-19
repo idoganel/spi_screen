@@ -14,5 +14,8 @@ uint32_t prof_systick_cycles(void);
 uint32_t prof_source(void);
 uint32_t prof_cycles_to_us(uint32_t delta);
 uint32_t prof_hz(void);
+/* Interrupt-safe RTC time in 8 us units, extended under a short IRQ mask.
+ * Sample at least once per 9.54 h (scheduler switches and SYS service do so). */
+uint64_t prof_runtime_ticks(void);
 
 #endif

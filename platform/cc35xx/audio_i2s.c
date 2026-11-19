@@ -1,6 +1,11 @@
 /* I2SWFF3 pin/clock/queue ownership and bounded drain adapted from doom_cc35.
  * No mixer: sources generate one packed PCM16 stereo transaction at a time. */
 #include "audio_i2s.h"
+#if defined(SPI_TARGET_CC35)
+#include "sys_stats.h"
+#else
+#define sys_stats_audio(underruns, fill) ((void)0)
+#endif
 #include "bringup.h"
 #include "prof.h"
 #include "ti_drivers_config.h"
@@ -56,7 +61,7 @@ static void audio_i2s_wake(void)
 static void audio_i2s_error(I2S_Handle handle, int_fast16_t status, I2S_Transaction *tx)
 {
     (void)handle; (void)status; (void)tx;
-    if (audio.stats.running) { ++audio.stats.errors; ++audio.stats.underruns; audio.fault = 1; audio_i2s_wake(); }
+    if (audio.stats.running) { ++audio.stats.errors; ++audio.stats.underruns; sys_stats_audio(1, AUDIO_I2S_RING); audio.fault = 1; audio_i2s_wake(); }
 }
 static void audio_i2s_written(I2S_Handle handle, int_fast16_t status, I2S_Transaction *tx)
 {
@@ -75,8 +80,9 @@ static void audio_i2s_written(I2S_Handle handle, int_fast16_t status, I2S_Transa
         }
         if (audio.queued) { --audio.queued; }
         if (audio.queued < audio.stats.min_fill) { audio.stats.min_fill = audio.queued; }
+        sys_stats_audio(0, audio.queued);
     }
-    if (status == I2S_ALL_TRANSACTIONS_SUCCESS) { ++audio.stats.underruns; audio.fault = 1; }
+    if (status == I2S_ALL_TRANSACTIONS_SUCCESS) { ++audio.stats.underruns; sys_stats_audio(1, AUDIO_I2S_RING); audio.fault = 1; }
     audio_i2s_wake();
 }
 uint32_t audio_i2s_position(void)
@@ -176,7 +182,7 @@ static void audio_i2s_service(void)
     if (!audio.wanted) { (void)audio_i2s_drain_done(); return; }
     uint32_t now = audio_i2s_ms();
     if (audio.stats.running && !audio.fault && now - audio.progress_ms > 100) {
-        ++audio.stats.underruns; audio.fault = 1;
+        ++audio.stats.underruns; sys_stats_audio(1, AUDIO_I2S_RING); audio.fault = 1;
     }
     if (audio.fault && audio.wanted && !audio.recovering) {
         /* A retry succeeds only when DMA confirms a new completion. Fault /

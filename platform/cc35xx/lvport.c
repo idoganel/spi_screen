@@ -9,6 +9,7 @@
 #include "ui_demo.h"
 #include "draw_prof.h"
 #include "idle.h"
+#include "sys_stats.h"
 #include "asset_player.h"
 #include "ui_assets.h"
 #include "input_lvgl.h"
@@ -42,7 +43,7 @@ static uint32_t lvport_errors, lvport_window_start, lvport_render_start;
 static uint32_t lvport_window_errors;
 static uint32_t lvport_idle_start;
 static uint64_t lvport_callback_cycles, lvport_render_callbacks;
-#if LV_PROF
+#if LV_PROF && !LV_TRACE
 static draw_prof_state_t lvport_profile __attribute__((section(".internalRAM.bss.lvprof")));
 static uint32_t lvport_prof_clock(void)
 {
@@ -68,12 +69,14 @@ static void lvport_error(void)
 
 static void lvport_wait(lv_display_t *disp)
 {
+    sys_trace(SYS_TRACE_WAIT, 1);
     uint32_t start = prof_cycles();
     (void)disp;
     if (st7789_wait() != 0) { lvport_error(); }
     uint32_t elapsed = prof_cycles() - start;
     lvport_counts.wait += elapsed;
     lvport_callback_cycles += elapsed;
+    sys_trace(SYS_TRACE_WAIT, 0);
     /* lv_refr.c clears flushing after this callback returns. Do not signal
      * flush_ready here: the callback itself is the completion contract. */
 }
@@ -87,6 +90,7 @@ static void lvport_drain(void)
 
 static void lvport_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *pixels)
 {
+    sys_trace(SYS_TRACE_FLUSH, 1);
     uint32_t start = prof_cycles();
     unsigned width = (unsigned)lv_area_get_width(area);
     unsigned height = (unsigned)lv_area_get_height(area);
@@ -111,11 +115,13 @@ static void lvport_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *pix
     ++lvport_counts.bands;
     lvport_counts.bytes += n * 2;
     lvport_callback_cycles += prof_cycles() - start;
+    sys_trace(SYS_TRACE_FLUSH, 0);
 }
 
 static void lvport_render_event(lv_event_t *event)
 {
     if (lv_event_get_code(event) == LV_EVENT_RENDER_START) {
+        sys_trace(SYS_TRACE_RENDER, 1);
         lvport_render_start = prof_cycles();
         lvport_render_callbacks = lvport_callback_cycles;
     } else if (lv_event_get_code(event) == LV_EVENT_RENDER_READY) {
@@ -123,6 +129,7 @@ static void lvport_render_event(lv_event_t *event)
         uint64_t callbacks = lvport_callback_cycles - lvport_render_callbacks;
         if (delta >= callbacks) { lvport_counts.render += delta - callbacks; }
         ++lvport_counts.frames;
+        sys_trace(SYS_TRACE_RENDER, 0);
     }
 }
 
@@ -170,6 +177,8 @@ static void lvport_scene_create(void)
 
 static void lvport_frame(uint32_t scene_ms)
 {
+    uint32_t frames_before = lvport_counts.frames;
+    sys_trace(SYS_TRACE_REFRESH, 1);
     uint32_t start = prof_cycles();
     uint64_t waits = lvport_counts.wait;
     if ((unsigned)lvport_scene != 2) { ui_bench_step(scene_ms); }
@@ -177,6 +186,10 @@ static void lvport_frame(uint32_t scene_ms)
     lv_refr_now(lvport_display);
     lvport_drain();
     uint32_t delta = prof_cycles() - start;
+    if (lvport_counts.frames != frames_before) {
+        sys_stats_refresh(prof_cycles_to_us(delta), (uint32_t)(prof_runtime_ticks() * 8));
+    }
+    sys_trace(SYS_TRACE_REFRESH, 0);
     uint64_t blocked = lvport_counts.wait - waits;
     if (delta >= blocked) { lvport_counts.busy += delta - blocked; }
     if (lvport_recover) {
@@ -319,12 +332,18 @@ static void lvport_execute(const lvport_request_t *r)
             lv_sysmon_hide_performance(lvport_display); lv_sysmon_performance_pause(lvport_display);
         }
         lvport_reset_counts(); break;
+    case LVPORT_MEM:
+        if (r->value) { lv_sysmon_show_memory(lvport_display); }
+        else { lv_sysmon_hide_memory(lvport_display); }
+        lvport_reset_counts(); break;
     case LVPORT_BENCH: lvport_bench(r->value); break;
     case LVPORT_DEMO:
         ui_demo_set_profile((ui_demo_profile_t)r->value);
         lvport_scene_create(); lvport_reset_counts(); break;
     case LVPORT_PROF:
-#if LV_PROF
+#if LV_TRACE
+        strcpy(lvport_response, "ERROR LV PROF unavailable in timeline build; use SYS TRACE on|dump\r\n");
+#elif LV_PROF
         if(lvport_paused) { strcpy(lvport_response, "ERROR LV RESUME before LV PROF\r\n"); break; }
         lv_sysmon_hide_performance(lvport_display);
         lv_sysmon_performance_pause(lvport_display);
@@ -379,6 +398,7 @@ static void lvport_task(void *arg)
     lvport_set_mode(lvport_mode);
     lv_sysmon_hide_performance(lvport_display);
     lv_sysmon_performance_pause(lvport_display);
+    lv_sysmon_hide_memory(lvport_display);
     ui_bench_create(lvport_display, UI_BENCH_FAN);
     if(input_lvgl_start() != 0) {
         strcpy(lvport_response, "ERROR input initialization\r\n");
@@ -391,7 +411,15 @@ static void lvport_task(void *arg)
         lvport_modes[lvport_mode].name, (unsigned)LV_MEM_SIZE, LVPORT_STACK_BYTES);
     lvport_ready = 1;
     xQueueSend(lvport_replies, &done, portMAX_DELAY);
+    uint32_t memory_at = lvport_tick() - 1000;
     for (;;) {
+        if ((uint32_t)(lvport_tick() - memory_at) >= 1000) {
+            lv_mem_monitor_t memory;
+            lv_mem_monitor(&memory);
+            sys_stats_pool((uint32_t)memory.total_size, (uint32_t)memory.free_size,
+                (uint32_t)memory.max_used, memory.frag_pct);
+            memory_at = lvport_tick();
+        }
         if (xQueueReceive(lvport_requests, &request, pdMS_TO_TICKS(1)) == pdTRUE) {
             lvport_execute(&request);
             xQueueSend(lvport_replies, &done, portMAX_DELAY);
@@ -460,7 +488,8 @@ void lvport_help(void)
 {
     asset_player_help();
     cc35_console_write("LV STATS | LV MODE dtcm8s|dtcm8c|dmem16 | LV SCENE fan|full|assets\r\n"
-        "LV PERF 0|1 | LV PAUSE | LV RESUME | LV BENCH [seconds=5,1..60]\r\n"
+        "LV PERF 0|1 | LV MEM 0|1 | LV PAUSE | LV RESUME | LV BENCH [seconds=5,1..60]\r\n"
+        "SYS RESET | SYS CPU | SYS MEM | SYS STATS | SYS LOG <250..60000|off>\r\n"
         "LV PROF [seconds=5,1..60] | LV DEMO off|sweep|realistic\r\n"
         "INPUT [+1..1000|-1..1000|CLICK|LONG] (alone: input and setpoint state)\r\n");
 }

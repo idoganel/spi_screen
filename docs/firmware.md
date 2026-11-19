@@ -1,5 +1,14 @@
 # F2/F2b firmware: built, host-measured; board confirmation pending
 
+M1 adds independent `SYS RESET|CPU|MEM|STATS`, low-priority `SYS LOG <ms>|off`,
+optional `LV MEM 0|1`, and a diagnostic transport timeline. See
+[hardware-profile.md](hardware-profile.md) for definitions, validation limits,
+scenario runner, budgets and exact reviewer steps. Normal SYS statistics do
+not reset or change the existing LV/ASSET report fields. `LV_PROF=1 LV_TRACE=1`
+selects the timeline instead of the drawing accumulator; normal profiling
+remains `LV_PROF=1`. M1's firmware link/sign/audit and host simulator suite are
+currently blocked as documented there; no new board result is claimed.
+
 P2 adds a single persistent pack slot; its [layout and exact reviewer procedure](assets.md#p2-flash-persistence)
 supersede historical A2/A3 slot sizes and `src=flash` labels below. Both Wi-Fi
 and offline builds now embed `build/assets-short.bin` (62,358 B). The signed

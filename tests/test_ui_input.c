@@ -44,6 +44,7 @@ int main(void)
     lv_display_set_flush_cb(display, test_flush);
     lv_obj_add_event_cb(lv_display_get_screen_active(display), test_key_event, LV_EVENT_KEY, NULL);
     lv_sysmon_hide_performance(display);
+    lv_sysmon_hide_memory(display);
     lv_sysmon_performance_pause(display);
     ui_bench_create(display, UI_BENCH_FAN);
     CHECK(input_lvgl_start() == 0);
