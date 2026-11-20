@@ -225,6 +225,7 @@ Do not treat an offline build as a hardware measurement.
   - `LCD DMA PRIO lcd` (`PRIOCFG=0x08010001`: CH0 first, CH1 second, at most 8 blocks) removed it: in 120 s of 1 MB/s UDP with LVGL running, 0 cancels and 0 timeouts over about 7,100 jobs, against 4 cancels and a latch with priority off.
   - Wi-Fi stayed healthy: `rx_failed=0`, and 27 pack uploads at 689 KB/s.
   - M1d makes it the default and runs the 10-minute acceptance.
+  - Proposed root fix: TX-only LCD DMA, so there is no RX to overflow ([software-limitations.md](software-limitations.md) #6).
 - **Side notes:**
   - The SDK starts both SPI channels with `remainingBytesBurst=true`, which driverlib documents as HIF-only (`dma.h:244-258`).
   - Firmware monitor-mode watchpoints are not available on CC35xx: `DAUTHSTATUS=0xaa` without the debug token; `DEMCR.SDME=1` with it.

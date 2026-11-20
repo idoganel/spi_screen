@@ -25,6 +25,7 @@ LVGL display proof of concept for a custom dryer fan: TI CC35xx (LP-EM-CC35X1ET,
 9. **Antivirus-friendly tooling:** the owner's antivirus (Bitdefender) flags bursts of generated inline PowerShell. Prefer your patch/edit tool for file edits. Run builds and tests through the plain scripts (`scripts/*.ps1` via `-File`, `cmake`, `ctest`). Don't put large C blocks or Win32 API calls inside shell command lines. If a command is blocked with `Access is denied`, report it, don't retry variants.
    - **Never copy or rename an executable and run the copy** (e.g. `Copy-Item spi_sim.exe before.exe; before.exe ...`). Bitdefender kills and quarantines it (happened in F3, 2026-11-17). For before/after comparisons, run the normal build first and save its *output* (text/BMP) before changing code, or build the reference into a separate CMake build directory through the normal toolchain; run only executables produced in place by the build.
 10. **Chip-limits log:** when the CC35xx silicon or SDK limits a design or forces a workaround that is not already in doom_cc35 `docs/chip-limits.md`, add an entry to `docs/chip-limits.md` here (scenario, limit, cost, what we did, evidence).
+11. **SDK workaround log:** whenever code changes, wraps, bypasses or works around TI SDK behaviour (driver register pokes, symbol renames, replaced SDK calls, generated-file overrides), add or update its entry in `docs/software-limitations.md` (SDK behaviour, what we do, where, why, upgrade check).
 
 ## Environment
 
