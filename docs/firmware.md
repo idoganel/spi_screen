@@ -1,5 +1,24 @@
 # F2/F2b firmware: built, host-measured; board confirmation pending
 
+M1c adds opt-in `CC35_DMA_TRACE=1` (default 0, combinable with
+`CC35_FLASH_RADIO_TEST=1`), a bounded Non-secure DWT/DebugMon abort tracer and
+the independent `LCD DMA TRACE [clear]`, `LCD DMA STATUS`,
+`LCD DMA PRIO off|lcd|status`, and `LCD TIMEOUTS FIRST` commands. Priority
+stays at its boot value until explicitly changed; `off` restores that exact
+value. First and last timeout contexts survive display reinitialization.
+Default callback counters distinguish SDK failed/canceled completions from
+M1b's local cancel. See [M1c mechanism, source inventory and reviewer steps](m1c-dma-abort.md)
+for register sources, availability/self-test status, comparator allocation,
+priority effects on HIF, probe fallback and interpretation limits.
+
+M1c validation is **incomplete**: the full host check encountered existing
+assetpack failures (including WinError 5 during pack publication), and the
+firmware asset assembly cannot read `build/assets-short.bin` in this session.
+No successful link/sign/audit, new final sizes or flashable tracer image are
+claimed. The retained map/signed artifacts may still describe M1b. See
+`docs/memory-map.md` for current validation evidence rather than the historical
+successful M1b numbers below.
+
 M1b adds a bounded LCD DMA completion watchdog and `LCD STATS` / `LCD TIMEOUTS`.
 Both commands print lifetime `count`, `recovered`, `latched`, `consecutive`
 counters plus the last pre-cancel SPI/DMA/job/HIF snapshot, even if the display

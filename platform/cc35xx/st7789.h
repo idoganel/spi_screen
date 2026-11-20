@@ -19,6 +19,10 @@ typedef struct { uint32_t windows_cmd, windows_continued; } st7789_window_stats_
 st7789_window_stats_t st7789_window_stats(void);
 void st7789_window_stats_reset(void);
 void st7789_timeouts(st7789_recovery_t *state, st7789_snapshot_t *snapshot);
+void st7789_timeouts_first(st7789_recovery_t *state, st7789_snapshot_t *snapshot);
+void st7789_dma_status(st7789_dma_status_t *status);
+/* mode: -1 status only, 0 exact boot value, 1 bounded LCD priority. */
+void st7789_dma_priority(int mode, st7789_dma_priority_t *priority);
 int st7789_timeout_latched(void);
 void st7789_timeout_rearm(void);
 int st7789_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h);

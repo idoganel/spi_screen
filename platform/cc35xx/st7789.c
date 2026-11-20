@@ -45,6 +45,9 @@ static st7789_window_stats_t st7789_windows;
 static int st7789_ready;
 static st7789_recovery_t st7789_recovery;
 static st7789_snapshot_t st7789_snapshot;
+static st7789_snapshot_t st7789_first_snapshot;
+static st7789_dma_status_t st7789_callback_status;
+static st7789_dma_priority_t st7789_priority;
 static int st7789_quiesce_failed;
 static uint16_t st7789_job_x, st7789_job_y, st7789_job_w, st7789_job_h;
 
@@ -84,6 +87,35 @@ void st7789_timeouts(st7789_recovery_t *state, st7789_snapshot_t *snapshot)
     HwiP_restore(key);
 }
 
+void st7789_timeouts_first(st7789_recovery_t *state, st7789_snapshot_t *snapshot)
+{
+    uintptr_t key = HwiP_disable();
+    *state = st7789_recovery;
+    *snapshot = st7789_first_snapshot;
+    HwiP_restore(key);
+}
+
+void st7789_dma_status(st7789_dma_status_t *status)
+{
+    uintptr_t key = HwiP_disable();
+    *status = st7789_callback_status;
+    HwiP_restore(key);
+}
+
+void st7789_dma_priority(int mode, st7789_dma_priority_t *priority)
+{
+    uintptr_t key = HwiP_disable();
+    if (st7789_priority.ready) {
+        if (mode == 0 || mode == 1) {
+            HWREG(HOST_DMA_TGT_BASE + 0x18u) = st7789_dma_priority_value(
+                st7789_priority.boot, st7789_priority.tx, st7789_priority.rx, mode);
+        }
+        st7789_priority.current = HWREG(HOST_DMA_TGT_BASE + 0x18u);
+    }
+    *priority = st7789_priority;
+    HwiP_restore(key);
+}
+
 int st7789_timeout_latched(void) { return (int)st7789_recovery.latched; }
 void st7789_timeout_rearm(void)
 {
@@ -102,6 +134,9 @@ static uint32_t st7789_read_register(uint32_t address, void *context)
  * transaction. SDK cancel spins on DMA RUN/BUSY and resets SPI0 even for SPI1.
  * Keep list/constraint semantics from SDK cancel+swiFxn, but reset our IP only.
  * Caller masks IRQs, rechecks the semaphore and snapshots before entering. */
+#if CC35_DMA_TRACE
+__attribute__((noinline, section(".st7789_cancel_trace")))
+#endif
 static int st7789_cancel(void)
 {
     const SPIWFF3DMA_HWAttrs *attrs = st7789_spi->hwAttrs;
@@ -212,6 +247,14 @@ static st7789_memory_t st7789_memory(const void *buffer, size_t bytes)
 static void st7789_callback(SPI_Handle handle, SPI_Transaction *transaction)
 {
     (void)handle;
+    switch (transaction->status) {
+    case SPI_TRANSFER_COMPLETED: ++st7789_callback_status.completed; break;
+    case SPI_TRANSFER_FAILED: ++st7789_callback_status.failed; break;
+    case SPI_TRANSFER_CANCELED: ++st7789_callback_status.canceled; break;
+    case SPI_TRANSFER_CSN_DEASSERT: ++st7789_callback_status.csn_deassert; break;
+    default: ++st7789_callback_status.other; break;
+    }
+    if (transaction->count < st7789_async.frames) { ++st7789_callback_status.short_count; }
     sys_stats_spi_end(transaction->status == SPI_TRANSFER_COMPLETED && transaction->count == st7789_async.frames);
     /* SDK SemaphoreP_post omits an ISR yield. That would add up to a tick
      * per band; request PendSV now, after the driver's SWI callback exits. */
@@ -309,6 +352,14 @@ int st7789_wait(void)
 #if CC35_WIFI
                 wifi_hif_snapshot(&st7789_snapshot.hif);
 #endif
+#if CC35_DMA_TRACE
+                st7789_dma_trace_get(&st7789_snapshot.trace, 0);
+                if (st7789_snapshot.trace.ring.have_foreign) {
+                    st7789_snapshot.foreign_age_us = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U) -
+                        st7789_snapshot.trace.ring.last_foreign_us;
+                }
+#endif
+                st7789_snapshot_keep_first(&st7789_first_snapshot, &st7789_snapshot, st7789_recovery.timeouts);
                 int quiesced = st7789_cancel();
                 st7789_quiesce_failed = !quiesced;
                 int latch = st7789_recovery_timeout(&st7789_recovery, quiesced);
@@ -470,6 +521,15 @@ static int st7789_open(uint32_t hz, unsigned bits)
         return -1;
     }
     attrs = st7789_spi->hwAttrs;
+    if (!st7789_priority.ready) {
+        st7789_priority.boot = st7789_priority.current = HWREG(HOST_DMA_TGT_BASE + 0x18u);
+        st7789_priority.tx = attrs->txDmaChannel;
+        st7789_priority.rx = attrs->rxDmaChannel;
+        st7789_priority.ready = 1;
+    }
+#if CC35_DMA_TRACE
+    st7789_dma_trace_init(attrs->txDmaChannel, attrs->rxDmaChannel, attrs->baseAddr, &st7789_async.active);
+#endif
     ClockP_getCpuFreq(&cpu);
     /* Read configured registers, not object->bitRate (the requested rate).
      * SDK initHw uses CPU/2 as the CC35xx SPI functional clock. */

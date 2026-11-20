@@ -12,7 +12,8 @@ void lcd_console_help(void)
     cc35_console_write("HELP | MEM | LCD INIT | LCD TEST | LCD FILL <rgb565hex>\r\n"
         "LCD SRC dmem16|dtcm8|dtcm8c | LCD BENCH [frames=30,1..1000]\r\n"
         "LCD RAW [frames=30,1..1000]\r\n"
-        "LCD COUNTERS RESET | LCD STATS | LCD TIMEOUTS\r\n"
+        "LCD COUNTERS RESET | LCD STATS | LCD TIMEOUTS [FIRST]\r\n"
+        "LCD DMA TRACE [clear] | LCD DMA STATUS | LCD DMA PRIO off|lcd|status\r\n"
         "LCD MADCTL <hex> | LCD INVERT 0|1 | LCD OFFSET <x> <y>\r\n"
         "LCD SPEED <hz=100000..40000000>\r\n"
         "LCD HZ <hz> (alias of SPEED)\r\n");
@@ -23,7 +24,7 @@ void lcd_console_help(void)
 
 int lcd_console_diagnostics(const char *line)
 {
-    char command[24];
+    char command[40];
     unsigned used = 0;
     while (isspace((unsigned char)*line)) { ++line; }
     while (*line && used + 1 < sizeof(command)) {
@@ -31,14 +32,55 @@ int lcd_console_diagnostics(const char *line)
     }
     command[used] = 0;
     while (used && isspace((unsigned char)command[used - 1])) { command[--used] = 0; }
-    if (*line || (strcmp(command, "LCD STATS") && strcmp(command, "LCD TIMEOUTS"))) { return 0; }
+    if (*line) { return 0; }
+    char text[384];
+    if (!strcmp(command, "LCD DMA STATUS")) {
+        st7789_dma_status_t status;
+        st7789_dma_status(&status);
+        snprintf(text, sizeof(text), "LCD DMA STATUS completed=%lu failed=%lu canceled=%lu csn_deassert=%lu other=%lu short=%lu\r\n",
+            (unsigned long)status.completed, (unsigned long)status.failed, (unsigned long)status.canceled,
+            (unsigned long)status.csn_deassert, (unsigned long)status.other, (unsigned long)status.short_count);
+        cc35_console_write(text);
+        return 1;
+    }
+    if (!strcmp(command, "LCD DMA TRACE") || !strcmp(command, "LCD DMA TRACE CLEAR")) {
+#if CC35_DMA_TRACE
+        static st7789_dma_trace_t trace;
+        st7789_dma_trace_get(&trace, !strcmp(command, "LCD DMA TRACE CLEAR"));
+        for (unsigned row = 0; row <= trace.ring.count; ++row) {
+            if (st7789_dma_trace_format(text, sizeof(text), row, &trace)) { cc35_console_write(text); }
+        }
+#else
+        cc35_console_write("LCD DMA TRACE enabled=0 comparators=0/0 C_DEBUGEN=unread MON_EN=unread starts=0 aborts=0 foreign=0 reason=build-disabled\r\n");
+#endif
+        return 1;
+    }
+    int mode = !strcmp(command, "LCD DMA PRIO LCD") ? 1 : !strcmp(command, "LCD DMA PRIO OFF") ? 0 : -1;
+    if (mode >= 0 || !strcmp(command, "LCD DMA PRIO STATUS")) {
+        st7789_dma_priority_t priority;
+        st7789_dma_priority(mode, &priority);
+        snprintf(text, sizeof(text), "LCD DMA PRIO ready=%lu boot=%08lx current=%08lx tx=%lu rx=%lu "
+            "enable=%lu first=%lu second=%lu maxblocks=%lu\r\n",
+            (unsigned long)priority.ready, (unsigned long)priority.boot, (unsigned long)priority.current,
+            (unsigned long)priority.tx, (unsigned long)priority.rx, (unsigned long)(priority.current & 1u),
+            (unsigned long)((priority.current >> 8) & 15u), (unsigned long)((priority.current >> 16) & 15u),
+            (unsigned long)((priority.current >> 24) & 31u));
+        cc35_console_write(text);
+        return 1;
+    }
+    int first = !strcmp(command, "LCD TIMEOUTS FIRST");
+    if (strcmp(command, "LCD STATS") && strcmp(command, "LCD TIMEOUTS") && !first) { return 0; }
     /* Console-owned copies: never format/UART-write under an IRQ mask, and
      * never ask LVGL to pause just to inspect a failed display. */
     static st7789_snapshot_t snapshot;
     st7789_recovery_t state;
-    char text[384];
-    st7789_timeouts(&state, &snapshot);
+    if (first) { st7789_timeouts_first(&state, &snapshot); }
+    else { st7789_timeouts(&state, &snapshot); }
+    if (first) { cc35_console_write("LCD TIMEOUTS FIRST (lifetime counters, first job/registers)\r\n"); }
     unsigned rows = state.timeouts ? ST7789_DIAG_REGS + 3 : 1;
+#if CC35_DMA_TRACE
+    if (state.timeouts) { rows += 2u + snapshot.trace.ring.count; }
+#endif
     for (unsigned row = 0; row < rows; ++row) {
         if (st7789_snapshot_format(text, sizeof(text), row, &state, &snapshot)) { cc35_console_write(text); }
     }

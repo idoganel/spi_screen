@@ -14,11 +14,35 @@ static int test_ready = 1;
 static uint16_t test_color;
 static lcd_test_source_t test_source;
 static char test_output[1024];
+#if CC35_DMA_TRACE
+static int test_trace_cleared;
+void st7789_dma_trace_get(st7789_dma_trace_t *trace, int clear)
+{
+    *trace = (st7789_dma_trace_t){0};
+    trace->enabled = trace->mon_en = trace->self_test = 1;
+    trace->available = trace->used = 4;
+    st7789_dma_event_t event = {0};
+    event.address = 0x41a01010; event.sta = 0x402;
+    st7789_dma_record(&trace->ring, &event, ST7789_DMA_FOREIGN);
+    test_trace_cleared = clear;
+}
+#endif
 void st7789_timeouts(st7789_recovery_t *state, st7789_snapshot_t *snapshot)
 {
     *state = (st7789_recovery_t){0}; *snapshot = (st7789_snapshot_t){0};
 }
 void st7789_timeout_rearm(void) { }
+void st7789_timeouts_first(st7789_recovery_t *state, st7789_snapshot_t *snapshot)
+{
+    st7789_timeouts(state, snapshot);
+}
+void st7789_dma_status(st7789_dma_status_t *status) { *status = (st7789_dma_status_t){12, 1, 2, 3, 4, 5}; }
+void st7789_dma_priority(int mode, st7789_dma_priority_t *priority)
+{
+    static uint32_t current = 0x1f0f0f00;
+    if (mode >= 0) { current = st7789_dma_priority_value(0x1f0f0f00, 4, 5, mode); }
+    *priority = (st7789_dma_priority_t){0x1f0f0f00, current, 4, 5, 1};
+}
 
 void cc35_console_write(const char *text)
 {
@@ -62,6 +86,27 @@ int main(void)
     CHECK(strstr(test_output, "LCD TIMEOUTS count=0 recovered=0 latched=0"));
     test_command("LCD STATS", 1);
     CHECK(strstr(test_output, "LCD TIMEOUTS count=0"));
+    test_command("LCD TIMEOUTS FIRST", 1);
+    CHECK(strstr(test_output, "FIRST"));
+    test_command("LCD DMA TRACE", 1);
+#if CC35_DMA_TRACE
+    CHECK(strstr(test_output, "enabled=1") && strstr(test_output, "kind=ABORT") && !test_trace_cleared);
+#else
+    CHECK(strstr(test_output, "enabled=0") && strstr(test_output, "build-disabled"));
+#endif
+    test_command("LCD DMA TRACE CLEAR", 1);
+#if CC35_DMA_TRACE
+    CHECK(test_trace_cleared);
+#endif
+    test_command("LCD DMA STATUS", 1);
+    CHECK(strstr(test_output, "completed=12 failed=1 canceled=2 csn_deassert=3 other=4 short=5"));
+    test_command("LCD DMA PRIO LCD", 1);
+    CHECK(strstr(test_output, "current=08050401"));
+    test_command("LCD DMA PRIO STATUS", 1);
+    CHECK(strstr(test_output, "current=08050401"));
+    test_command("LCD DMA PRIO OFF", 1);
+    CHECK(strstr(test_output, "current=1f0f0f00"));
+    CHECK(!test_calls);
     test_ready = 1;
     test_command("help", 1);
     CHECK(strstr(test_output, "LCD SRC") && strstr(test_output, "LCD OFFSET"));
@@ -99,6 +144,8 @@ int main(void)
     CHECK(test_panel.y_offset == 80);
     before = test_calls;
     test_command("lcd src garbage", 0);
+    test_command("lcd dma trace clear extra", 0);
+    test_command("lcd dma prio unknown", 0);
     test_command("lcd bench 1001", 0);
     test_command("lcd raw 1001", 0);
     test_command("lcd raw 1 extra", 0);

@@ -17,6 +17,13 @@ ifeq ($(filter $(CC35_WIFI),0 1),)
 $(error CC35_WIFI must be 0 or 1)
 endif
 CC35_FLASH_RADIO_TEST ?= 0
+CC35_DMA_TRACE ?= 0
+ifneq ($(words $(CC35_DMA_TRACE)),1)
+$(error CC35_DMA_TRACE must be 0 or 1)
+endif
+ifeq ($(filter $(CC35_DMA_TRACE),0 1),)
+$(error CC35_DMA_TRACE must be 0 or 1)
+endif
 CC35_WIFI_BOUNCE_CPU ?= 1
 ifneq ($(words $(CC35_FLASH_RADIO_TEST)),1)
 $(error CC35_FLASH_RADIO_TEST must be 0 or 1)
@@ -74,7 +81,7 @@ ifeq ($(filter $(LV_PROF),0 1),)
 $(error LV_PROF must be 0 or 1)
 endif
 CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
-    -DCC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) -DCC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) \
+    -DCC35_DMA_TRACE=$(CC35_DMA_TRACE) -DCC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) -DCC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) \
     -include "$(REPO_DIR)/platform/cc35xx/idle.h" \
     -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
     -DSPI_TARGET_CC35=1 -DCC35_WIFI=$(CC35_WIFI) -DCC35_ENCODER=$(CC35_ENCODER) -DLV_PROF=$(LV_PROF) -DLV_TRACE=$(LV_TRACE) -I"$(REPO_DIR)/common" -DLV_CONF_PATH=\"$(REPO_DIR)/config/lv_conf.h\" \
@@ -129,7 +136,7 @@ all: configure
 	$(MAKE) -C "$(BUILD_DIR)" -f "$(FW_DIR)/makefile" compile
 	$(MAKE) -C "$(BUILD_DIR)" -f "$(FW_DIR)/makefile" images
 configure:
-	@echo CC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) CC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) CC35_WIFI=$(CC35_WIFI)
+	@echo CC35_DMA_TRACE=$(CC35_DMA_TRACE) CC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) CC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) CC35_WIFI=$(CC35_WIFI)
 	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)"
 	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/configure-wifi.ps1" -Wifi $(CC35_WIFI)
 	$(SYSCFG_CMD) --output "$(BUILD_DIR)/syscfg" "$(BUILD_DIR)/spi_screen.syscfg"
@@ -147,7 +154,7 @@ $(foreach source,$(SOURCES),$(eval $(call C_RULE,$(source))))
 compile: $(OBJECTS)
 	$(CC) -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 -Wl,-u,_c_int00 $(filter-out $(BUILD_DIR)/lvgl_%,$(OBJECTS)) "$(BUILD_DIR)/lvgl_link.cmd" \
         -L"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" -L"$(BUILD_DIR)/syscfg" \
-        $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) "$(FW_DIR)/cc35xx_freertos.cmd" \
+        $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) -Wl,--define=CC35_DMA_TRACE=$(CC35_DMA_TRACE) "$(FW_DIR)/cc35xx_freertos.cmd" \
         -Wl,-m,"$(BUILD_DIR)/spi_screen.map" -Wl,--rom_model -Wl,--warn_sections \
         -L"$(TICLANG_ARMCOMPILER)/lib" -llibc.a -o "$(BUILD_DIR)/spi_screen.out"
 images:

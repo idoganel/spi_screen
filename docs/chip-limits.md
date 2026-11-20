@@ -205,21 +205,27 @@ Do not treat an offline build as a hardware measurement.
 - **Evidence:** `docs/flash-radio.md` board results; DONE lines in the 2026-11-20 review logs.
 - **Wish:** an erase-suspend or interrupt-friendly erase in `XMEMWFF3`, and a documented answer on whether the wireless core reads external flash at runtime.
 
-## 9. LCD SPI DMA jobs get aborted mid-transfer under heavy Wi-Fi receive (cause under investigation)
+## 9. LCD SPI RX DMA starves behind HIF; the SDK cancels the LCD job on RX overflow
 
-- **When / task:** 2026-11-20, M1b (first seen in M1 perfrun 2026-11-19).
-- **Scenario:** LVGL streams bands over SPI1 DMA (TX plus the SDK's dummy RX channel) while Wi-Fi receives about 0.7-1 MB/s (pack upload or UDP).
+- **When / task:** 2026-11-20, M1b and M1c (first seen in M1 perfrun 2026-11-19).
+- **Scenario:** LVGL streams bands over SPI1 DMA (TX, plus the SDK's RX channel into a DMEM buffer) while Wi-Fi receives about 0.7-1 MB/s (pack upload or UDP).
 - **Limit:**
-  - Within seconds, an LCD job stops with both host DMA channels in HWEVENT=2 ("aborted by SW"), about 2.3 KB of 16 KB left, and no bus error.
-  - The SPI is idle with empty FIFOs, and the completion never arrives.
-  - It reproduces on the pre-F4 A5c image, so the cause is not the F4 command path.
-  - **The SDK SPI cancel did not do this.** An RX overflow would run `SPIWFF3DMA_hwiFxn`'s cancel (`SPIWFF3DMA.c:378-388`, `838-1000`). That cancel clears DMACR, disables every SPI interrupt and reinitializes the SPI. In the snapshot DMACR=0x101 and IMASK=0x181 are untouched, and RIS has no RXOVF. So the RXOVF hypothesis (reviewer, M1b) is contradicted by its own evidence.
-  - TX and RX stopped together (2,322 and 2,323 bytes left), with the SPI still configured. Something issued ABORT to both channels, or put them in the abort state, without going through the SPI driver.
-  - Possible writers: `DMAWFF3_disableChannel` (UART2, PDM, SDIO, SPI), inline driverlib/ROM code, prebuilt Wi-Fi libraries, or a non-CPU master. This is unproven; M1c traces it.
-  - Side notes: DMA priority is disabled (`PRIOCFG` bit 0 = 0), and the SDK starts both SPI channels with `remainingBytesBurst=true`, which driverlib documents as HIF-only (`dma.h:244-258`).
+  - The host DMA arbitrates channels 0/1 (LCD) and 11 (HIF) with priority disabled (`PRIOCFG=0x1f0f0f00`, bit 0 = 0).
+  - While the Wi-Fi `transport` task runs `wifi_hif_read`, the LCD RX request can go unserved for longer than the SPI RX FIFO covers (about 1.6 us at 40 MHz, 8-bit). TX keeps clocking what is already in its FIFO, so RX overflows.
+  - `SPIWFF3DMA_hwiFxn` treats RXOVF as fatal: it marks the job FAILED and runs `SPIWFF3DMA_transferCancel` (`SPIWFF3DMA.c:378-388`), which ABORTs both channels.
+  - The FAILED callback arrives after the 20 ms M1b deadline (why the SWI is that late is not decomposed).
+- **Evidence (M1c, `docs/m1c-dma-abort.md`):**
+  - A probe DWT watch that halts only on ABORT writes caught `IRQ 5 -> HwiP_dispatch -> SPIWFF3DMA_hwiFxn -> SPIWFF3DMA_transferCancel -> DMAWFF3_disableChannel`, interrupting `transport` in `wifi_hif_read`.
+  - `LCD DMA STATUS failed` equals `LCD TIMEOUTS count` (7/7 and 4/4).
+  - A reviewer note on 2026-11-20 said the snapshot ruled this out (DMACR/IMASK still set). That was wrong: the snapshot follows the cancel's final `initHw`.
 - **Cost:**
   - Before M1b: a permanent hang of the LVGL and console tasks.
-  - After M1b: bounded recovery. 5 timeouts in 60 s at 1 MB/s; the 5th latched the display off.
-- **What we did:** M1b bounds the wait, snapshots SPI and DMA registers, and recovers. M1c traces who aborts the channels, with a write watchpoint on the channels' command registers; M1d fixes it.
-- **Evidence:** `LCD TIMEOUTS` snapshot 2026-11-20 (CH0/CH1 STA=0x402, TSTA remaining 0x0912/0x0913, SPI RIS=0x70, DMACR=0x101); probe halt in the same state; the A5c bisect image hung the same way.
-- **Wish:** an SPI DMA mode that doesn't need an RX drain for write-only peripherals, or documented DMA priority settings that coexist with HIF.
+  - After M1b: bounded recovery. 4-5 cancels per minute at 1 MB/s; two in a row latch the display off.
+- **What we did:**
+  - `LCD DMA PRIO lcd` (`PRIOCFG=0x08010001`: CH0 first, CH1 second, at most 8 blocks) removed it: in 120 s of 1 MB/s UDP with LVGL running, 0 cancels and 0 timeouts over about 7,100 jobs, against 4 cancels and a latch with priority off.
+  - Wi-Fi stayed healthy: `rx_failed=0`, and 27 pack uploads at 689 KB/s.
+  - M1d makes it the default and runs the 10-minute acceptance.
+- **Side notes:**
+  - The SDK starts both SPI channels with `remainingBytesBurst=true`, which driverlib documents as HIF-only (`dma.h:244-258`).
+  - Firmware monitor-mode watchpoints are not available on CC35xx: `DAUTHSTATUS=0xaa` without the debug token; `DEMCR.SDME=1` with it.
+- **Wish:** an SPI DMA mode that doesn't need an RX drain for write-only peripherals, and documented DMA priority guidance for HIF coexistence.

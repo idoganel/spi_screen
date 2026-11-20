@@ -70,6 +70,11 @@ SECTIONS
         .reserved: { . += 0x2000; } (NOLOAD)
         .resetVecs: {} PALIGN(4)
     } > FLASH_INT_VEC
+#if CC35_DMA_TRACE
+    /* A complete function range, including cold blocks/epilogue, for the
+     * imprecise data-watchpoint PC classifier. No labels inside optimized C. */
+    .st7789_cancel_trace : {} > FLASH PALIGN(4), RUN_START(st7789_cancel_pc_begin), RUN_END(st7789_cancel_pc_end)
+#endif
     .text : > FLASH PALIGN(4)
     .text.__TI : { *(.text.__TI*) } > FLASH PALIGN(4)
     .const : > FLASH PALIGN(4)

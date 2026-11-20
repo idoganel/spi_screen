@@ -1,5 +1,21 @@
 # Memory map
 
+M1c (2026-11-20, reviewer builds; Codex's sandbox could not read the
+ignored asset inputs, so it could not link). All three builds pass with 0
+warnings and every audit. Against M1b HEAD (signed 1,710,476 B, DTCM
+51,621 B, DMEM 484,541 B):
+
+| M1c variant | Signed bytes (delta) | DTCM used (delta) | DMEM used (delta) |
+|---|---|---|---|
+| Default | 1,711,596 (+1,120) | 51,881 (+260) | 484,541 (0) |
+| `CC35_DMA_TRACE=1` | 1,714,104 (+3,628) | 55,333 (+3,712; 10,202 free) | 484,541 (0) |
+| Trace + `CC35_FLASH_RADIO_TEST=1` | 1,719,388 | 55,389 | 498,373 (FR1 stress buffers) |
+
+The default image's growth is the callback-status counters, the first-timeout
+snapshot copy and the `LCD DMA` console commands. The trace build adds three
+trace-sized snapshots (first, last, console copy) in DTCM. The generated
+tables below remain M1b's; no placement changed.
+
 M1b current validation (2026-11-20): the default firmware now builds, signs and
 passes all placement/size audits with zero warnings. Generated tables below
 were refreshed with `scripts/memmap.ps1 -Variant m1b-default -Document` from

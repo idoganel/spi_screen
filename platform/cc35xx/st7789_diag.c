@@ -55,6 +55,11 @@ void st7789_snapshot_capture(st7789_snapshot_t *s, st7789_reg_read_t read, void 
     }
 }
 
+void st7789_snapshot_keep_first(st7789_snapshot_t *first, const st7789_snapshot_t *last, uint32_t prior_timeouts)
+{
+    if (!prior_timeouts) { *first = *last; }
+}
+
 size_t st7789_snapshot_format(char *out, size_t capacity, unsigned row,
     const st7789_recovery_t *r, const st7789_snapshot_t *s)
 {
@@ -86,6 +91,16 @@ size_t st7789_snapshot_format(char *out, size_t capacity, unsigned row,
             (unsigned long)s->hif.hif_errors, (unsigned long)s->hif.hif_active,
             (unsigned long)s->hif.hif_start_us, (unsigned long)s->hif.hif_max_us,
             (unsigned long)s->hif.hif_last_error);
-    } else { return 0; }
+    }
+#if CC35_DMA_TRACE
+    else if (row == ST7789_DIAG_REGS + 3) {
+        n = snprintf(out, capacity, "LCD TIMEOUT foreign_valid=%lu foreign_age_us=%lu\r\n",
+            (unsigned long)s->trace.ring.have_foreign, (unsigned long)s->foreign_age_us);
+    } else {
+        return st7789_dma_trace_format(out, capacity, row - ST7789_DIAG_REGS - 4, &s->trace);
+    }
+#else
+    else { return 0; }
+#endif
     return n > 0 && (size_t)n < capacity ? (size_t)n : 0;
 }

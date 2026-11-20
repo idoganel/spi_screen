@@ -13,6 +13,19 @@ static SPIWFF3DMA_Object test_object;
 /* Deliberately use channels other than 0/1 to prove we use HWAttrs. */
 static const SPIWFF3DMA_HWAttrs test_attrs = {SPI1_BASE, 4, 5, 30, 0, 0, 0, 0, 0, 0, 0, 0};
 static SPI_Config test_spi = {&test_object, &test_attrs};
+#if CC35_DMA_TRACE
+void st7789_dma_trace_init(unsigned tx, unsigned rx, uint32_t base, const volatile int *active)
+{
+    CHECK(tx == 4 && rx == 5 && base == SPI1_BASE && active == &st7789_async.active);
+}
+void st7789_dma_trace_get(st7789_dma_trace_t *trace, int clear)
+{
+    CHECK(!clear);
+    *trace = (st7789_dma_trace_t){0};
+    trace->enabled = trace->ring.foreign = trace->ring.have_foreign = 1;
+    trace->ring.last_foreign_us = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U) - 123;
+}
+#endif
 
 uint32_t *test_register(uint32_t address)
 {
@@ -88,6 +101,9 @@ static void test_setup(void)
     memset(test_regs, 0, sizeof(test_regs)); test_reg_count = 0;
     memset(&test_object, 0, sizeof(test_object)); memset(&st7789_async, 0, sizeof(st7789_async));
     st7789_recovery = (st7789_recovery_t){0}; st7789_snapshot = (st7789_snapshot_t){0};
+    st7789_first_snapshot = (st7789_snapshot_t){0};
+    st7789_callback_status = (st7789_dma_status_t){0};
+    st7789_priority = (st7789_dma_priority_t){0};
     st7789_quiesce_failed = 0; test_abort_stuck = test_reset_stuck = 0;
     test_constraints = test_errors = test_end_calls = test_reads = test_resets = 0;
     test_complete = test_race = 0; st7789_ready = 1;
@@ -120,6 +136,11 @@ int main(void)
     CHECK(st7789_snapshot.regs[0] == 0x181 && st7789_snapshot.regs[1] == 0x70 && st7789_snapshot.regs[3] == 0x101);
     CHECK(st7789_snapshot.tx_channel == 4 && st7789_snapshot.rx_channel == 5 && st7789_snapshot.hif.hif_reads == 73);
     CHECK(st7789_snapshot.width == 240 && st7789_snapshot.height == 34 && st7789_snapshot.elapsed_us == 22000);
+    CHECK(st7789_first_snapshot.elapsed_us == 22000);
+#if CC35_DMA_TRACE
+    CHECK(st7789_snapshot.foreign_age_us == 123 && st7789_snapshot.trace.ring.foreign == 1);
+    CHECK(st7789_first_snapshot.foreign_age_us == 123);
+#endif
     CHECK(!HWREG(SPI1_BASE + SPI_O_DMACR) && test_clear_mask == ((1u << 4) | (1u << 5)));
     CHECK(HWREG(HOST_DMA_TGT_BASE + 4 * DMA_CH_OFFSET + HOST_DMA_O_CH0TCTL2) == DMA_CMD_INIT);
     CHECK(HWREG(HOST_DMA_TGT_BASE + 5 * DMA_CH_OFFSET + HOST_DMA_O_CH0TCTL2) == DMA_CMD_INIT);
@@ -130,11 +151,13 @@ int main(void)
     CHECK(st7789_snapshot_format(text, sizeof(text), 17, &st7789_recovery, &st7789_snapshot));
     CHECK(strstr(text, "CH4 STA addr=41a05000"));
     CHECK(!st7789_snapshot_format(tiny, sizeof(tiny), 0, &st7789_recovery, &st7789_snapshot));
-    CHECK(!st7789_snapshot_format(text, sizeof(text), 31, &st7789_recovery, &st7789_snapshot));
+    CHECK(!st7789_snapshot_format(text, sizeof(text), 45, &st7789_recovery, &st7789_snapshot));
     CHECK(st7789_set_window(0, 34, 240, 34) == 0);
+    HWREG(SPI1_BASE + SPI_O_RIS) = 0x71;
     CHECK(st7789_windows.windows_cmd == 2 && st7789_windows.windows_continued == 0);
     test_job(); CHECK(st7789_wait() == -1 && !st7789_current_panel() && st7789_timeout_latched());
     CHECK(st7789_recovery.timeouts == 2 && st7789_recovery.recovered == 1);
+    CHECK(st7789_first_snapshot.regs[1] == 0x70 && st7789_snapshot.regs[1] == 0x71);
     CHECK(st7789_init(&st7789_panel_240x240) == -1);
     st7789_timeout_rearm(); CHECK(!st7789_timeout_latched());
     test_setup(); test_job(); CHECK(st7789_wait() == -1);
@@ -156,6 +179,26 @@ int main(void)
     test_setup(); test_job();
     HWREG(HOST_DMA_TGT_BASE + 4 * DMA_CH_OFFSET + HOST_DMA_O_CH0TSTA) = HOST_DMA_CH0TSTA_STA_M;
     CHECK(st7789_wait() == -1 && st7789_timeout_latched() && test_reads < 1200);
+    test_setup();
+    st7789_async.frames = 12;
+    int statuses[] = {SPI_TRANSFER_COMPLETED, SPI_TRANSFER_FAILED, SPI_TRANSFER_CANCELED,
+        SPI_TRANSFER_CSN_DEASSERT, SPI_TRANSFER_STARTED, 99};
+    for (unsigned i = 0; i < sizeof(statuses) / sizeof(statuses[0]); ++i) {
+        st7789_async.transaction.status = statuses[i];
+        st7789_async.transaction.count = i & 1u ? 11 : 12;
+        st7789_callback(&test_spi, &st7789_async.transaction);
+    }
+    st7789_dma_status_t status;
+    st7789_dma_status(&status);
+    CHECK(status.completed == 1 && status.failed == 1 && status.canceled == 1 && status.csn_deassert == 1);
+    CHECK(status.other == 2 && status.short_count == 3);
+    HWREG(HOST_DMA_TGT_BASE + 0x18u) = 0x1f0f0f00;
+    CHECK(st7789_open(40000000, 8) == 0);
+    st7789_dma_priority_t priority;
+    st7789_dma_priority(1, &priority);
+    CHECK(priority.tx == 4 && priority.rx == 5 && priority.current == 0x08050401);
+    st7789_dma_priority(0, &priority);
+    CHECK(priority.current == 0x1f0f0f00 && priority.boot == priority.current);
     puts("LCD timeout, pre-cancel snapshot, late callback, recovery/latch and bounded abort/reset passed");
     return 0;
 }
