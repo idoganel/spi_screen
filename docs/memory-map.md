@@ -45,18 +45,15 @@ signed-slot headroom 90,416 B. The test's dedicated 13,824 B DMEM input stays
 in `.internalRAM.bss.flash_stress`; DMA buffers stay internal. No coexistence
 or performance verdict is inferred from a successful offline build.
 
-FR1 offline validation (2026-11-20): default, test/CPU-bounce and test/stock-HIF
-were attempted sequentially in `build/fw`. All encounter the existing asset
-`.incbin` failure before link/sign/audit. The map and signed image still dated
-2026-11-18 are **not FR1 artifacts**. `scripts/memmap.ps1 -Variant pre-FR1-stale`
-was run only to identify that reference; generated tables remain unchanged
-rather than publishing stale data as a successful FR1 build.
+FR1 reviewer builds (2026-11-20, `scripts/build-fw.ps1`, audits pass, 0 warnings):
 
-| FR1 variant | Fresh DMEM used/free vs default | Fresh DTCM vs default | Fresh signed bytes vs default |
-|---|---|---|---|
-| Default (test=0, bounce=1) | Unavailable: no new map | Unavailable | Unavailable |
-| Test (test=1, bounce=1) | Unavailable: no new map | Unavailable | Unavailable |
-| Test (test=1, bounce=0) | Unavailable: no new map | Unavailable | Unavailable |
+| FR1 variant (FR1 commit, before M1b) | DMEM free | Signed bytes |
+|---|---:|---:|
+| Default (test=0, bounce=1) | 36,211 B | 1,707,692 |
+| Test (test=1, bounce=1) | 22,379 B | 1,713,136 |
+| Test (test=1, bounce=0) | not recorded | 1,713,168 |
+
+After M1b the test image (bounce=1) is 1,715,920 signed bytes.
 
 `tiarmobjdump -h build/fw/flash_stress.obj` reports the test owner's dedicated
 DMEM input as **13,824 B** (`.internalRAM.bss.flash_stress`, stock test object).
@@ -73,13 +70,7 @@ Object counts do not establish final DMEM free >=16 KiB, alignment overhead,
 signed fit, or stack high-water. The stress placement audit enforces the static
 margin when linking works; SYS MEM must establish runtime stack margins.
 
-Final `scripts/test-fr1.ps1 -FirmwareObjects` compiled all changed target paths
-with both bounce settings and **zero warnings**. This bypasses only the failing
-asset embedding/link step and does not count as a signed-image audit. Full host
-check passed 26/28 before final small core/test additions; two existing ffmpeg
-pack tests failed (including access-denied rename). The new adapter test and
-final host sources still need a successful host build after the denied SDK
-lookup is resolved; blocked operations were not retried.
+Host check: 29/29 plus 9/9 firmware-helper tests pass on the reviewer machine.
 
 After resolving the pre-existing embedding blocker, rebuild all three variants,
 save each map/log before the next sequential build, compare them with memmap,

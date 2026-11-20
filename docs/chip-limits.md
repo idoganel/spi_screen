@@ -186,3 +186,38 @@ Do not treat an offline build as a hardware measurement.
   Wi-Fi join (start audio after the join, or stop it before joining).
 - **Wish:** documented I2S abort/reset and a Wi-Fi join path that cannot
   starve audio beyond its ring depth.
+
+## 8. Flash writes work with the radio up; each sector erase masks interrupts for 26-46 ms
+
+- **When / task:** 2026-11-20, FR1 board matrix (board #2X).
+- **Scenario:** decide whether doom #7 ("no flash writes while the radio runs") still holds, so that saves no longer need a reset.
+- **Limit:**
+  - No coexistence failure was found: about 4,800 sector erase/program/verify cycles plus 6,720 reads with the radio joined and under 1 MB/s receive load gave 0 data errors, 0 driver errors, no disconnects and 0 HIF errors, on both HIF paths.
+  - The limit is latency. `XMEMWFF3_erase` holds `HwiP_disable()` for each whole sector erase (`XMEMWFF3.c:1321-1331`): 26-31 ms on average, at most 46 ms measured with LVGL paused.
+  - With the stock SDK HIF (secure uDMA), flash calls also wait behind Wi-Fi jobs for up to 280 ms.
+- **Cost:**
+  - Every erase freezes LVGL for up to about 65 ms.
+  - Audio (46 ms I2S ring) survived a full pass, but the worst erase is at the ring's margin.
+- **What we did:**
+  - Measured it with the opt-in `FLASH STRESS` build (`docs/flash-radio.md`).
+  - Kept the CPU-bounce HIF.
+  - Production stays boot-only until M1c fixes the LCD DMA loss and an A/V + upload + stress run passes.
+- **Evidence:** `docs/flash-radio.md` board results; DONE lines in the 2026-11-20 review logs.
+- **Wish:** an erase-suspend or interrupt-friendly erase in `XMEMWFF3`, and a documented answer on whether the wireless core reads external flash at runtime.
+
+## 9. LCD SPI DMA jobs get aborted mid-transfer under heavy Wi-Fi receive (cause under investigation)
+
+- **When / task:** 2026-11-20, M1b (first seen in M1 perfrun 2026-11-19).
+- **Scenario:** LVGL streams bands over SPI1 DMA (TX plus the SDK's dummy RX channel) while Wi-Fi receives about 0.7-1 MB/s (pack upload or UDP).
+- **Limit:**
+  - Within seconds, an LCD job stops with both host DMA channels in HWEVENT=2 ("aborted by SW"), about 2.3 KB of 16 KB left, and no bus error.
+  - The SPI is idle with empty FIFOs, and the completion never arrives.
+  - It reproduces on the pre-F4 A5c image, so the cause is not the F4 command path.
+  - Leading hypothesis: the dummy RX channel loses DMA arbitration to HIF channel 11 (priority disabled, `PRIOCFG` bit 0 = 0). The RX FIFO overflows, and `SPIWFF3DMA_hwiFxn` handles RXOVF by cancelling the transfer (`SPIWFF3DMA.c:378-388`).
+  - The SDK also starts both SPI channels with `remainingBytesBurst=true`, which driverlib documents as HIF-only (`dma.h:244-258`).
+- **Cost:**
+  - Before M1b: a permanent hang of the LVGL and console tasks.
+  - After M1b: bounded recovery. 5 timeouts in 60 s at 1 MB/s; the 5th latched the display off.
+- **What we did:** M1b bounds the wait, snapshots SPI and DMA registers, and recovers. M1c will test the RXOVF hypothesis and fix it (TX-only DMA or LCD DMA priority).
+- **Evidence:** `LCD TIMEOUTS` snapshot 2026-11-20 (CH0/CH1 STA=0x402, TSTA remaining 0x0912/0x0913, SPI RIS=0x70, DMACR=0x101); probe halt in the same state; the A5c bisect image hung the same way.
+- **Wish:** an SPI DMA mode that doesn't need an RX drain for write-only peripherals, or documented DMA priority settings that coexist with HIF.

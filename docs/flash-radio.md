@@ -4,7 +4,7 @@ This is an opt-in destructive experiment on board #2X, not a relaxation of P2's
 production policy. The default `CC35_FLASH_RADIO_TEST=0` image has no stress
 command, task, buffers or runtime flash handle. Its SAVE/ERASE handoff and
 one-way boot write window are unchanged. No hardware was used for implementation.
-All measurements and the final safety decision below belong to the reviewer.
+Board results and the verdict are at the end of this file.
 
 ## Question and source evidence
 
@@ -237,17 +237,20 @@ After DONE, wait for the traffic tool's summary, then use `FLASH STRESS STATUS`,
 During a run exercise STATUS and STOP once in a separate short preliminary run;
 STOP must yield DONE with `stopped=1` and no partial next-sector erase.
 
-| Row | Traffic command (in second terminal) | Console test | Reviewer result: correctness; timings; traffic; A/V/UART |
-|---|---|---|---|
-| 1 idle, joined | No radioload process | `FLASH STRESS 20` | Pending |
-| 2 status | `python -B tools/radioload.py <IP> --duration 900 --csv build/fr1-row2.csv` | `FLASH STRESS 20` | Pending |
-| 3 status + RX | `python -B tools/radioload.py <IP> --duration 900 --upload build/fr1-av.bin --ping --csv build/fr1-row3.csv` | `FLASH STRESS 20` | Pending |
-| 4 row 3 + A/V | Same as row 3, `--csv build/fr1-row4.csv` | `FLASH STRESS 20`, wait for start, then `ASSET PLAY av_motion 100` | Pending; see overlap limitation below |
-| 5a gap 20 | Same as row 3, `--csv build/fr1-row5a.csv` | `FLASH STRESS 20 320 20 256` | Pending |
-| 5b gap 100 | Same as row 3, `--csv build/fr1-row5b.csv` | `FLASH STRESS 20 320 100 256` | Pending; extend duration beyond 900 s if needed |
-| 6 large call | Same as row 3, `--csv build/fr1-row6.csv` | `FLASH STRESS 20 320 0 4096` | Pending |
-| 7 READ | Same as row 3, `--csv build/fr1-row7.csv` | `FLASH STRESS READ 20` | Pending |
-| 8 stock HIF | Repeat every row above after bounce=0 build/flash; use distinct CSV names | Same commands | Pending |
+The planned matrix is below. The measured results, including the substitutions
+forced by M1b, are in [Board results](#board-results-2026-11-20).
+
+| Row | Traffic command (in second terminal) | Console test |
+|---|---|---|
+| 1 idle, joined | No radioload process | `FLASH STRESS 20` |
+| 2 status | `python -B tools/radioload.py <IP> --duration 900 --csv build/fr1-row2.csv` | `FLASH STRESS 20` |
+| 3 status + RX | `python -B tools/radioload.py <IP> --duration 900 --upload build/fr1-av.bin --ping --csv build/fr1-row3.csv` | `FLASH STRESS 20` |
+| 4 row 3 + A/V | Same as row 3, `--csv build/fr1-row4.csv` | `FLASH STRESS 20`, wait for start, then `ASSET PLAY av_motion 100` |
+| 5a gap 20 | Same as row 3, `--csv build/fr1-row5a.csv` | `FLASH STRESS 20 320 20 256` |
+| 5b gap 100 | Same as row 3, `--csv build/fr1-row5b.csv` | `FLASH STRESS 20 320 100 256` |
+| 6 large call | Same as row 3, `--csv build/fr1-row6.csv` | `FLASH STRESS 20 320 0 4096` |
+| 7 READ | Same as row 3, `--csv build/fr1-row7.csv` | `FLASH STRESS READ 20` |
+| 8 stock HIF | Repeat every row above after bounce=0 build/flash; use distinct CSV names | Same commands |
 
 **Row 4 limitation:** `av_player.c:73,116` explicitly interrupts a clip when
 an upload becomes pending; HTTP uploads replace the PSRAM playback source.
@@ -290,30 +293,72 @@ Issue `ASSET SAVE`, wait for reset and `ASSET SAVED ...`, then `ASSET FORGET`,
 playback. Normal boot has flags 0/1 and rejects FLASH STRESS. For an empty store,
 use normal `ASSET ERASE` instead, then FORGET/RESET to select builtin.
 
-## Offline validation status
+## Board results (2026-11-20)
 
-See the FR1 entry in [memory-map.md](memory-map.md). The initial full host check
-passed 26/28 tests, including the core and fake radioload tests. Existing
-`asset_av_ffmpeg` and `asset_ffmpeg` failed; the latter reports an access-denied
-pack rename. A later focused script hit an access-denied per-user Windows SDK
-lookup; it was corrected for explicit SDK environment setup but not retried
-under AGENTS rule 9. The newly added production-adapter test and final small
-core changes still require a successful build/test on the reviewer's machine.
-`scripts/test-fr1.ps1 -FirmwareObjects` successfully compiled the final changed
-firmware objects in both HIF settings with zero warnings; it performs no link,
-signing, image audit or hardware access. Its focused host mode is for the
-reviewer after the environment block is resolved.
-The pre-existing asset `.incbin` failure prevents firmware link/sign/audit;
-stale maps and signed images are not FR1 results. No offline result is a radio
-coexistence measurement.
+All of these runs were on board #2X, Wi-Fi joined at RSSI −39 dBm on channel 12, and used 2-pass RW runs (640 sector erase/program/verify cycles) unless a row says otherwise. Durations are `FLASH STRESS` call times measured with RTC TIME1U. The worker runs at priority 0, so call times include preemption by other tasks. With LVGL running, they are upper bounds.
+
+**SDK correction:** in this SDK only **sector erase** masks interrupts (`XMEMWFF3.c:1321-1331`). The ordinary flash write branch doesn't (see the source table above).
+
+### Default image (CPU-bounce HIF)
+
+| Run | LVGL | Traffic | verify / xmem errors | Erase avg / max (ms) | 256 B write avg / max (ms) | Wi-Fi / HIF | Other |
+|---|---|---|---|---|---|---|---|
+| Control: radio never started | running | none | 0 / 0 | 30.0 / 57.8 | 1.90 / 30.8 | — | LVGL longest gap 69 ms, LCD SPI errors 0 |
+| 1: joined, idle | running | none | 0 / 0 | 31.0 / 59.6 | 2.05 / 35.1 | up, 0 errors | — |
+| 2: HTTP `/status` + ping | running | 381 polls | 0 / 0 | 30.8 / 56.3 | 2.02 / 33.0 | up, 0 errors | 9 HTTP timeouts and 16.7% ping loss. The same load with **no** stress gave 9 timeouts and 14.9% loss, so the stress made no difference |
+| 3: pack uploads | running | 4.7 MB POST loop | 0 / 0 | 31.0 / 57.3 | 2.03 / 39.2 | up, 0 errors | The tool aborted every upload (its timeout bug, since fixed). The aborted uploads then hung the board (M1b) |
+| 3u: 1 MB/s UDP + `/status` + ping | stuck (M1b) | 95 MB UDP | 0 / 0 | 26.0 / 45.9 | 0.54 / 3.2 | up, 0 errors | Board dropped 10,703 of about 54k UDP packets; 12 of 287 HTTP polls timed out; 21.7% ping loss |
+| Audio: 25 s tone, 1 pass | paused | none | 0 / 0 | 26.1 / 37.8 | 0.54 / 2.3 | up, 0 errors | **0 underruns**; all 551,250 samples played |
+| READ, 10 passes: 1 MB/s UDP + `/status` + ping | paused | 45 MB UDP | 0 / 0 | — | — | up, 0 errors | 6,720 × 4 KiB reads, avg 1.2 / max 20 ms; 295 of 296 polls answered; 2.4% ping loss |
+
+### Stock SDK HIF (`CC35_WIFI_BOUNCE_CPU=0`)
+
+The stock path was active: `secure_calls` rose by about 30k per 15 s of UDP.
+
+| Run | LVGL | Traffic | verify / xmem errors | Erase avg / max (ms) | Write / read max (ms) | Wi-Fi / HIF | Other |
+|---|---|---|---|---|---|---|---|
+| 1 MB/s UDP + `/status` + ping | paused | 50 MB UDP | 0 / 0 | 27.2 / **280** (3 erases >200 ms) | 176 / 177 | up, 0 errors | All 235 polls answered, but HTTP latency averaged 112 ms (43 ms on the default image). Heap free 102 KB (147 KB on the default image) |
+| Tone + UDP + stress | paused | UDP, mostly not delivered | 0 / 0 | 26.3 / 45.7 | 4.9 / 4.6 | up | The tone failed at 11.8 s: 183 underruns, then the I2S failure latch. Only 4 of those underruns fell inside the stress window |
+| Tone + UDP, **no** stress, fresh boot | paused | 25 MB UDP | — | — | — | ping only | The console hung |
+
+The stock path shows doom #1's contention:
+- flash calls wait behind HIF jobs on the shared secure uDMA for up to 280 ms;
+- audio and the console fail under load **with no flash activity at all**.
+
+These runs were not decomposed further, because the product image uses the CPU bounce.
+
+### Not run, and why
+
+- **Uploads concurrent with stress, and A/V with stress (planned rows 3 and 4):** blocked by M1b. Any heavy Wi-Fi receive while the LCD DMA runs loses an LCD DMA completion. It reproduces on the pre-F4 A5c image too, so it predates this work. M1b now bounds and recovers that wait; the root-cause fix is M1c.
+- **Gap and chunk rows (5a, 5b, 6):** there was no failure on the default path to mitigate. `gap_ms` remains available for spreading erases out.
+- **UART overruns while typing during erases:** not exercised.
 
 ## Verdict and workaround (reviewer)
 
-Verdict: **pending board matrix**.
+**The doom #7 rule is not confirmed.** Across about 4,800 sector erase/program/verify cycles (about 19.7 MB programmed) plus 6,720 sector reads, all with the radio up:
+- there were zero data errors and zero driver errors;
+- association never dropped, and HIF reported zero errors;
+- this held on both HIF paths, under 1 MB/s receive load, HTTP polling and ping.
 
-Data correctness: pending. Maximum acceptable HTTP outage/IRQ latency: pending.
-Audio/LCD/UART impact: pending. CPU-bounce vs stock comparison: pending.
-Required workaround (gaps, call size, CPU bounce, reset/boot-only writes, or
-other): pending. Wireless-core shared-flash access answer from TI: pending.
+On the default image, traffic health during the stress matched the no-stress baseline.
 
-Keep the production boot-only policy until these results justify a change.
+**The real cost is interrupt-masked time per sector erase:** 26–31 ms on average and at most 46 ms with LVGL paused. With LVGL running, the measured call time reaches up to 60 ms, but that includes preemption.
+- **Audio:** the I2S ring covers about 46 ms, so audio rode through a full pass.
+- **LVGL:** frames stall for up to about 65 ms per erase.
+
+**Workaround status:**
+- Keep the CPU-bounce HIF, which is already the default.
+- With the stock SDK path, flash calls stall for up to 280 ms behind Wi-Fi jobs, and audio and the console fail under load even without flash.
+- Erase one sector at a time, and yield between sectors.
+- Treat erases as a possible audio glitch during A/V: the worst masked time is at the ring's margin.
+- Writes and reads are cheap: 0.5 ms per 256 B, 1.2 ms per 4 KiB read.
+
+**Production policy:** keep P2's boot-only write window until two things are done:
+1. M1c fixes the LCD DMA completion loss.
+2. An A/V + upload + stress run passes.
+
+After that, runtime `ASSET SAVE` and W1 credential writes without a reset look feasible.
+
+**Questions for TI:**
+- Can the wireless core read the shared external flash at runtime, which would conflict with STIG erase?
+- What is the datasheet worst-case sector erase time for the MX25U3235F? A long-tail erase beyond about 46 ms would underrun audio.
