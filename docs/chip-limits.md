@@ -213,11 +213,13 @@ Do not treat an offline build as a hardware measurement.
   - Within seconds, an LCD job stops with both host DMA channels in HWEVENT=2 ("aborted by SW"), about 2.3 KB of 16 KB left, and no bus error.
   - The SPI is idle with empty FIFOs, and the completion never arrives.
   - It reproduces on the pre-F4 A5c image, so the cause is not the F4 command path.
-  - Leading hypothesis: the dummy RX channel loses DMA arbitration to HIF channel 11 (priority disabled, `PRIOCFG` bit 0 = 0). The RX FIFO overflows, and `SPIWFF3DMA_hwiFxn` handles RXOVF by cancelling the transfer (`SPIWFF3DMA.c:378-388`).
-  - The SDK also starts both SPI channels with `remainingBytesBurst=true`, which driverlib documents as HIF-only (`dma.h:244-258`).
+  - **The SDK SPI cancel did not do this.** An RX overflow would run `SPIWFF3DMA_hwiFxn`'s cancel (`SPIWFF3DMA.c:378-388`, `838-1000`). That cancel clears DMACR, disables every SPI interrupt and reinitializes the SPI. In the snapshot DMACR=0x101 and IMASK=0x181 are untouched, and RIS has no RXOVF. So the RXOVF hypothesis (reviewer, M1b) is contradicted by its own evidence.
+  - TX and RX stopped together (2,322 and 2,323 bytes left), with the SPI still configured. Something issued ABORT to both channels, or put them in the abort state, without going through the SPI driver.
+  - Possible writers: `DMAWFF3_disableChannel` (UART2, PDM, SDIO, SPI), inline driverlib/ROM code, prebuilt Wi-Fi libraries, or a non-CPU master. This is unproven; M1c traces it.
+  - Side notes: DMA priority is disabled (`PRIOCFG` bit 0 = 0), and the SDK starts both SPI channels with `remainingBytesBurst=true`, which driverlib documents as HIF-only (`dma.h:244-258`).
 - **Cost:**
   - Before M1b: a permanent hang of the LVGL and console tasks.
   - After M1b: bounded recovery. 5 timeouts in 60 s at 1 MB/s; the 5th latched the display off.
-- **What we did:** M1b bounds the wait, snapshots SPI and DMA registers, and recovers. M1c will test the RXOVF hypothesis and fix it (TX-only DMA or LCD DMA priority).
+- **What we did:** M1b bounds the wait, snapshots SPI and DMA registers, and recovers. M1c traces who aborts the channels, with a write watchpoint on the channels' command registers; M1d fixes it.
 - **Evidence:** `LCD TIMEOUTS` snapshot 2026-11-20 (CH0/CH1 STA=0x402, TSTA remaining 0x0912/0x0913, SPI RIS=0x70, DMACR=0x101); probe halt in the same state; the A5c bisect image hung the same way.
 - **Wish:** an SPI DMA mode that doesn't need an RX drain for write-only peripherals, or documented DMA priority settings that coexist with HIF.
