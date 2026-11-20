@@ -7,6 +7,20 @@
 int main(void)
 {
     char text[384], tiny[4];
+    st7789_dma_status_t status = {0};
+    CHECK(!st7789_tx_step(&status, 0x80, 0, 1));
+    CHECK(!st7789_tx_step(&status, ST7789_TX_DMA_DONE, 1, 1));
+    CHECK(!st7789_tx_step(&status, ST7789_TX_DMA_DONE, 0, 0));
+    CHECK(!st7789_tx_step(&status, 0, 0, 1));
+    CHECK(st7789_tx_step(&status, ST7789_TX_DMA_DONE | 1, 0, 1));
+    CHECK(status.tx_completed == 1 && status.unexpected == 5 && status.unexpected_bits == 0x181);
+    st7789_idle_account(&status, UINT32_MAX - 2, 4);
+    st7789_idle_account(&status, 4, 5);
+    CHECK(status.idle_wait_max_us == 7);
+    status.jobs = UINT32_MAX;
+    CHECK(st7789_dma_status_format(text, sizeof(text), &status));
+    CHECK(strstr(text, "path=txonly jobs=4294967295 completed=1"));
+    CHECK(!st7789_dma_status_format(tiny, sizeof(tiny), &status));
     uint32_t boot = 0x1f0f0f00;
     CHECK(st7789_dma_priority_value(boot, 1, 0, 1) == 0x08000101);
     CHECK(st7789_dma_priority_value(boot, 4, 5, 1) == 0x08050401);

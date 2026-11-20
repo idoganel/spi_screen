@@ -10,6 +10,7 @@
 #include <ti/drivers/Power.h>
 #include <ti/drivers/power/PowerWFF3.h>
 #include <ti/drivers/spi/SPIWFF3DMA.h>
+#include <ti/drivers/dma/DMAWFF3.h>
 #include <ti/drivers/dpl/ClockP.h>
 #include <ti/drivers/dpl/HwiP.h>
 #include <FreeRTOS.h>
@@ -28,14 +29,15 @@
 #endif
 #endif
 
-/* SPIWFF3DMA.c MAX_DMA_TRANSFER_AMOUNT = 0x3fff bytes. Keep whole pixels.
- * Explicit RX avoids DMA to the generated driver's DTCM scratch member. */
+/* SPIWFF3DMA.c MAX_DMA_TRANSFER_AMOUNT = 0x3fff bytes. Keep whole pixels. */
 #define ST7789_CHUNK_BYTES 16382u
 static uint16_t st7789_tx[16384 / 2]
     __attribute__((section(".internalRAM.bss.lcd"), aligned(32)));
 /* Explicit RX storage avoids the SDK's DTCM scratch at both frame widths. */
+#if CC35_LCD_DMA_SDK
 static uint16_t st7789_rx[16384 / 2]
     __attribute__((section(".internalRAM.bss.lcd"), aligned(32)));
+#endif
 static SPI_Handle st7789_spi;
 static st7789_config_t st7789_config;
 static uint32_t st7789_clock;
@@ -53,7 +55,11 @@ static uint16_t st7789_job_x, st7789_job_y, st7789_job_w, st7789_job_h;
 
 /* The transaction must outlive SPI_transfer(), including an immediate callback. */
 static struct {
+#if CC35_LCD_DMA_SDK
     SPI_Transaction transaction;
+#else
+    volatile int constraint_held, completed;
+#endif
     StaticSemaphore_t semaphore;
     SemaphoreHandle_t done;
     const uint8_t *next;
@@ -78,6 +84,7 @@ const st7789_config_t *st7789_current_panel(void)
 
 static int st7789_open(uint32_t hz, unsigned bits);
 static void st7789_continuous_cs(void);
+static int st7789_fifo_idle(uint32_t base);
 
 void st7789_timeouts(st7789_recovery_t *state, st7789_snapshot_t *snapshot)
 {
@@ -130,9 +137,8 @@ static uint32_t st7789_read_register(uint32_t address, void *context)
     return HWREG(address);
 }
 
-/* Bounded equivalent of SPIWFF3DMA_transferCancel for our one callback-mode
- * transaction. SDK cancel spins on DMA RUN/BUSY and resets SPI0 even for SPI1.
- * Keep list/constraint semantics from SDK cancel+swiFxn, but reset our IP only.
+/* SDK cancel spins on DMA RUN/BUSY and resets SPI0 even for SPI1.
+ * Bound every poll and reset only our IP. TX-only never owns an SDK list.
  * Caller masks IRQs, rechecks the semaphore and snapshots before entering. */
 #if CC35_DMA_TRACE
 __attribute__((noinline, section(".st7789_cancel_trace")))
@@ -140,14 +146,20 @@ __attribute__((noinline, section(".st7789_cancel_trace")))
 static int st7789_cancel(void)
 {
     const SPIWFF3DMA_HWAttrs *attrs = st7789_spi->hwAttrs;
+#if CC35_LCD_DMA_SDK
     SPIWFF3DMA_Object *object = st7789_spi->object;
+#endif
     uint32_t base = attrs->baseAddr;
     uint32_t ctl1 = HWREG(base + SPI_O_CTL1);
-    unsigned channels[] = {attrs->txDmaChannel, attrs->rxDmaChannel};
+    unsigned channels[] = {attrs->txDmaChannel
+#if CC35_LCD_DMA_SDK
+        , attrs->rxDmaChannel
+#endif
+    };
     int ok = 1;
     HWREG(base + SPI_O_IMASK) = 0;
     HWREG(base + SPI_O_DMACR) &= ~(SPI_DMACR_TXEN | SPI_DMACR_RXEN);
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < sizeof(channels) / sizeof(channels[0]); ++i) {
         uint32_t channel_base = HOST_DMA_TGT_BASE + channels[i] * DMA_CH_OFFSET;
         uint32_t job_control = HWREG(channel_base + HOST_DMA_O_CH0JCTL);
         unsigned budget = 256;
@@ -169,6 +181,12 @@ static int st7789_cancel(void)
             HWREG(channel_base + HOST_DMA_O_CH0JCTL) = job_control;
         }
     }
+#if !CC35_LCD_DMA_SDK
+    ++st7789_callback_status.cancels;
+    /* ABORT stops new FIFO writes; let already queued words leave before
+     * disabling/resetting the wire. A stuck wire still forces a latch. */
+    if (st7789_fifo_idle(base) != 0) { ok = 0; }
+#endif
     HWREG(base + SPI_O_CTL1) = ctl1 & ~SPI_CTL1_EN_M;
     HWREG(base + SPI_O_CTL0) |= SPI_CTL0_FIFORST_RST_TRIG;
     unsigned budget = 256;
@@ -178,8 +196,11 @@ static int st7789_cancel(void)
     HWREG(base + SPI_O_ICLR) = SPI_ICLR_RXOVF | SPI_ICLR_PER | SPI_ICLR_RTOUT |
         SPI_ICLR_RX | SPI_ICLR_TX | SPI_ICLR_TXEMPTY | SPI_ICLR_IDLE |
         SPI_ICLR_DMARX | SPI_ICLR_DMATX;
-    DMAClearInt((1u << attrs->txDmaChannel) | (1u << attrs->rxDmaChannel));
+    uint32_t channel_mask = 0;
+    for (unsigned i = 0; i < sizeof(channels) / sizeof(channels[0]); ++i) { channel_mask |= 1u << channels[i]; }
+    DMAClearInt(channel_mask);
     HwiP_clearInterrupt(attrs->intNum);
+#if CC35_LCD_DMA_SDK
     /* A late HWI may already have moved our job to the SWI list. Detach it
      * under this same mask so it cannot post a stale semaphore on the next job. */
     if ((object->headPtr == &st7789_async.transaction && !object->completedTransfers) ||
@@ -191,6 +212,13 @@ static int st7789_cancel(void)
         st7789_async.transaction.count = 0;
         Power_releaseConstraint(PowerWFF3_DISALLOW_SLEEP);
     } else { ok = 0; }
+#else
+    if (st7789_async.constraint_held) {
+        st7789_async.constraint_held = 0;
+        Power_releaseConstraint(PowerWFF3_DISALLOW_SLEEP);
+    }
+    st7789_async.completed = 0;
+#endif
     if (HWREG(base + SPI_O_DMACR) & (SPI_DMACR_TXEN | SPI_DMACR_RXEN)) { ok = 0; }
     if (ok) {
         /* F4 keeps controller pads muxed: enable before any new commands. */
@@ -244,6 +272,7 @@ static st7789_memory_t st7789_memory(const void *buffer, size_t bytes)
         (uintptr_t)st7789_dmem_begin, (uintptr_t)st7789_dmem_end);
 }
 
+#if CC35_LCD_DMA_SDK
 static void st7789_callback(SPI_Handle handle, SPI_Transaction *transaction)
 {
     (void)handle;
@@ -266,6 +295,50 @@ static void st7789_callback(SPI_Handle handle, SPI_Transaction *transaction)
         xSemaphoreGive(st7789_async.done);
     }
 }
+#else
+_Static_assert(ST7789_TX_DMA_DONE == SPI_MIS_DMATX, "SPI DMATX layout changed");
+
+static void st7789_sdk_unused(SPI_Handle handle, SPI_Transaction *transaction)
+{
+    /* Required by SPI_open's callback-mode assert; no SDK jobs are queued. */
+    (void)handle;
+    (void)transaction;
+}
+
+static void st7789_tx_enable(const SPIWFF3DMA_HWAttrs *attrs)
+{
+    if (!(HWREG(attrs->baseAddr + SPI_O_CTL1) & SPI_CTL1_EN)) {
+        /* Match SDK enableSPI after a pixel-width reopen. Never toggle EN
+         * between chunks: disabling also resets both FIFO pointers. */
+        HWREG(attrs->baseAddr + SPI_O_CTL1) |= SPI_CTL1_EN;
+        GPIO_setConfigAndMux(attrs->sclkPin, GPIO_CFG_NO_DIR, attrs->sclkPinMux);
+        GPIO_setConfigAndMux(attrs->picoPin, GPIO_CFG_NO_DIR, attrs->picoPinMux);
+        GPIO_setConfigAndMux(attrs->pociPin, GPIO_CFG_INPUT, attrs->pociPinMux);
+        GPIO_setConfigAndMux(attrs->csnPin, GPIO_CFG_NO_DIR, attrs->csnPinMux);
+    }
+}
+
+static void st7789_tx_hwi(uintptr_t arg)
+{
+    (void)arg;
+    const SPIWFF3DMA_HWAttrs *attrs = st7789_spi->hwAttrs;
+    uint32_t mis = HWREG(attrs->baseAddr + SPI_O_MIS);
+    HWREG(attrs->baseAddr + SPI_O_ICLR) = mis;
+    if (st7789_tx_step(&st7789_callback_status, mis,
+            DMAWFF3_getRemainingBytes(attrs->txDmaChannel), st7789_async.constraint_held)) {
+        DMAWFF3_clearInterrupt(1u << attrs->txDmaChannel);
+        HWREG(attrs->baseAddr + SPI_O_DMACR) &= ~SPI_DMACR_TXEN;
+        st7789_async.constraint_held = 0;
+        Power_releaseConstraint(PowerWFF3_DISALLOW_SLEEP);
+        /* active remains set until wait consumes this job's semaphore. */
+        st7789_async.completed = 1;
+        sys_stats_spi_end(1);
+        BaseType_t wake = pdFALSE;
+        xSemaphoreGiveFromISR(st7789_async.done, &wake);
+        portYIELD_FROM_ISR(wake);
+    }
+}
+#endif
 
 static int st7789_error(void)
 {
@@ -279,28 +352,57 @@ static int st7789_error(void)
 
 static int st7789_start(const void *buffer, size_t bytes)
 {
+#if CC35_LCD_DMA_SDK
     SPI_Transaction *transaction = &st7789_async.transaction;
+#endif
     if (st7789_spi == NULL || bytes > (st7789_async.bits == 16 ? 16382u : 16383u) ||
         (st7789_async.bits == 16 &&
          (((uintptr_t)buffer & 1u) || (bytes & 1u) ||
           st7789_memory(buffer, bytes) != ST7789_MEMORY_DMEM))) { return st7789_error(); }
+#if CC35_LCD_DMA_SDK
     st7789_continuous_cs();
     /* Static storage starts zeroed; SPIWFF3DMA rewrites status/nextPtr. */
     transaction->count = bytes / (st7789_async.bits / 8);
     transaction->txBuf = (void *)buffer;
     transaction->rxBuf = st7789_rx;
     st7789_async.frames = transaction->count;
+#else
+    st7789_async.frames = bytes / (st7789_async.bits / 8);
+#endif
     st7789_async.timeout_ms = st7789_timeout_ms((uint32_t)bytes, st7789_clock);
     /* Round up and cover the partial first RTOS tick; never use FOREVER. */
     st7789_async.wait_ticks = pdMS_TO_TICKS(st7789_async.timeout_ms + portTICK_PERIOD_MS) + 1;
     st7789_async.start_us = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U);
     st7789_async.active = 1;
     sys_stats_spi_begin((uint32_t)bytes);
+#if CC35_LCD_DMA_SDK
     if (!SPI_transfer(st7789_spi, transaction)) {
         sys_stats_spi_end(0);
         st7789_async.active = 0;
         return st7789_error();
     }
+#else
+    const SPIWFF3DMA_HWAttrs *attrs = st7789_spi->hwAttrs;
+    uintptr_t key = HwiP_disable();
+    st7789_async.completed = 0;
+    Power_setConstraint(PowerWFF3_DISALLOW_SLEEP);
+    st7789_async.constraint_held = 1;
+    ++st7789_callback_status.jobs;
+    DMAWFF3_connectChannel(attrs->txDmaChannel, attrs->txChannelEvtMux);
+    DMAWFF3_clearInterrupt(1u << attrs->txDmaChannel);
+    HwiP_clearInterrupt(attrs->intNum);
+    HWREG(attrs->baseAddr + SPI_O_ICLR) = SPI_ICLR_RXOVF | SPI_ICLR_PER | SPI_ICLR_RTOUT |
+        SPI_ICLR_RX | SPI_ICLR_TX | SPI_ICLR_TXEMPTY | SPI_ICLR_IDLE |
+        SPI_ICLR_DMARX | SPI_ICLR_DMATX;
+    HWREG(attrs->baseAddr + SPI_O_IMASK) = SPI_IMASK_DMATX;
+    st7789_tx_enable(attrs);
+    HWREG(attrs->baseAddr + SPI_O_DMACR) = SPI_DMACR_TXEN;
+    /* initDMA at SPI_open set word size and FIFO destination. Do not toggle
+     * EN/HWCSN here: the preceding chunk may still be leaving the FIFO. */
+    DMAWFF3_startTransaction(attrs->txDmaChannel, (const uint32_t *)buffer,
+        (uint32_t *)(attrs->baseAddr + SPI_O_TXDATA), (uint16_t)bytes, true);
+    HwiP_restore(key);
+#endif
     return 0;
 }
 
@@ -375,10 +477,14 @@ int st7789_wait(void)
             HwiP_restore(key);
         }
         st7789_async.active = 0;
+#if CC35_LCD_DMA_SDK
         if (st7789_async.transaction.status != SPI_TRANSFER_COMPLETED ||
             st7789_async.transaction.count != st7789_async.frames) {
             return st7789_error();
         }
+#else
+        if (!st7789_async.completed) { return st7789_error(); }
+#endif
         st7789_recovery_success(&st7789_recovery);
         /* Count only completed pixels, never merely queued or failed jobs. */
         if (st7789_stream.valid) {
@@ -398,6 +504,9 @@ static int st7789_transfer(size_t bytes)
 static int st7789_fifo_idle(uint32_t base)
 {
     unsigned budget = ST7789_POLL_LIMIT;
+#if !CC35_LCD_DMA_SDK
+    uint32_t begin_us = HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U);
+#endif
     /* At the minimum 100 kHz, even 32 queued 16-bit FIFO words take only
      * 5.12 ms. 2^20 iterations at 160 MHz allow at least 6.55 ms even at
      * an impossible one cycle/iteration, yet bound stuck BUSY/RX/TX.
@@ -406,8 +515,14 @@ static int st7789_fifo_idle(uint32_t base)
         uint32_t status = HWREG(base + SPI_O_STA);
         st7789_poll_t poll = st7789_poll_step(&budget, (status & SPI_STA_RFE) != 0,
             (status & SPI_STA_TFE) != 0, (status & SPI_STA_BUSY) != 0);
-        if (poll == ST7789_POLL_DONE) { return 0; }
-        if (poll == ST7789_POLL_ERROR) { return st7789_error(); }
+        if (poll != ST7789_POLL_AGAIN) {
+#if !CC35_LCD_DMA_SDK
+            uintptr_t key = HwiP_disable();
+            st7789_idle_account(&st7789_callback_status, begin_us, HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U));
+            HwiP_restore(key);
+#endif
+            return poll == ST7789_POLL_DONE ? 0 : st7789_error();
+        }
         if (!(status & SPI_STA_RFE)) { (void)HWREG(base + SPI_O_RXDATA); }
     }
 }
@@ -504,6 +619,9 @@ static int st7789_open(uint32_t hz, unsigned bits)
     }
     st7789_clock = 0;
     if (st7789_spi != NULL) {
+#if !CC35_LCD_DMA_SDK
+        if (st7789_fifo_idle(((const SPIWFF3DMA_HWAttrs *)st7789_spi->hwAttrs)->baseAddr) != 0) { return -1; }
+#endif
         SPI_close(st7789_spi);
         st7789_spi = NULL;
     }
@@ -511,7 +629,11 @@ static int st7789_open(uint32_t hz, unsigned bits)
     SPI_Params_init(&params);
     params.mode = SPI_CONTROLLER;
     params.transferMode = SPI_MODE_CALLBACK;
+#if CC35_LCD_DMA_SDK
     params.transferCallbackFxn = st7789_callback;
+#else
+    params.transferCallbackFxn = st7789_sdk_unused;
+#endif
     params.frameFormat = SPI_POL0_PHA0;
     params.dataSize = bits;
     params.bitRate = hz;
@@ -521,6 +643,12 @@ static int st7789_open(uint32_t hz, unsigned bits)
         return -1;
     }
     attrs = st7789_spi->hwAttrs;
+#if !CC35_LCD_DMA_SDK
+    /* SDK 10.20.00.39: object->hwi is HwiP_Struct (SPIWFF3DMA.h:899).
+     * close destructs it; install again after every successful reopen. */
+    SPIWFF3DMA_Object *object = st7789_spi->object;
+    HwiP_setFunc((HwiP_Handle)&object->hwi, st7789_tx_hwi, 0);
+#endif
     if (!st7789_priority.ready) {
         st7789_priority.boot = st7789_priority.current = HWREG(HOST_DMA_TGT_BASE + 0x18u);
         st7789_priority.tx = attrs->txDmaChannel;

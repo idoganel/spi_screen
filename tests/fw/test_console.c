@@ -36,7 +36,10 @@ void st7789_timeouts_first(st7789_recovery_t *state, st7789_snapshot_t *snapshot
 {
     st7789_timeouts(state, snapshot);
 }
-void st7789_dma_status(st7789_dma_status_t *status) { *status = (st7789_dma_status_t){12, 1, 2, 3, 4, 5}; }
+void st7789_dma_status(st7789_dma_status_t *status)
+{
+    *status = (st7789_dma_status_t){12, 1, 2, 3, 4, 5, 20, 19, 2, 0x80, 7, 1};
+}
 void st7789_dma_priority(int mode, st7789_dma_priority_t *priority)
 {
     static uint32_t current = 0x1f0f0f00;
@@ -99,7 +102,13 @@ int main(void)
     CHECK(test_trace_cleared);
 #endif
     test_command("LCD DMA STATUS", 1);
-    CHECK(strstr(test_output, "completed=12 failed=1 canceled=2 csn_deassert=3 other=4 short=5"));
+#if CC35_LCD_DMA_SDK
+    CHECK(strstr(test_output, "LCD DMA STATUS path=sdk completed=12 failed=1 canceled=2 csn_deassert=3 other=4 short=5"));
+#else
+    CHECK(strstr(test_output, "LCD DMA STATUS path=txonly jobs=20 completed=19 unexpected=2 unexpected_bits=00000080"));
+    CHECK(strstr(test_output, "idle_wait_max_us=7 cancels=1 sdk_completed=12 failed=1 canceled=2"));
+    CHECK(strstr(test_output, "csn_deassert=3 other=4 short=5"));
+#endif
     test_command("LCD DMA PRIO LCD", 1);
     CHECK(strstr(test_output, "current=08050401"));
     test_command("LCD DMA PRIO STATUS", 1);

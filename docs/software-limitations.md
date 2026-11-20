@@ -13,19 +13,19 @@ Rules:
 - Each entry gives the SDK behaviour, what we do instead, where it is, why
   (usually a chip-limits number), and the **upgrade check**: what to verify if
   a new SDK changes that code.
-- Add an entry whenever a task bypasses or works around SDK behaviour. A
-  proposed workaround goes under "Proposed" until it is on the board.
+- Add an entry whenever a task bypasses or works around SDK behaviour.
+  Offline implementations say "board pending" until measured on the board.
 
 ## Summary
 
 | # | Area | SDK piece | What we do | Status |
 |---|---|---|---|---|
-| 1 | LCD SPI | `SPIWFF3DMA` RX path | Explicit 16 KB DMEM RX buffer instead of the driver's DTCM scratch | in use |
+| 1 | LCD SPI | `SPIWFF3DMA` RX path | Explicit 16 KB DMEM RX buffer only with `CC35_LCD_DMA_SDK=1` | SDK A/B build only |
 | 2 | LCD SPI | `SPIWFF3DMA` chip select | Set `CTL0.HWCSN` directly (continuous CS) | in use |
 | 3 | LCD SPI | `SPI_transfer` for commands | Polled FIFO writes with a temporary `DSS` change | in use (F4) |
-| 4 | LCD SPI | transfer completion / cancel | Own deadline and bounded cancel (`st7789_cancel`) | in use (M1b) |
-| 5 | Host DMA | `PRIOCFG` (no SDK API) | Direct register write: LCD channels first | runtime command (M1c); default in M1d |
-| 6 | LCD SPI | RX overflow treated as fatal | **TX-only LCD DMA, bypassing `SPIWFF3DMA` for pixels** | proposed |
+| 4 | LCD SPI | transfer completion / cancel | Own deadline and bounded TX-only cancel; SDK detach retained for A/B | in use (M1d, board pending) |
+| 5 | Host DMA | `PRIOCFG` (no SDK API) | Direct register write: LCD channels first | runtime command; boot default stays off |
+| 6 | LCD SPI | RX overflow treated as fatal | **TX-only LCD DMA, bypassing `SPIWFF3DMA` for pixels** | in use (M1d, board pending) |
 | 7 | Wi-Fi HIF | `hif.c` + `XMEMWFF3` PSRAM access | Compile SDK `hif.c` with renamed calls; CPU copy instead of secure uDMA | in use |
 | 8 | Wi-Fi logs / libc | `Report`, `syslog`, CIO stdio | Stubs that discard output | in use |
 | 9 | Cache | `DCacheFlush()` | Only through `cc35_cache_flush()` with interrupts masked | in use |
@@ -41,15 +41,16 @@ Rules:
   runs the RX DMA channel, into the 2-byte `object->rxScratchBuf` with FIFO
   (non-incrementing) destination mode (`SPIWFF3DMA.c:1093-1116`). The
   generated driver object lives in DTCM.
-- **We do:** pass `rxBuf = st7789_rx`, a 16 KB buffer in DMEM
-  (`.internalRAM.bss.lcd`).
+- **We do:** only with `CC35_LCD_DMA_SDK=1`, pass `rxBuf = st7789_rx`,
+  a 16 KB buffer in DMEM (`.internalRAM.bss.lcd`). The default TX-only
+  build does not define this buffer or run RX DMA (#6).
 - **Why:** 16-bit SPI DMA to or from DTCM is broken (doom #3, our #1). The
   scratch would be a DTCM DMA target in the 16-bit pixel modes.
 - **Cost:** 16,384 B of DMEM that only receives junk from a MISO pin that is
   not connected, plus one DMA write per byte sent.
 - **Where:** `platform/cc35xx/st7789.c` (`st7789_rx`, `st7789_start`).
 - **Upgrade check:** where the RX scratch lives and whether NULL `rxBuf` still
-  starts RX DMA. #6 would remove this buffer.
+  starts RX DMA in the optional SDK path.
 
 ## 2. Continuous chip select (`HWCSN`)
 
@@ -60,7 +61,8 @@ Rules:
   (TRM 18.3.6).
 - **Where:** `platform/cc35xx/st7789.c`.
 - **Upgrade check:** whether `SPIWFF3DMA_initHw`/`configSPI` rewrites
-  `CTL0` on open, reopen or recovery (we reapply it before each job).
+  `CTL0` on open, reopen or recovery. TX-only reapplies HWCSN after open and
+  cancel, while idle; SDK A/B retains its per-job reapply.
 
 ## 3. Polled FIFO command bytes (F4)
 
@@ -78,41 +80,49 @@ Rules:
 - **Upgrade check:** the `IMASK`/`DMACR` state the driver leaves between jobs,
   and that it still doesn't flush RX per transaction.
 
-## 4. Own deadline and bounded cancel (M1b)
+## 4. Own deadline and bounded cancel (M1b/M1d)
 
 - **SDK:** callback mode has no timeout. If no callback arrives, the caller
   waits forever. `SPIWFF3DMA_transferCancel` waits on channel state without a
   bound.
 - **We do:** each job has a deadline computed from size and SPI clock. On
   expiry, `st7789_cancel()` masks the SPI interrupt, clears `DMACR`, ABORTs
-  and INITs both channels with bounded polls, resets the FIFOs, and detaches
-  a job the SDK HWI may already have queued for its SWI. Counters and
-  snapshots record each event (`LCD TIMEOUTS`, `LCD DMA STATUS`).
+  and INITs the TX channel with bounded polls, preserving JCTL. It waits for
+  queued FIFO words to drain before disabling/resetting SPI1, clears SPI flags,
+  the TX channel interrupt and NVIC pending bit, and releases its own job
+  constraint on every exit. It re-enables SPI, reapplies HWCSN and checks idle.
+  A failed poll latches the display; a stuck wire is forcibly reset and not
+  reused. The RX channel and SDK lists are untouched. `CC35_LCD_DMA_SDK=1`
+  retains M1b's two-channel cancel and active/completed-list detach unchanged.
+  Counters and snapshots record each event (`LCD TIMEOUTS`, `LCD DMA STATUS`).
 - **Why:** chip-limits #9. Before M1b, a lost completion hung the LVGL and
   console tasks.
 - **Where:** `platform/cc35xx/st7789.c`, `st7789_dma_diag.c`;
   `docs/m1b-dma-timeout.md`.
-- **Upgrade check:** the field names of `SPIWFF3DMA_Object` (`headPtr`,
-  `completedTransfers`, `transferSize`) that the detach step touches.
+- **Upgrade check:** channel ABORT/INIT, JCTL and FIFO reset semantics; for
+  SDK A/B, `SPIWFF3DMA_Object.headPtr`, `tailPtr`, `completedTransfers`,
+  `framesQueued`, `framesTransferred`, `transferSize` used by detach.
 
 ## 5. Host DMA priority (`PRIOCFG`)
 
 - **SDK:** no API. Boot value `0x1f0f0f00` (bit 0 `PRIOEN` = 0, round robin).
-- **We do:** `LCD DMA PRIO lcd` writes `0x08010001` to
-  `HOST_DMA_TGT_BASE + 0x18`: priority on, CH0 (LCD TX) first, CH1 (LCD RX)
-  second, at most 8 blocks. `off` restores the value captured at the first
-  `st7789_open`.
+- **We do:** `LCD DMA PRIO lcd` writes `HOST_DMA_TGT_BASE + 0x18`:
+  priority on, the handle's TX channel first, RX second, at most 8 blocks.
+  SysConfig assigns TX=CH0 and RX=CH1 (`ti_drivers_config.c`), so with boot
+  `0x1f0f0f00` this is `0x08010001` (read back on board #2X in M1c). In the
+  TX-only build the second slot (RX) is unused. Reserved bits are preserved.
+  `off` restores the value captured at the first `st7789_open`.
 - **Why:** chip-limits #9. With priority off, the LCD RX request starves
   behind the HIF channel (11), RX overflows and the SDK cancels the job. With
   priority on: 0 cancels in 120 s of 1 MB/s UDP, against 4 and a latch.
-- **Status:** a runtime command now. M1d is planned to make it the default at
-  SPI open.
+- **Status:** runtime command in both builds. M1d keeps the boot value (off),
+  captured once without writing PRIOCFG. Board A/B will decide a final default.
 - **Where:** `platform/cc35xx/st7789.c` (`st7789_dma_priority`),
   `st7789_dma_diag.c` (`st7789_dma_priority_value`).
 - **Upgrade check:** whether a new SDK or the wireless firmware writes
   `PRIOCFG` itself, and HIF throughput with the LCD channels ahead of it.
 
-## 6. TX-only LCD DMA (proposed)
+## 6. TX-only LCD DMA (in use, M1d, board pending)
 
 **Problem.** In SPI controller mode RX has no flow control, so an RX DMA
 channel that isn't served within one FIFO depth overflows. The TRM gives the
@@ -143,35 +153,62 @@ register but not the FIFO, and the controller keeps sending. `DMACR.RXEN` and
 `IDLE` (`STA.BUSY` low) event. When TX DMA starves, the controller simply stops
 clocking until the FIFO refills; nothing fails. So a TX-only path:
 
-1. Keeps `SPI_open` for pins, power dependency, clock and HWI construction.
-   After opening, it redirects the SDK's HWI to our handler with
-   `HwiP_setFunc((HwiP_Handle)&object->hwi, ...)`, which the FreeRTOS DPL
-   provides (`HwiPWFF3_freertos.c`). It switches the handler back before any
-   SDK close or reopen.
-2. Starts each pixel chunk on the TX channel only, using the SDK's
-   `DMAWFF3_connectChannel`, `configureChannel` and `startTransaction`, with
-   `DMACR = TXEN` and `IMASK = DMATX`. RXOVF stays masked.
-3. On `DMATX`, starts the next chunk right away. The TX FIFO is still
-   draining, so consecutive chunks overlap with no gap on the wire. On the
-   last chunk, it signals the waiting task.
-4. Before toggling DC or changing `DSS`, waits for `STA.BUSY = 0` (one FIFO
-   depth, a few µs at 40 MHz), then resets the FIFOs, which also clears the
-   stale RX.
-5. Keeps the bounded cancel (#4), now for a single channel.
+1. Keeps `SPI_open`/`SPI_close` for pins, power dependency, clock, DSS,
+   DMA word/FIFO configuration and HWI/SWI construction. After **every**
+   successful open, redirects the HWI via
+   `HwiP_setFunc((HwiP_Handle)&object->hwi, st7789_tx_hwi, 0)`.
+   SDK 10.20.00.39's `SPIWFF3DMA_Object.hwi` is **`HwiP_Struct`**
+   (`SPIWFF3DMA.h:899`). This is the only object field used in TX-only;
+   no list, scratch, frame-count or SWI state is accessed. Close destructs
+   the HWI directly, so no handler restoration is needed. Callback-mode open
+   asserts a non-NULL callback; an unused no-op satisfies that contract.
+2. `CC35_LCD_DMA_SDK=0` (default) starts pixels with
+   `DMAWFF3_connectChannel(tx, txChannelEvtMux)` and
+   `DMAWFF3_startTransaction(tx, source, TXDATA, bytes, true)`.
+   `IMASK=DMATX`, `DMACR=TXEN`; RXOVF/DMARX stay masked and RXEN stays zero.
+   `initDMA` at open already configured the channel's word size and FIFO
+   destination; we do not reconfigure them. The burst flag stays **true**
+   to match the SDK's successful transfer setup, despite driverlib's HIF-only
+   warning (open item below). Source policy and 16,382/16,383-byte limits stay.
+3. Holds one `PowerWFF3_DISALLOW_SLEEP` per live DMA job. HWI reads/clears
+   MIS and accepts DMATX only with zero TX remaining bytes and a live job.
+   It clears the channel interrupt/TXEN, releases the constraint, records
+   completion, and gives the semaphore from ISR with `portYIELD_FROM_ISR`.
+   All other events count as unexpected, retaining an OR of their bits;
+   duplicate completions cannot release/post twice. No printf or SDK SWI.
+4. DMATX frees the **source**, not the wire. `st7789_wait` consumes the
+   semaphore and stages/submits the next chunk in task context without
+   waiting for idle, resetting FIFOs, or toggling EN/HWCSN. FIFO draining
+   overlaps consecutive chunks. Before DC edges, temporary command DSS
+   changes, or close/reopen for width/HZ/init, the bounded `st7789_fifo_idle`
+   drains RX and requires TFE && !BUSY. Commands clear RXOVF with other flags.
+   The longest wait, including preemption and failed polls, is recorded in
+   `idle_wait_max_us` using wrap-safe TIME1U deltas. No board timing yet.
+5. Keeps M1b's deadline, masked semaphore recheck, snapshots, recovery/latch
+   and explicit rearm. Cancel now touches only TX (#4).
 
-**What it would buy:**
+`CC35_LCD_DMA_SDK=1` keeps the M1c pixel path, callback and 16 KB RX buffer
+for A/B. The literal 0/1 build switch combines with `CC35_DMA_TRACE` and
+`CC35_FLASH_RADIO_TEST`. `LCD DMA STATUS` begins with `path=txonly|sdk`.
+TX-only reports jobs/completed/unexpected/unexpected_bits/idle_wait_max_us/
+cancels; legacy SDK callback counters remain zero (`sdk_completed` names
+the SDK completion count explicitly; failed/canceled/csn_deassert/other/short
+retain their names). SDK `completed` retains its original meaning. Timeout
+snapshots retain RX register values labeled `role=rx-unused` in TX-only.
+
+**Intended benefit (board acceptance pending):**
 
 - The chip-limits #9 failure mode is gone, not just made unlikely. LCD
   starvation only stretches the wire time.
-- It frees the 16 KB DMEM RX buffer (#1) and DMA channel 1, and halves the
-  LCD's host-DMA traffic. The RX writes also competed with LVGL for DMEM
-  bandwidth.
+- It removes the 16 KB DMEM RX buffer (#1) and RX DMA traffic. The RX channel
+  remains reserved/configured by SysConfig and SDK open, but no pixel job
+  starts it. The RX writes also competed with LVGL for DMEM bandwidth.
 - DMA priority (#5) no longer matters for correctness, so it can be set for
   Wi-Fi throughput: off, or HIF first.
 
 **Cost and risk:**
 
-- About 150 lines of our own DMA/HWI code for the pixel path.
+- Our own DMA/HWI code for the pixel path and single-channel recovery.
 - It depends on the `SPIWFF3DMA_Object.hwi` field and the inline `DMAWFF3`
   API, which must be rechecked on SDK upgrades.
 - It must follow the same memory rules: no 16-bit DMA from DTCM, at most
@@ -181,8 +218,9 @@ clocking until the FIFO refills; nothing fails. So a TX-only path:
   wasn't checked on screen. The ST7789 should keep writing RAMWR data across
   CS gaps.
 
-**Status:** proposed 2026-11-20 as an alternative or follow-up to M1d. Not
-built.
+**Status:** in use (M1d, board pending), implemented offline 2026-11-20.
+Portable decision/counter/idle accounting and the actual driver with fake
+registers are tested in `tests/fw`. Board results belong to the reviewer.
 
 ## 7. Wi-Fi HIF: CPU copy instead of secure uDMA for PSRAM
 
@@ -290,4 +328,6 @@ built.
 - With the stock HIF variant (`CC35_WIFI_BOUNCE_CPU=0`) the console can hang.
 - lwIP `pbuf_used` statistics underflow under load.
 - The SDK starts both SPI channels with `remainingBytesBurst=true`, which
-  driverlib documents as HIF-only (`dma.h:244-258`). Its effect is unknown.
+  driverlib documents as HIF-only (`dma.h:244-258`). M1d deliberately keeps
+  `true` for TX-only too. Its effect is unknown; verify with TI/on the board
+  before changing it (LCD blocks are one word; jobs contain whole words).

@@ -1,5 +1,21 @@
 # Memory map
 
+M1d (2026-11-20, reviewer builds; Codex's sandbox again could not read the
+ignored asset inputs, so it could not link). All three builds pass with 0
+warnings and every audit. Against the M1c default:
+
+| Build | Signed | DTCM | DMEM (free) |
+|---|---:|---:|---:|
+| M1c default (baseline) | 1,711,596 | 51,881 | 484,541 (36,211) |
+| M1d default, TX-only | 1,712,012 (+416) | 51,905 (+24) | 468,189 (52,563), **-16,352** |
+| M1d `CC35_LCD_DMA_SDK=1` | 1,711,692 (+96) | 51,905 (+24) | 484,541 (36,211), 0 |
+| M1d TX-only + `CC35_DMA_TRACE=1` | 1,714,508 | not measured | not measured |
+
+The DMEM saving is the removed 16,384 B `st7789_rx` buffer. The default map
+has no `st7789_rx` and no `SPI_transfer` reference. Tables below are older
+generated snapshots.
+
+
 M1c (2026-11-20, reviewer builds; Codex's sandbox could not read the
 ignored asset inputs, so it could not link). All three builds pass with 0
 warnings and every audit. Against M1b HEAD (signed 1,710,476 B, DTCM

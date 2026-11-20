@@ -6,6 +6,9 @@
 #ifndef CC35_DMA_TRACE
 #define CC35_DMA_TRACE 0
 #endif
+#ifndef CC35_LCD_DMA_SDK
+#define CC35_LCD_DMA_SDK 0
+#endif
 #define ST7789_TRACE_EVENTS 8u
 #define ST7789_TRACE_WATCHES 6u
 #define ST7789_TRACE_TASK 16u
@@ -28,7 +31,17 @@ typedef struct {
     uint32_t dauthstatus, test_dhcsr, test_demcr, test_mask;
     st7789_dma_ring_t ring;
 } st7789_dma_trace_t;
-typedef struct { uint32_t completed, failed, canceled, csn_deassert, other, short_count; } st7789_dma_status_t;
+typedef struct {
+    /* SDK callback counters stay zero when using TX-only DMA. */
+    uint32_t completed, failed, canceled, csn_deassert, other, short_count;
+    uint32_t jobs, tx_completed, unexpected, unexpected_bits, idle_wait_max_us, cancels;
+} st7789_dma_status_t;
+
+#define ST7789_TX_DMA_DONE UINT32_C(0x100)
+/* Returns completion once, only for a live job and zero remaining bytes. */
+int st7789_tx_step(st7789_dma_status_t *status, uint32_t mis, unsigned remaining, int pending);
+void st7789_idle_account(st7789_dma_status_t *status, uint32_t begin_us, uint32_t end_us);
+size_t st7789_dma_status_format(char *out, size_t capacity, const st7789_dma_status_t *status);
 typedef struct { uint32_t boot, current, tx, rx, ready; } st7789_dma_priority_t;
 
 /* Preserves reserved bits; finite eight-block bursts keep HIF eligible. */

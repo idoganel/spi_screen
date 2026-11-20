@@ -75,10 +75,11 @@ size_t st7789_snapshot_format(char *out, size_t capacity, unsigned row,
         const char *name;
         unsigned i = row - 1;
         uint32_t address = st7789_reg_address(s, i, &name);
-        n = snprintf(out, capacity, "LCD TIMEOUT %s%lu %s addr=%08lx value=%08lx\r\n",
+        n = snprintf(out, capacity, "LCD TIMEOUT %s%lu %s addr=%08lx value=%08lx%s\r\n",
             i < 7 ? "SPI" : i < 16 ? "GLOBAL" : "CH",
             (unsigned long)(i < 7 ? s->spi_base == 0x41230000u : i < 16 ? 0 : i < 22 ? s->tx_channel : s->rx_channel), name,
-            (unsigned long)address, (unsigned long)s->regs[i]);
+            (unsigned long)address, (unsigned long)s->regs[i],
+            !CC35_LCD_DMA_SDK && i >= 22 ? " role=rx-unused" : "");
     } else if (row == ST7789_DIAG_REGS + 1) {
         n = snprintf(out, capacity, "LCD TIMEOUT HIF reads=%lu writes=%lu errors=%lu read_bytes=%lu write_bytes=%lu "
             "max_us=%lu ns_overlap=%lu secure_calls=%lu\r\n", (unsigned long)s->hif.reads,

@@ -1,6 +1,43 @@
 #include "st7789_dma_diag.h"
 #include <stdio.h>
 
+int st7789_tx_step(st7789_dma_status_t *status, uint32_t mis, unsigned remaining, int pending)
+{
+    int done = pending && (mis & ST7789_TX_DMA_DONE) && !remaining;
+    uint32_t unexpected = done ? mis & ~ST7789_TX_DMA_DONE : mis;
+    if (unexpected || !done) {
+        ++status->unexpected;
+        status->unexpected_bits |= unexpected;
+    }
+    if (done) { ++status->tx_completed; }
+    return done;
+}
+
+void st7789_idle_account(st7789_dma_status_t *status, uint32_t begin_us, uint32_t end_us)
+{
+    uint32_t elapsed = end_us - begin_us;
+    if (elapsed > status->idle_wait_max_us) { status->idle_wait_max_us = elapsed; }
+}
+
+size_t st7789_dma_status_format(char *out, size_t capacity, const st7789_dma_status_t *s)
+{
+#if CC35_LCD_DMA_SDK
+    int n = snprintf(out, capacity, "LCD DMA STATUS path=sdk completed=%lu failed=%lu canceled=%lu "
+        "csn_deassert=%lu other=%lu short=%lu\r\n",
+        (unsigned long)s->completed, (unsigned long)s->failed, (unsigned long)s->canceled,
+        (unsigned long)s->csn_deassert, (unsigned long)s->other, (unsigned long)s->short_count);
+#else
+    int n = snprintf(out, capacity, "LCD DMA STATUS path=txonly jobs=%lu completed=%lu unexpected=%lu "
+        "unexpected_bits=%08lx idle_wait_max_us=%lu cancels=%lu sdk_completed=%lu failed=%lu canceled=%lu "
+        "csn_deassert=%lu other=%lu short=%lu\r\n",
+        (unsigned long)s->jobs, (unsigned long)s->tx_completed, (unsigned long)s->unexpected,
+        (unsigned long)s->unexpected_bits, (unsigned long)s->idle_wait_max_us, (unsigned long)s->cancels,
+        (unsigned long)s->completed, (unsigned long)s->failed, (unsigned long)s->canceled,
+        (unsigned long)s->csn_deassert, (unsigned long)s->other, (unsigned long)s->short_count);
+#endif
+    return n > 0 && (size_t)n < capacity ? (size_t)n : 0;
+}
+
 uint32_t st7789_dma_priority_value(uint32_t boot, unsigned tx, unsigned rx, int lcd)
 {
     if (!lcd || tx >= 14u || rx >= 14u || tx == rx) { return boot; }

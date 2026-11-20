@@ -1,5 +1,99 @@
 # F2/F2b firmware: built, host-measured; board confirmation pending
 
+## M1d: TX-only LCD DMA (built, board pending)
+
+Default `CC35_LCD_DMA_SDK=0` drives only TX DMA for pixels. RXEN is never
+set; RXOVF/DMARX stay masked. RX FIFO overflow is expected with unconnected
+MISO and does not invoke the SDK cancel. Open/close, pins, power dependency,
+clock, DSS and DMA word/FIFO configuration stay SDK-owned. After every open,
+we redirect `SPIWFF3DMA_Object.hwi` (`HwiP_Struct`) using `HwiP_setFunc`.
+Pixels never enter SDK lists or its SWI. The required non-NULL callback at
+open is an unused no-op. `DMAWFF3_startTransaction(..., true)` retains the
+SDK burst choice despite driverlib's HIF-only warning; see
+[software-limitations #6](software-limitations.md#6-tx-only-lcd-dma-in-use-m1d-board-pending).
+
+DMATX frees the source buffer; it does **not** mean wire completion. The HWI
+clears TX interrupt/TXEN, releases the job constraint and gives the semaphore
+from ISR with a yield. Task context stages/submits the next same-width chunk
+without waiting, resetting FIFOs or toggling EN/HWCSN. The bounded idle poll
+drains RX and requires TFE && !BUSY before DC edges/command DSS changes,
+close/reopen for width/HZ/init, and after TX abort before cancel resets SPI1.
+`idle_wait_max_us` retains the longest poll, including preemption and failure,
+with wrap-safe TIME1U deltas. No board timing is claimed.
+
+M1b deadlines, masked semaphore recheck, snapshots, latch and rearm remain.
+Cancel ABORTs/INITs only TX with bounded polls, preserves JCTL, resets SPI1
+FIFOs, clears flags/channel/NVIC pending state and balances its own sleep
+constraint on every exit. Failed quiescence latches until board reset.
+`CC35_LCD_DMA_SDK=1` retains M1c's pixel SPI_transfer/callback path, RX buffer
+and SDK-specific cancel/detach. The default has no `st7789_rx` definition.
+
+Build sequentially (literal 0/1, combinable with trace and radio-test flags):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1
+powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -MakeVariables 'CC35_LCD_DMA_SDK=1'
+powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -MakeVariables 'CC35_LCD_DMA_SDK=0 CC35_DMA_TRACE=1'
+# Restore the default build after comparisons:
+powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1
+```
+
+`LCD DMA STATUS` starts `path=txonly|sdk`. TX-only adds jobs, completed,
+unexpected, unexpected_bits, idle_wait_max_us and cancels. `completed` counts
+TX-only completions; `sdk_completed` explicitly labels the old SDK count
+(zero). Legacy failed/canceled/csn_deassert/other/short stay zero too. The SDK
+line retains its old counter names after the path tag. Timeout snapshots
+retain both DMA channels; TX-only RX rows carry `role=rx-unused` and raw
+hardware values. `LCD DMA PRIO off|lcd|status` remains runtime-only in both
+builds; boot remains off until board A/B decides a policy.
+
+Reviewer builds (Codex's sandbox could not link): `check.ps1` passes all host
+and firmware-helper tests (16/16 helper tests). Default, `CC35_LCD_DMA_SDK=1` and
+TX-only + `CC35_DMA_TRACE=1` build, sign and pass every audit with 0 warnings.
+The default frees 16,352 B of DMEM; sizes are in [memory-map.md](memory-map.md).
+
+### M1d reviewer board procedure (results pending)
+
+1. On the default image, run `LCD INIT`, `LCD TEST`, `LV RESUME`,
+   `LV MODE dtcm8s`, `LCD SRC dtcm8`, `LCD RAW 100`, `LCD BENCH 100`.
+   Repeat with `LV RESUME`, `LV MODE dtcm8c`, `LCD SRC dtcm8c`, RAW/BENCH;
+   then `LV RESUME`, `LV MODE dmem16`, `LCD SRC dmem16`, RAW/BENCH.
+   RAW/BENCH themselves report all three transports. LCD commands pause
+   LVGL, so RESUME must precede MODE. Capture `LCD DMA STATUS`,
+   `LCD TIMEOUTS`, `LCD DMA PRIO status`.
+   Expect valid patterns/colors, `LCD OK ... actual_hz=40000000`, RAW
+   `wire_pct` >=98.9% (23,040 us wire floor, about <=23,297 us/frame),
+   `path=txonly`, jobs/completed advancing equally after waits, unexpected=0,
+   unexpected_bits=00000000, cancels=0, all SDK counters=0 and timeouts
+   count=0 recovered=0 latched=0. Idle maximum is measured, no threshold
+   claimed. Initial priority enable=0.
+2. Join with `WIFI JOIN WPA2 <ssid-utf8-hex> <password-utf8-hex>` (or the
+   existing OPEN/WPA3 procedure); don't save credentials in logs. Require an
+   IP from `WIFI STATUS`. Send `LCD DMA PRIO off`, `LV RESUME`,
+   `LV SCENE full`. Capture baseline `WIFI STATS`, `LCD DMA STATUS`,
+   `LCD TIMEOUTS`. On the load host, use the existing M1c reviewer's generator
+   (not shipped in this repo; established seconds/KB-per-second arguments):
+
+   ```text
+   python <scratch>/udpblast.py <ip> 600 1000
+   python tools/radioload.py <ip> --duration 600 --upload build/av.bin --ping --no-status --csv build/m1d-off-uploads.csv
+   ```
+
+   After UDP and again after uploads capture `WIFI STATS`, `LCD DMA STATUS`,
+   `LCD TIMEOUTS`, `LV STATS`, `SYS STATS`. Require zero timeouts/cancels and
+   unexpected events, advancing frames, valid display and successful uploads.
+   Record rx_failed deltas, ping loss and upload_avg_kb_s. `--no-status`
+   avoids the known upload-held HTTP status timeouts in this comparison.
+3. Send `LCD DMA PRIO lcd`; require enable=1, first=actual TX, second=actual
+   RX, maxblocks=8. Repeat both load commands/captures, saving uploads as
+   `build/m1d-lcd-uploads.csv`. Then reviewer-build/flash `CC35_LCD_DMA_SDK=1`,
+   select PRIO lcd and repeat (save `build/m1d-sdk-lcd-uploads.csv`). SDK
+   expects `path=sdk`, completed increasing, failed=canceled=short=0 and
+   timeouts=0. Compare rx_failed **deltas** and upload KB/s for all three
+   runs; prefer zero new rx_failed, don't assume a throughput result. If
+   clean, rerun FR1 rows 3-4 with `CC35_FLASH_RADIO_TEST=1`. Runtime flash
+   saves stay boot-only pending that acceptance.
+
 M1c adds opt-in `CC35_DMA_TRACE=1` (default 0, combinable with
 `CC35_FLASH_RADIO_TEST=1`), a bounded Non-secure DWT/DebugMon abort tracer and
 the independent `LCD DMA TRACE [clear]`, `LCD DMA STATUS`,

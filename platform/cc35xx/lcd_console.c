@@ -37,10 +37,7 @@ int lcd_console_diagnostics(const char *line)
     if (!strcmp(command, "LCD DMA STATUS")) {
         st7789_dma_status_t status;
         st7789_dma_status(&status);
-        snprintf(text, sizeof(text), "LCD DMA STATUS completed=%lu failed=%lu canceled=%lu csn_deassert=%lu other=%lu short=%lu\r\n",
-            (unsigned long)status.completed, (unsigned long)status.failed, (unsigned long)status.canceled,
-            (unsigned long)status.csn_deassert, (unsigned long)status.other, (unsigned long)status.short_count);
-        cc35_console_write(text);
+        if (st7789_dma_status_format(text, sizeof(text), &status)) { cc35_console_write(text); }
         return 1;
     }
     if (!strcmp(command, "LCD DMA TRACE") || !strcmp(command, "LCD DMA TRACE CLEAR")) {

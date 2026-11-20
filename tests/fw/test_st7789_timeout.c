@@ -11,7 +11,7 @@ static unsigned test_reads, test_resets, test_complete, test_race, test_abort_st
 static uint32_t test_clear_mask;
 static SPIWFF3DMA_Object test_object;
 /* Deliberately use channels other than 0/1 to prove we use HWAttrs. */
-static const SPIWFF3DMA_HWAttrs test_attrs = {SPI1_BASE, 4, 5, 30, 0, 0, 0, 0, 0, 0, 0, 0};
+static const SPIWFF3DMA_HWAttrs test_attrs = {SPI1_BASE, 4, 5, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 static SPI_Config test_spi = {&test_object, &test_attrs};
 #if CC35_DMA_TRACE
 void st7789_dma_trace_init(unsigned tx, unsigned rx, uint32_t base, const volatile int *active)

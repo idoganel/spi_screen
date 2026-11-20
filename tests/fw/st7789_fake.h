@@ -21,11 +21,14 @@ typedef struct SPI_Transaction {
 typedef struct {
     SPI_Transaction *headPtr, *tailPtr, *completedTransfers;
     size_t framesQueued, framesTransferred, transferSize;
+    unsigned hwi;
 } SPIWFF3DMA_Object;
+typedef unsigned *HwiP_Handle;
 typedef struct {
     uint32_t baseAddr;
     unsigned txDmaChannel, rxDmaChannel, intNum;
     unsigned sclkPin, sclkPinMux, picoPin, picoPinMux, pociPin, pociPinMux, csnPin, csnPinMux;
+    unsigned txChannelEvtMux;
 } SPIWFF3DMA_HWAttrs;
 typedef struct { void *object; const void *hwAttrs; } SPI_Config;
 typedef SPI_Config *SPI_Handle;
@@ -89,12 +92,20 @@ enum { SPI_TRANSFER_COMPLETED = 0, SPI_TRANSFER_STARTED, SPI_TRANSFER_CANCELED,
 #define SPI_ICLR_IDLE 0x40u
 #define SPI_ICLR_DMARX 0x80u
 #define SPI_ICLR_DMATX 0x100u
+#define SPI_MIS_DMATX 0x100u
+#define SPI_IMASK_DMATX 0x100u
 uint32_t *test_register(uint32_t address);
 #define HWREG(address) (*test_register(address))
 uintptr_t HwiP_disable(void);
 void HwiP_restore(uintptr_t key);
 int HwiP_inISR(void);
 void HwiP_clearInterrupt(unsigned interrupt);
+void HwiP_setFunc(HwiP_Handle handle, void (*function)(uintptr_t), uintptr_t arg);
+void DMAWFF3_connectChannel(uint32_t channel, unsigned event);
+void DMAWFF3_clearInterrupt(uint32_t mask);
+unsigned DMAWFF3_getRemainingBytes(uint32_t channel);
+void DMAWFF3_startTransaction(uint32_t channel, const uint32_t *source, uint32_t *destination,
+    uint16_t bytes, bool burst);
 void Power_setConstraint(unsigned constraint);
 void Power_releaseConstraint(unsigned constraint);
 void DMAClearInt(uint32_t mask);
