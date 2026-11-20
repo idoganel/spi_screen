@@ -214,7 +214,10 @@ int main(void)
     CHECK(st7789_set_spi_hz(20000000) == 0 && test_installs == 2 && test_closes == 2);
     test_busy_reads = 4;
     CHECK(st7789_init(&st7789_panel_240x240) == 0 && test_installs == 3 && test_closes == 3);
-    CHECK(st7789_priority.current == 0x1f0f0f00); /* Boot priority unchanged. */
+    /* M1d default: LCD priority is written once, at the first open. */
+    CHECK(st7789_priority.boot == 0x1f0f0f00 && st7789_priority.current != 0x1f0f0f00 &&
+          st7789_priority.current == st7789_dma_priority_value(0x1f0f0f00,
+              st7789_priority.tx, st7789_priority.rx, 1));
 
     test_setup(); CHECK(st7789_start(st7789_tx, 16320) == 0);
     test_busy_reads = 6;

@@ -1,6 +1,6 @@
 # F2/F2b firmware: built, host-measured; board confirmation pending
 
-## M1d: TX-only LCD DMA (built, board pending)
+## M1d: TX-only LCD DMA (done on board #2X, 2026-11-20)
 
 Default `CC35_LCD_DMA_SDK=0` drives only TX DMA for pixels. RXEN is never
 set; RXOVF/DMARX stay masked. RX FIFO overflow is expected with unconnected
@@ -44,15 +44,20 @@ TX-only completions; `sdk_completed` explicitly labels the old SDK count
 (zero). Legacy failed/canceled/csn_deassert/other/short stay zero too. The SDK
 line retains its old counter names after the path tag. Timeout snapshots
 retain both DMA channels; TX-only RX rows carry `role=rx-unused` and raw
-hardware values. `LCD DMA PRIO off|lcd|status` remains runtime-only in both
-builds; boot remains off until board A/B decides a policy.
+hardware values. Both builds turn LCD DMA priority on at the first SPI open;
+`LCD DMA PRIO off|lcd|status` switches it at runtime.
 
 Reviewer builds (Codex's sandbox could not link): `check.ps1` passes all host
 and firmware-helper tests (16/16 helper tests). Default, `CC35_LCD_DMA_SDK=1` and
 TX-only + `CC35_DMA_TRACE=1` build, sign and pass every audit with 0 warnings.
 The default frees 16,352 B of DMEM; sizes are in [memory-map.md](memory-map.md).
 
-### M1d reviewer board procedure (results pending)
+Board results (wire rate, 10-minute UDP A/B, uploads, FR1 rerun) are in
+[software-limitations.md](software-limitations.md) #5-#6 and
+[flash-radio.md](flash-radio.md). LCD DMA priority is on from the first SPI
+open (`LCD DMA PRIO off` undoes it at runtime).
+
+### M1d reviewer board procedure
 
 1. On the default image, run `LCD INIT`, `LCD TEST`, `LV RESUME`,
    `LV MODE dtcm8s`, `LCD SRC dtcm8`, `LCD RAW 100`, `LCD BENCH 100`.

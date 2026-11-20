@@ -329,9 +329,23 @@ These runs were not decomposed further, because the product image uses the CPU b
 
 ### Not run, and why
 
-- **Uploads concurrent with stress, and A/V with stress (planned rows 3 and 4):** blocked by M1b. Any heavy Wi-Fi receive while the LCD DMA runs loses an LCD DMA completion. It reproduces on the pre-F4 A5c image too, so it predates this work. M1b now bounds and recovers that wait; the root-cause fix is M1c.
+- **Uploads concurrent with stress, and A/V with stress (planned rows 3 and 4):** blocked by M1b at the time. Rerun after M1d below.
 - **Gap and chunk rows (5a, 5b, 6):** there was no failure on the default path to mitigate. `gap_ms` remains available for spreading erases out.
 - **UART overruns while typing during erases:** not exercised.
+
+### M1d rerun of rows 3 and 4 (TX-only LCD DMA, 2026-11-20)
+
+Image: `CC35_FLASH_RADIO_TEST=1`, TX-only LCD DMA, `LCD DMA PRIO lcd`, LVGL running, joined at RSSI -27 dBm. No `SYS RESET` between rows; 2-pass RW runs (640 cycles).
+
+| Run | Traffic | verify / xmem errors | Erase avg / max (ms) | Wi-Fi / HIF | LCD | Other |
+|---|---|---|---|---|---|---|
+| 3: uploads + stress | 58 x 4.7 MB uploads at 675.7 KB/s, `/status`, ping | 0 / 0 | 94 / 2,623 (call time; the priority-0 worker is preempted by upload handling) | up, 0 disconnects, 0 errors | 0 timeouts, 0 cancels | 0% ping loss; 56 of 58 `/status` polls timed out (HTTP server busy with uploads, as in M1c) |
+| 4s: A/V + stress, no uploads | `/status` + ping | 0 / 0 | 28.9 / **47.6** (all 640 in 20-50 ms) | up, 0 errors | 0 / 0 | **A/V failed at frame 1**: 4 underruns, 3 recoveries, audio latched `failed=1` (`RESET` needed); 53% ping loss, 52 of 432 polls timed out |
+| Control: A/V, no stress | `/status` + ping | — | — | up | 0 / 0 | 1,500 frames, 0 late, 0 underruns, A/V offset 20-31 ms |
+
+Row 4 with uploads was not run: uploads interrupt playback by design (row 4 limitation above).
+
+**Result:** the LCD no longer limits anything here, and flash data stays correct with uploads running. The limit is audio: the worst erase (47.6 ms masked) is longer than the I2S ring (about 46 ms), so an erase that overlaps playback underruns it and trips the audio failure latch.
 
 ## Verdict and workaround (reviewer)
 
@@ -353,11 +367,10 @@ On the default image, traffic health during the stress matched the no-stress bas
 - Treat erases as a possible audio glitch during A/V: the worst masked time is at the ring's margin.
 - Writes and reads are cheap: 0.5 ms per 256 B, 1.2 ms per 4 KiB read.
 
-**Production policy:** keep P2's boot-only write window until two things are done:
-1. M1c fixes the LCD DMA completion loss.
-2. An A/V + upload + stress run passes.
-
-After that, runtime `ASSET SAVE` and W1 credential writes without a reset look feasible.
+**Production policy (updated after M1d):**
+1. The LCD DMA loss is fixed (M1d, TX-only), and uploads + stress pass.
+2. A/V + stress fails: erases must not overlap audio playback.
+3. Runtime `ASSET SAVE` and W1 credential writes without a reset are feasible **only while audio is idle**: refuse or defer the write while I2S runs, and don't start audio during a write. Until that guard exists, P2's boot-only window stays.
 
 **Questions for TI:**
 - Can the wireless core read the shared external flash at runtime, which would conflict with STIG erase?

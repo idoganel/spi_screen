@@ -23,9 +23,9 @@ Rules:
 | 1 | LCD SPI | `SPIWFF3DMA` RX path | Explicit 16 KB DMEM RX buffer only with `CC35_LCD_DMA_SDK=1` | SDK A/B build only |
 | 2 | LCD SPI | `SPIWFF3DMA` chip select | Set `CTL0.HWCSN` directly (continuous CS) | in use |
 | 3 | LCD SPI | `SPI_transfer` for commands | Polled FIFO writes with a temporary `DSS` change | in use (F4) |
-| 4 | LCD SPI | transfer completion / cancel | Own deadline and bounded TX-only cancel; SDK detach retained for A/B | in use (M1d, board pending) |
-| 5 | Host DMA | `PRIOCFG` (no SDK API) | Direct register write: LCD channels first | runtime command; boot default stays off |
-| 6 | LCD SPI | RX overflow treated as fatal | **TX-only LCD DMA, bypassing `SPIWFF3DMA` for pixels** | in use (M1d, board pending) |
+| 4 | LCD SPI | transfer completion / cancel | Own deadline and bounded TX-only cancel; SDK detach retained for A/B | in use (M1d) |
+| 5 | Host DMA | `PRIOCFG` (no SDK API) | Direct register write: LCD channels first | default at first SPI open (M1d); `LCD DMA PRIO off` to undo |
+| 6 | LCD SPI | RX overflow treated as fatal | **TX-only LCD DMA, bypassing `SPIWFF3DMA` for pixels** | in use (M1d, board-verified) |
 | 7 | Wi-Fi HIF | `hif.c` + `XMEMWFF3` PSRAM access | Compile SDK `hif.c` with renamed calls; CPU copy instead of secure uDMA | in use |
 | 8 | Wi-Fi logs / libc | `Report`, `syslog`, CIO stdio | Stubs that discard output | in use |
 | 9 | Cache | `DCacheFlush()` | Only through `cc35_cache_flush()` with interrupts masked | in use |
@@ -112,17 +112,27 @@ Rules:
   `0x1f0f0f00` this is `0x08010001` (read back on board #2X in M1c). In the
   TX-only build the second slot (RX) is unused. Reserved bits are preserved.
   `off` restores the value captured at the first `st7789_open`.
-- **Why:** chip-limits #9. With priority off, the LCD RX request starves
-  behind the HIF channel (11), RX overflows and the SDK cancels the job. With
-  priority on: 0 cancels in 120 s of 1 MB/s UDP, against 4 and a latch.
-- **Status:** runtime command in both builds. M1d keeps the boot value (off),
-  captured once without writing PRIOCFG. Board A/B will decide a final default.
+- **Why:**
+  - SDK path (`CC35_LCD_DMA_SDK=1`): chip-limits #9. With priority off, the
+    LCD RX request starves behind the HIF channel (11), RX overflows and the
+    SDK cancels the job. With priority on: 0 cancels in 120 s of 1 MB/s UDP,
+    against 4 and a latch.
+  - TX-only path: priority is not needed for correctness (0 timeouts with it
+    off for 10 min at 1 MB/s UDP), but with it off the RTOS heap low-water
+    mark fell to 46,896 B during that run, against 133,552 B with it on
+    (fresh boot, same load) and 134,224 B on the SDK path. Upload rate was the
+    same either way (685.7 vs 683.6 KB/s). The mechanism is not decomposed;
+    the likely cause is HIF reads slowed by the LCD TX channel, so Wi-Fi RX
+    data waits longer in heap buffers.
+- **Status:** default since M1d. The first `st7789_open` captures the boot
+  value and then writes the LCD value once; `LCD DMA PRIO off` restores the
+  boot value at runtime.
 - **Where:** `platform/cc35xx/st7789.c` (`st7789_dma_priority`),
   `st7789_dma_diag.c` (`st7789_dma_priority_value`).
 - **Upgrade check:** whether a new SDK or the wireless firmware writes
   `PRIOCFG` itself, and HIF throughput with the LCD channels ahead of it.
 
-## 6. TX-only LCD DMA (in use, M1d, board pending)
+## 6. TX-only LCD DMA (in use, M1d)
 
 **Problem.** In SPI controller mode RX has no flow control, so an RX DMA
 channel that isn't served within one FIFO depth overflows. The TRM gives the
@@ -196,15 +206,15 @@ the SDK completion count explicitly; failed/canceled/csn_deassert/other/short
 retain their names). SDK `completed` retains its original meaning. Timeout
 snapshots retain RX register values labeled `role=rx-unused` in TX-only.
 
-**Intended benefit (board acceptance pending):**
+**Benefit (board #2X, 2026-11-20):**
 
 - The chip-limits #9 failure mode is gone, not just made unlikely. LCD
   starvation only stretches the wire time.
 - It removes the 16 KB DMEM RX buffer (#1) and RX DMA traffic. The RX channel
   remains reserved/configured by SysConfig and SDK open, but no pixel job
   starts it. The RX writes also competed with LVGL for DMEM bandwidth.
-- DMA priority (#5) no longer matters for correctness, so it can be set for
-  Wi-Fi throughput: off, or HIF first.
+- DMA priority (#5) no longer matters for correctness. It stays on anyway,
+  because with it off the RTOS heap low-water mark dropped under UDP load (#5).
 
 **Cost and risk:**
 
@@ -218,9 +228,21 @@ snapshots retain RX register values labeled `role=rx-unused` in TX-only.
   wasn't checked on screen. The ST7789 should keep writing RAMWR data across
   CS gaps.
 
-**Status:** in use (M1d, board pending), implemented offline 2026-11-20.
-Portable decision/counter/idle accounting and the actual driver with fake
-registers are tested in `tests/fw`. Board results belong to the reviewer.
+**Status:** in use since M1d (2026-11-20). Host tests in `tests/fw` drive the
+real driver against fake registers. Board #2X results:
+
+| Test | Result |
+|---|---|
+| `LCD RAW`, all three sources | wire 99.36-99.46% (F4: 98.9%) |
+| 10 min LVGL + 1 MB/s UDP, priority off | 84,620 jobs, 0 timeouts, 0 cancels, 0 unexpected IRQs, `rx_failed=0` |
+| 10 min LVGL + 1 MB/s UDP, priority on (fresh boot) | 79,391 jobs, 0 / 0 / 0 |
+| 27 pack uploads (4.7 MB), priority off / on | 685.7 / 683.6 KB/s, 0 failures; SDK path with priority on: 658.5 KB/s |
+| FR1 row 3: uploads + 2-pass flash stress | 0 timeouts; flash 0 errors (`docs/flash-radio.md`) |
+
+`idle_wait_max_us` reached 29 ms under Wi-Fi load: the wait is a polled loop
+in the LVGL task, so it includes preemption by higher-priority Wi-Fi tasks.
+Nobody watched the panel during the load runs, so CS gaps from a starved TX
+FIFO are still unverified on screen; the board's own counters showed no errors.
 
 ## 7. Wi-Fi HIF: CPU copy instead of secure uDMA for PSRAM
 
@@ -275,8 +297,11 @@ registers are tested in `tests/fw`. Board results belong to the reviewer.
   first.
 - **Why:** doom #7 said flash writes with the radio up are unsafe. FR1 found
   no corruption (chip-limits #8), but each sector erase masks interrupts for
-  26-46 ms (`XMEMWFF3.c:1321-1331`). The boot-only policy stays until M1d
-  and the FR1 upload and A/V rows pass.
+  26-48 ms (`XMEMWFF3.c:1321-1331`). M1d reran FR1 rows 3-4: uploads +
+  stress are clean, but an erase overlapping A/V playback underruns the
+  ~46 ms I2S ring and latches audio until `RESET`. Runtime writes are
+  feasible only while audio is idle (W1 can rely on that); until then the
+  boot-only policy stays.
 - **Where:** `platform/cc35xx/asset_flash_store.c`, `asset_service.c`;
   `docs/flash-radio.md`.
 - **Upgrade check:** erase-suspend support or a shorter masked section in

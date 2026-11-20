@@ -197,7 +197,7 @@ Do not treat an offline build as a hardware measurement.
   - With the stock SDK HIF (secure uDMA), flash calls also wait behind Wi-Fi jobs for up to 280 ms.
 - **Cost:**
   - Every erase freezes LVGL for up to about 65 ms.
-  - Audio (46 ms I2S ring) survived a full pass, but the worst erase is at the ring's margin.
+  - Audio (46 ms I2S ring) survived a full pass with LVGL paused (FR1), but with LVGL running an erase reached 47.6 ms and an A/V clip started during stress underran at frame 1 and latched audio off (M1d rerun, `docs/flash-radio.md`). Erases must not overlap audio playback.
 - **What we did:**
   - Measured it with the opt-in `FLASH STRESS` build (`docs/flash-radio.md`).
   - Kept the CPU-bounce HIF.
@@ -224,7 +224,7 @@ Do not treat an offline build as a hardware measurement.
 - **What we did:**
   - `LCD DMA PRIO lcd` (`PRIOCFG=0x08010001`: CH0 first, CH1 second, at most 8 blocks) removed it: in 120 s of 1 MB/s UDP with LVGL running, 0 cancels and 0 timeouts over about 7,100 jobs, against 4 cancels and a latch with priority off.
   - Wi-Fi stayed healthy: `rx_failed=0`, and 27 pack uploads at 689 KB/s.
-  - M1d implements TX-only LCD DMA (board pending): no RX DMA or fatal RX-overflow handling on the default pixel path. RX FIFO overflow itself remains expected and masked. Priority stays at boot/off in both builds until the 10-minute board A/B; no new silicon result is claimed.
+  - M1d (2026-11-20) removed the failure mode: TX-only LCD DMA, no RX channel. 10 min of LVGL + 1 MB/s UDP gave 0 timeouts and 0 cancels with priority off and on. Priority is now on by default because, with it off, the RTOS heap low-water mark dropped to 47 KB under UDP (134 KB with it on); see [software-limitations.md](software-limitations.md) #5-#6.
   - The SDK A/B path remains opt-in with `CC35_LCD_DMA_SDK=1` ([software-limitations.md](software-limitations.md) #6).
 - **Side notes:**
   - The SDK starts both SPI channels with `remainingBytesBurst=true`, which driverlib documents as HIF-only (`dma.h:244-258`).

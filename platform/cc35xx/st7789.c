@@ -654,6 +654,12 @@ static int st7789_open(uint32_t hz, unsigned bits)
         st7789_priority.tx = attrs->txDmaChannel;
         st7789_priority.rx = attrs->rxDmaChannel;
         st7789_priority.ready = 1;
+        /* M1d board A/B: with priority off, 1 MB/s UDP drove the RTOS heap
+         * low-water mark to 47 KB (134 KB with it on) at no upload-rate cost.
+         * The SDK path also needs it to avoid the RX-overflow cancel (#9). */
+        HWREG(HOST_DMA_TGT_BASE + 0x18u) = st7789_dma_priority_value(
+            st7789_priority.boot, st7789_priority.tx, st7789_priority.rx, 1);
+        st7789_priority.current = HWREG(HOST_DMA_TGT_BASE + 0x18u);
     }
 #if CC35_DMA_TRACE
     st7789_dma_trace_init(attrs->txDmaChannel, attrs->rxDmaChannel, attrs->baseAddr, &st7789_async.active);

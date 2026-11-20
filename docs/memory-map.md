@@ -7,7 +7,7 @@ warnings and every audit. Against the M1c default:
 | Build | Signed | DTCM | DMEM (free) |
 |---|---:|---:|---:|
 | M1c default (baseline) | 1,711,596 | 51,881 | 484,541 (36,211) |
-| M1d default, TX-only | 1,712,012 (+416) | 51,905 (+24) | 468,189 (52,563), **-16,352** |
+| M1d default, TX-only (final, priority on at open) | 1,712,044 (+448) | 51,905 (+24) | 468,189 (52,563), **-16,352** |
 | M1d `CC35_LCD_DMA_SDK=1` | 1,711,692 (+96) | 51,905 (+24) | 484,541 (36,211), 0 |
 | M1d TX-only + `CC35_DMA_TRACE=1` | 1,714,508 | not measured | not measured |
 
