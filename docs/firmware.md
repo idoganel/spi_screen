@@ -1,6 +1,6 @@
 # F2/F2b firmware: built, host-measured; board confirmation pending
 
-## X1: external SPI0 NOR (built, awaiting hardware)
+## X1: external SPI0 NOR (done on board #2X 2026-11-22; radio-load step pending)
 
 `CC35_XFLASH=1` (default, validated literal 0/1) probes after LCD init,
 before LVGL/Wi-Fi startup. `CC35_XFLASH=0` omits xflash/guard sources,
@@ -56,6 +56,28 @@ its rate measures this bounce API path, not uncached streaming over a unique
 1 MiB PSRAM range. No whole-cache flush is added to the transfer path.
 The task is created lazily; other XF commands return `bench_busy` while it runs, except
 `XF STATUS`, which snapshots counters without waiting for IO.
+
+### Board results (2026-11-22, W25Q12PWSSIM)
+
+Full logs: [x1-board-results.md](x1-board-results.md). Steps 1-6 of the
+sequence below pass; step 6 (Wi-Fi + UDP load) is not run yet.
+
+| Check | Result |
+|---|---|
+| `XF INFO` | `jedec=ef8018 name=W25Q128JW bytes=16777216 limited=0 sfdp=1 sr1=00 sr2=04 sr3=40` (name shared with W25Q128JW-IM; cosmetic) |
+| `XF TEST 0 65536` | errors=0 at 1, 10, 20, 40 MHz; 40 MHz: erase 81 ms, program 383 kB/s, read 1,050 kB/s |
+| `XF BENCH 1048576 4` | 20 MHz: 1,886 / 1,487 kB/s (DTCM / PSRAM); 40 MHz: 3,396 / 2,236 kB/s; retries/failed 0 |
+| Bench during `ASSET PLAY v_motion 30` | video 30.000 fps, late=0 (alone: 30.000, late=0); decode avg 11.2 ms vs 9.7 ms, idle 53 % vs 67 %; flash 3,266 / 2,334 kB/s; 0 LCD timeouts, `LCD DMA SLOTS first=0 second=5` |
+| Guards | misaligned `XF ERASE` refused (reported as `unsupported`, not an alignment error), `XF READ 16777216 1` → `range` |
+
+The second bus works as intended: an 8 MiB flash read during playback costs
+about 4 % of the idle flash rate and 1.5 ms of decode per frame, with no late
+frames. PSRAM-bound reads reach 2.2 MB/s, about 8x the 270 kB/s that
+`v_motion` needs (9,086 compressed B/frame at 30 fps).
+
+Gaps: every `XF TEST` run used seed 1, so the erase was never proven by a
+pattern change (re-programming identical data verifies even without an
+erase); the boot `XF PROBE present=1` line was not captured on the test PC.
 
 ### Owner board sequence (not run by the implementation agent)
 
