@@ -87,7 +87,7 @@ The task is created lazily; other XF commands return `bench_busy` while it runs,
 6. Join Wi-Fi before starting audio. Repeat step 5 under 1 MB/s UDP and
    collect `WIFI STATS` as well. The spec names `tools/radioload.py`, but that
    tool currently supplies HTTP/ping, **no UDP sender**. Use the reviewer's
-   existing `python <scratch>/udpblast.py <IP> 120 1000` (documented in
+   existing `python -B tools/udpblast.py <IP> 120 1000` (documented in
    m1c-dma-abort.md), alongside
    `python -B tools/radioload.py <IP> --duration 120 --ping --csv build/x1-radio.csv`.
    Expect priority `first=0 second=5` (`0x08050001` from the usual boot value),
