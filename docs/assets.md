@@ -1,6 +1,9 @@
 # Asset packs (A1)
 
 Current persistence and reviewer commands are in [P2 flash persistence](#p2-flash-persistence).
+Long videos on the external flash (streaming playback, UART upload, the VIDEO length limit
+change and the PSRAM capacity now 1 MiB smaller) are in
+[X2](#x2-external-flash-packs-uart-upload-and-streaming-playback).
 Older A2/A3/P1 measurements below use `src=flash` for today's `src=builtin`.
 
 An offline, allocation-free decoder and a PC encoder for panel video and LVGL
@@ -77,10 +80,15 @@ metadata. Failed opening clears the output view.
 
 Limits bound CPU work as well as address arithmetic: pack <=256 MiB, dimensions
 1..240, general frame count 1..18000, FPS numerator 1..120000, denominator
-1..10000, ratio <=120 FPS. VIDEO additionally requires 240x240, <=150 frames,
-<=30 FPS and <=5 seconds. IMAGE has exactly one frame. The converter accepts
+1..10000, ratio <=120 FPS. VIDEO additionally requires 240x240 and <=30 FPS;
+since X2 it has no duration cap of its own (it was <=150 frames / 5 s, a PSRAM
+budget guess), so a VIDEO may run to the general 18,000 frames (10 min at 30 FPS).
+IMAGE has exactly one frame. The converter accepts
 integer FPS; rational rates are representable in the format. These are format
-limits; the device must impose its own storage budget before receiving a pack.
+limits; the device must impose its own storage budget before receiving a pack
+(each source has its own, see [X2](#x2-external-flash-packs-uart-upload-and-streaming-playback)).
+AUDIO entries keep their <=150 frames / 5 s limit, and an AUDIO entry must match its
+video's frame count, so a long VIDEO cannot carry audio.
 
 ## Pixels and SKIP
 
@@ -871,3 +879,187 @@ regenerated maps and the P1/P2 comparison. No board measurements were made.
 Not tested: a power cut in the middle of a save (by design it leaves no stored
 pack, so the boot falls back to the built-in pack). The boot banner still says
 `A3`; it should show the real build tag.
+
+## X2: external-flash packs, UART upload and streaming playback
+
+(Implemented and host-tested; board results pending, see the plan in
+[firmware.md](firmware.md#x2-video-packs-on-the-external-flash-uart-upload-and-streaming-playback).)
+
+The external 16 MiB NOR flash from X1 now holds one persistent asset pack of up to
+16,773,120 B, uploaded over the UART loader and played by **streaming**: the pack is never
+copied into PSRAM as a whole. This is what makes long, detailed videos possible: a pack
+must otherwise fit PSRAM (7.0 MB with the ring below) or the internal store (1.31 MB).
+No Wi-Fi is involved (X2w adds the HTTP path later).
+
+### Format change: long VIDEO entries
+
+The 150-frame / 5 s VIDEO cap is gone. A VIDEO is limited like every other entry:
+<=18,000 frames and <=30 FPS (10 min at 30 FPS), 240x240, wire RGB565. Nothing else about
+the pack changed: the same pack rebuilt with the new converter is byte-identical (checked
+with SHA-256 for the short test pack, the 1,464,598 B test pack and the 4,385,242 B
+`mandel15` pack). `assetpack.py` accepts any `--seconds` whose frame count stays within
+18,000; the default stays 5 s. AUDIO keeps its 150 frames / 5 s limit, which an AUDIO entry
+must match against its video, so a long clip carries no audio; a pack with audio can be
+listed on the xflash but its video does not play from there (`unsupported`).
+
+Each source keeps its own byte budget; the format does not know about them:
+
+| Source | Bytes available | Where it is checked |
+|---|---:|---|
+| Built-in (app slot, `ASSET_PACK`) | what fits the signed image (headroom audit >= 64 KiB) | `embed_assets.py`, link, `fw_audit.py` |
+| Internal store (P2) | 1,310,656 | `ASSET SAVE` |
+| PSRAM, Wi-Fi image (default) | **7,008,192** (was 8,056,768) | `ASSET LOAD`, `POST /pack` |
+| PSRAM, `CC35_WIFI=0` | 7,335,872 (was 8,384,448) | same |
+| PSRAM, `CC35_XFLASH=0` | 8,056,768 / 8,384,448, unchanged | same |
+| External flash (X2) | 16,773,120 (device 16 MiB - 4 KiB) | `ASSET LOAD ... xflash`, `tools/packload.py --dest xflash` |
+
+The PSRAM figures are 1,048,576 B smaller because the streaming ring below is carved off the
+top of the pack region (`ASSET LIST` prints `capacity=` and `ring_bytes=`). A part larger
+than 16 MiB (`XF INFO limited=1`) is capped at its first 16 MiB.
+
+### Store layout
+
+| Device address | Content |
+|---:|---|
+| `0x000000` | 64-byte **envelope**, little-endian words: magic `SPXF` (0x46585053), version 1, pack size, pack CRC (the pack's own CRC field), upload sequence (never 0), reserved zeros (20..55), CRC32 of bytes 0..55, inverted magic. Same shape as the internal store's `SPSF` envelope, with its own magic so one cannot be mistaken for the other |
+| `0x000040` | 16-byte **interrupted-upload marker**: magic `SPXU`, sequence, size, inverted magic. Written right after the envelope sector is erased, so a failed upload is reported as `interrupted_upload` instead of looking like a blank flash |
+| `0x001000` | pack bytes 0 .. size-1 |
+
+Capacity = device bytes - 4096. Sector 0 holds only the envelope and the marker.
+
+**Erase and program.** The upload erases the envelope sector first (the old pack is gone from
+that moment), then erases ahead of the write pointer only: 4 KiB sectors up to the first 64 KiB
+boundary (device `0x10000`), 64 KiB blocks after that, 4 KiB sectors again for the last
+partial block, and never past the pack's last 4 KiB sector. A part without a 64 KiB erase
+opcode uses sixteen 4 KiB erases (the driver refuses a missing opcode before any bus
+traffic). Payload is programmed in the 4096-byte chunks the loader delivers; the driver
+splits them into 256-byte pages. Erasing lazily keeps `ASSET READY` fast (the host waits for
+it) and leaves the unused rest of the chip untouched.
+
+**Commit order** (`asset_xstore_*`, tested against a fake NOR that fails at every operation):
+
+1. read the old envelope for its sequence, erase sector 0, read it back blank;
+2. program the interrupted-upload marker;
+3. erase ahead and program the payload chunk by chunk;
+4. one sequential pass over the flash through a 16,320-byte window computes the ordinary
+   CRC32 of every byte (compared with the CRC announced by `ASSET LOAD`), the pack CRC (its
+   own field read as zero), every entry's CRC, and then validates every block table
+   (and audio descriptors) with the same rules as `asset_pack_open`;
+5. program envelope bytes 4..63, then the magic word at 0..3, and read all 64 bytes back.
+
+Every prefix of that sequence leaves sector 0 without a valid envelope (the magic is the last
+thing programmed), so the store is valid only after step 5. A failed erase of the very first
+sector changes nothing and the old pack stays valid; every later failure leaves the store
+invalid. The host test cuts a 1.38 MB upload at each of its 376 erase/program operations and
+checks exactly that, then recovers with a normal upload.
+
+**Opening.** `ASSET SRC xflash`, `ASSET LIST` and `ASSET PLAY` trust a valid envelope plus the
+pack header and manifest checks (magic, version, record sizes, count, size equal to the
+envelope's, the header's CRC field equal to the envelope's, every manifest record's name,
+limits, canonical offsets, duplicate names and audio/video linkage). That reads 64 + 32 +
+80 x entries bytes and **no payload**, so nothing is slow at boot or when selecting the
+source (the boot path does not touch the store at all). The whole-pack CRC runs once at
+upload end and again on demand with `ASSET VERIFY` (about 5 s for 16 MB at 40 MHz,
+estimated from X1's 3.4 MB/s into DMEM plus CRC time; the board prints the real number).
+Per-frame sanity checks (codecs, sizes, contiguity, no SKIP in frame 0) run while streaming,
+because the open-time checks do not cover descriptor tables.
+
+### Upload
+
+`ASSET LOAD <bytes> <crc32hex> [baud] xflash` uses the A2 wire protocol unchanged (4096-byte
+chunks, sequence numbers, CRC32, ACK statuses, 12 retries, baud switch, `X` confirmation);
+only the destination differs. `tools/packload.py <port> <pack> --dest xflash` first asks the
+board `ASSET XINFO`, checks the size against **the capacity the board reports** and sends
+the command with the `xflash` word. Every accepted chunk is programmed before it is
+acknowledged. A flash error ends the transfer at once (sticky failure: a chunk that may be
+partly programmed is never retried into the same range). The PSRAM pack, its retained header and the
+internal store are untouched by an xflash upload.
+
+```text
+ASSET DONE 0 bytes=<n> crc=<hex> elapsed_us=<n> KB/s=<n> naks=<n> dest=xflash xflash_valid=1 program_ms=<n> erase_ms=<n> verify_ms=<n> entries=<n> seq=<n> xf_hz=40000000
+```
+
+`elapsed_us` and `KB/s` include the read-back and validation; `program_ms`, `erase_ms` and
+`verify_ms` are the flash driver's own time (`verify_ms` = read-back pass + envelope commit).
+On failure the first field is the `asset_error_t` (8 = flash I/O) and `reason=` names the step
+(`erase`, `program`, `pack_invalid`, `readback_crc`, `incomplete`, `commit`). The loader, the
+upload command and the playback raise SPI0 to 40 MHz for their duration (X1 measured it clean)
+and put `XF CLK` back afterwards; the DONE line prints the clock used.
+
+Rate estimate (not a measurement): the board programs a 4 KiB chunk in about 11 ms (X1: 383
+kB/s at 40 MHz) plus 5 ms of erase share, then ACKs, so the stop-and-wait loop adds about
+16 ms to each chunk's wire time: 1 Mbaud is wire-bound at roughly 70 KB/s (a 11.7 MB pack in
+about 170 s), 4 Mbaud at roughly 150 KB/s. The board result decides the default baud.
+
+### Streaming playback
+
+`ASSET PLAY <id> [loops]` on a VIDEO of the selected xflash store:
+
+- **Ring.** Eight 128 KiB slots (1 MiB, `.asset_ring`, NOINIT, the top of the PSRAM pack region
+  below the RTOS heap). A frame is at most 8 descriptors (96 B) plus 115,200 payload bytes, so
+  one slot always holds one whole frame and the decoder never handles a wrap.
+- **Producer.** A task at the X1 bench task's priority, with a 3 KiB DMEM stack, reads frame
+  N+k with two reads: the 96-byte descriptor table slice (plus the next frame's first
+  descriptor, which marks where this payload ends) and then the frame's whole contiguous
+  payload (up to 115,200 B in one call; the driver moves it as 4 KiB DMA jobs into DMEM and
+  copies to PSRAM, the 2.3 MB/s path X1 measured while a video played). It rewrites the
+  descriptor offsets relative to the slot, so the slot is a one-frame VIDEO entry.
+- **Consumer.** The ordinary PSRAM decode path: `asset_video_begin()` on the slot's view and
+  `asset_playback_frame()`, the same code that plays a mapped pack, then the slot is freed.
+  A host test decodes a 90-frame pack through the ring and through the mapped decoder and
+  compares the panel after every frame.
+- **Prefill** of the whole ring before the first frame (`prefill_ms`), excluded from the
+  playback clock. If the next slot is not ready the consumer **waits** (never skips: SKIP
+  bands depend on the previous frame) and counts `underruns` and `stall_us_max`; the stall
+  counts toward lateness.
+- **Loops.** The producer continues with frame 0 right behind the last frame, so a loop
+  boundary needs no second prefill and no gap (the spec text said "restart and re-prefill";
+  this is the same restart, kept ahead of the consumer). Frame 0 never contains SKIP bands, so
+  the panel is rebuilt completely at each loop.
+- **Errors and aborts** (flash error, bad frame, decode or DMA error, Wi-Fi upload request):
+  the producer is stopped and waited out (at most one frame read, ~50 ms), the last LCD DMA
+  drains, the ring is freed and the flash clock restored.
+- **Busy.** While a stream or an xflash upload runs, `XF` commands except `XF STATUS` answer
+  `XF error=busy`; a stream or upload cannot start while `XF BENCH` runs.
+
+PLAY report: the usual line with `src=xflash`, plus
+`underruns=<n> stall_us_max=<n> prefill_ms=<n> flash_kbs=<n> flash_need_kbs=<n> ring_slots=8 xf_hz=<n>`.
+`flash_kbs` is the rate while the producer was inside a read (the capacity of the path);
+`flash_need_kbs` is the average rate the clip asked for during playback.
+
+### Capacity of 16,773,120 B for the detailed clip
+
+The test clip is a Mandelbrot zoom at 240x240 (compresses like natural video: 45-51% of raw
+with LZ4), scaled by the converter from `mandelbrot=s=480x480:rate=30`. Sizes are measured
+with the host `assetpack.exe` (Debug), dithering off:
+
+| Pack | Frames | FPS | Pack bytes | Bytes/frame (avg, max) | Needs | Duration that fits 16,773,120 B |
+|---|---:|---:|---:|---:|---:|---:|
+| `x2_m15` | 225 | 15 | 11,716,034 | 52,071 / 62,170 | 0.78 MB/s | 21.5 s (322 frames) |
+| `x2_m20` | 200 | 20 | 11,260,004 | 56,299 / 62,369 | 1.13 MB/s | 14.9 s (297 frames) |
+| `x2_m30` | 180 | 30 | 10,625,664 | 59,031 / 62,369 | 1.77 MB/s | 9.5 s (284 frames) |
+
+X1 measured 2.33 MB/s from flash into PSRAM during a 30 FPS video, so 15 and 20 FPS have
+headroom and 30 FPS is the limit case (76% of the measured rate, before the CPU contention
+of a 26 ms decode). Content that compresses like UI graphics (`v_motion`: 9 KB/frame) holds
+well over 30 minutes' worth of frames, bounded by the 18,000-frame limit.
+
+Rebuild:
+
+```powershell
+ffmpeg -v error -f lavfi -i "mandelbrot=s=480x480:rate=30" -t 15 -c:v ffv1 -y build/detailed15s.mkv
+python -B tools/assetpack.py build build/x2_m15.bin --exe build/host/Debug/assetpack.exe --video m15 build/detailed15s.mkv --seconds 15 --fps 15 --dither 0
+python -B tools/assetpack.py build build/x2_m20.bin --exe build/host/Debug/assetpack.exe --video m20 build/detailed15s.mkv --seconds 10 --fps 20 --dither 0
+python -B tools/assetpack.py build build/x2_m30.bin --exe build/host/Debug/assetpack.exe --video m30 build/detailed15s.mkv --seconds 6 --fps 30 --dither 0
+```
+
+(`build/` is ignored; a pack is an ordinary file and can be copied to another PC.)
+
+### Host tests (run by `check.ps1`)
+
+| Test | Covers |
+|---|---|
+| `asset_xstore_upload_commit` | envelope words, torn/short/corrupt headers, the commit order, the interrupt sweep (fail at every erase/program operation), erase-ahead bounds (aligned, in order, never past the pack end, 64 KiB blocks only when aligned), windowed validation giving the same verdict as `asset_pack_open` for 25 re-signed edits of a video pack and an A/V pack, bit flips found by the read-back CRC, read failures, the UART chunk path with corrupt/duplicate/failing chunks |
+| `asset_stream_ring_long_video` | frame assembly vs the mapped decoder (90 frames, all codecs, panel compared after every frame), ring order under six producer/consumer schedules over three loops including underruns, a held slot never overwritten, error stickiness, damaged descriptors, the long-VIDEO limits (151, 160, 400, 18,000 and 18,001 frames, 31 FPS) and window-size independence of the scan |
+| `packload_protocol` | `--dest xflash`: capacity query, size check against the board's capacity, command text, DONE validation, refusals |
+| `asset_runtime` | PSRAM capacity unchanged without the ring |

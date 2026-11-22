@@ -1,5 +1,6 @@
 """Offline ffmpeg front end. All temporary files live beside the output pack."""
 import argparse
+import math
 import os
 from pathlib import Path
 import shutil
@@ -30,8 +31,10 @@ def encode(exe, ffmpeg, output, entries):
             kind, name, source, opts, lavfi = entry
             size = 240 if kind == "video" else opts.size
             seconds = opts.seconds if opts.seconds is not None else (5 if kind == "video" else 1.5)
-            if kind == "video" and (opts.alpha or seconds > 5 or opts.fps > 30):
-                raise ValueError("VIDEO: no alpha, at most 5 seconds and 30 fps")
+            # X2: the 5 s cap is gone; the format allows 18,000 frames (10 min at 30 fps) and the
+            # source the pack is loaded into decides what fits.
+            if kind == "video" and (opts.alpha or opts.fps > 30 or math.ceil(seconds * opts.fps) > 18000):
+                raise ValueError("VIDEO: no alpha, at most 30 fps and 18,000 frames")
             cmd = [ffmpeg, "-v", "error", "-nostdin", "-threads", "1"]
             if lavfi:
                 cmd += ["-f", "lavfi"]

@@ -49,6 +49,14 @@ SysConfig uses Three Pin SPI0, GPIO CS initially high, DMA TX=4
 and RX=5. LCD keeps 0/1, UART 2/3, Wi-Fi HIF 11. Generated pin and DMA
 tables were inspected offline; no electrical or timing result is claimed.
 
+**X2 uses this flash as the asset store.** The whole usable range (16 MiB minus one
+4 KiB sector) belongs to the store: sector 0 holds its envelope, the pack starts at
+`0x1000` ([assets.md](assets.md#x2-external-flash-packs-uart-upload-and-streaming-playback)).
+`XF ERASE` and `XF TEST` are still raw, destructive X1 commands: run them over the store
+and the pack is damaged (`XF TEST 0 ...` erases the envelope, so the store becomes
+invalid; an erase above `0x1000` is only noticed by `ASSET VERIFY` or a bad frame). The
+streaming ring that reads it lives in PSRAM, so PSRAM gives up 1 MiB of pack capacity.
+
 `XF BENCH` uses the single 4096-byte xflash bounce buffer in DMEM and CPU-copies
 into **0x60000000..0x60000fff**, the linker-reserved boot scratch page.
 No runtime owner uses this page; the boot chain uses it only before the

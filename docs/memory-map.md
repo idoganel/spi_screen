@@ -1,5 +1,36 @@
 # Memory map
 
+X2 (2026-11-22, external-flash packs and streaming playback; full links of the working
+tree, 0 warnings in our files and in generated/SDK code, every audit passed). Against the
+X1 default rebuilt from the same tree before any X2 change:
+
+| Build | Signed image | FLASH used | DTCM used (free) | DMEM used (free) | PSRAM pack capacity |
+|---|---:|---:|---:|---:|---:|
+| X1 default (baseline, `build/x2-before-default.map`) | 1,719,888 | 1,713,188 | 53,609 (11,926) | 475,357 (45,395) | 8,056,768 |
+| X2 default (`CC35_XFLASH=1`, `build/x2-default.map`) | 1,730,320 (+10,432) | 1,723,620 (+10,432) | 53,609 (11,926), **+0** | 479,549 (41,203), **+4,192** | **7,008,192** (-1,048,576) |
+| X2 `CC35_XFLASH=0` (`build/x2-off.map`) | 1,712,588 | 1,705,888 | 52,173 (13,362) | 468,445 (52,307) | 8,056,768, unchanged |
+
+- **PSRAM:** `.asset_ring` takes the top 1 MiB of the pack region (8 slots x 128 KiB,
+  `0x606b0000..0x607b0000` with Wi-Fi, directly under the RTOS heap; `0x60700000..0x60800000`
+  with `CC35_WIFI=0`). `.asset_psram` shrinks by the same amount: 7,008,192 B with Wi-Fi,
+  7,335,872 B without. The ring is NOINIT and owned by `asset_xflash.obj`; the audit pins
+  both bounds. `CC35_XFLASH=0` has no ring and the capacity it had.
+- **DTCM +0:** every X2 static is in `.internalRAM.bss.*` (DMEM). The audit rejects any
+  `.bss`/`.data` input of the X2 objects.
+- **DMEM +4,192 B** (budget 8 KiB): `asset_xflash.obj (.internalRAM.bss.xstream)` 3,952 B
+  (the 3,072 B producer stack, its TCB, three semaphores, the stream state, the play and
+  record scratch), the 256 B `ASSET DONE` text buffer (`.internalRAM.bss.assets`; it also
+  grows the `CC35_XFLASH=0` image by 256 B), 8 B for the XF exclusive flag
+  (`.internalRAM.bss.xflash`), less 24 B of padding.
+- **Flash +10,432 B:** the four new portable modules, the xflash glue and the longer
+  console code. The signed image keeps 76,016 B of headroom (the audit minimum is 65,536 B).
+  `CC35_XFLASH=0` is +480 B over X1's `CC35_XFLASH=0` (the shared LIST/PLAY/LOAD refactor and
+  the DONE buffer); none of the X2 objects, nor the ring, is linked there.
+
+Maps for the three rows: `python -B tools/memmap.py --map build/x2-before-default.map
+--variant x2-before --map build/x2-off.map --variant x2-off --map build/x2-default.map
+--variant x2-default`. The generated tables at the end of this file are the X2 default.
+
 X1 (2026-11-22, external SPI0 NOR; measured on full links, 0 warnings in our
 files, every audit passed). Signed image size and region use per variant:
 
@@ -154,7 +185,7 @@ Generated tables below remain the older baseline. Regenerate with
 replacement table has been fabricated from unlinked objects.
 
 Date: 2026-11-22
-Commit: `5be850b` (working tree)
+Commit: `8819dc1` (working tree)
 
 Generated from the TI linker map by `tools/memmap.py` (ported from doom_cc35,
 classifier adapted to this project). Regenerate after a firmware build:
@@ -263,15 +294,15 @@ by TI (some shared-region names are truncated). Reserved wireless/peripheral
 and off-target LOG regions are not application RAM. The 1-byte PSRAM region
 in `=0` is a linker placeholder, not usable memory.
 
-| Region | Origin | x1-default size | x1-default used | x1-default free | x1-default % used |
+| Region | Origin | x2-default size | x2-default used | x2-default free | x2-default % used |
 | --- | --- | --- | --- | --- | --- |
 | CRAM | 0x00000000 | 32,768 | 14,072 | 18,696 | 42.94% |
 | FLASH_INT_VEC | 0x14000000 | 9,216 | 8,468 | 748 | 91.88% **HIGH** |
-| FLASH | 0x14002400 | 1,805,312 | 1,713,188 | 92,124 | 94.90% **HIGH** |
+| FLASH | 0x14002400 | 1,805,312 | 1,723,620 | 81,692 | 95.47% **HIGH** |
 | TCM_DRAM_NON_SECURE | 0x20000000 | 65,535 | 53,609 | 11,926 | 81.80% |
 | CONNECTIVITY_SHARED_M | 0x28000000 | 256 | 132 | 124 | 51.56% |
 | BOOT_REPORT_SHARED_ME | 0x28000100 | 3,248 | 0 | 3,248 | 0.00% |
-| DRAM | 0x28000db0 | 520,752 | 475,357 | 45,395 | 91.28% **HIGH** |
+| DRAM | 0x28000db0 | 520,752 | 479,549 | 41,203 | 92.09% **HIGH** |
 | ASSET_HANDOFF | 0x2807ffe0 | 32 | 32 | 0 | 100.00% **HIGH** |
 | PSRAM | 0x60000000 | 8,388,608 | 8,388,608 | 0 | 100.00% **HIGH** |
 | LOG_DATA | 0x90000000 | 262,144 | 0 | 262,144 | 0.00% |
@@ -290,7 +321,7 @@ COPY logging sections are excluded. All parsed inputs and attributes are
 available through `--json`. Our objects are split into LVGL, UI, assets,
 display, wifi/app and platform by object name prefix.
 
-### x1-default
+### x2-default
 
 #### CRAM
 
@@ -320,8 +351,8 @@ display, wifi/app and platform by object name prefix.
 
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
-| output (load/run) | `.text` | 1,114,976 | LVGL: 108,604; RTOS: 11,812; SDK/driver: 62,508; SDK/network: 862,946; UI: 2,766; assets: 13,938; bench/test-only: 1,786; display: 10,264; platform: 19,000; runtime: 15,972; wifi/app: 5,380 |
-| output (load/run) | `.rodata` | 515,360 | LVGL: 134,188; RTOS: 81; SDK/driver: 5,474; SDK/network: 204,904; UI: 155,646; assets: 3,419; bench/test-only: 274; display: 3,713; platform: 5,212; runtime: 634; wifi/app: 1,815 |
+| output (load/run) | `.text` | 1,123,488 | LVGL: 108,604; RTOS: 11,812; SDK/driver: 62,508; SDK/network: 862,946; UI: 2,766; assets: 22,270; bench/test-only: 1,786; display: 10,264; platform: 19,160; runtime: 15,992; wifi/app: 5,380 |
+| output (load/run) | `.rodata` | 517,280 | LVGL: 134,188; RTOS: 81; SDK/driver: 5,474; SDK/network: 204,904; UI: 155,646; assets: 5,324; bench/test-only: 274; display: 3,713; platform: 5,228; runtime: 633; wifi/app: 1,815 |
 | output (load/run) | `.asset_flash` | 62,368 | assets: 62,358; runtime: 10 |
 | output (load) | `.TI.ramfunc` | 13,796 | LVGL: 11,848; SDK/driver: 1,882; display: 48; runtime: 18 |
 | output (load/run) | `.text.__TI` | 3,732 | runtime: 3,732 |
@@ -363,12 +394,12 @@ display, wifi/app and platform by object name prefix.
 
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
-| output (load/run) | `.internalRAM.bss` | 277,089 | LVGL: 65,536; SDK/driver: 21,509; SDK/network: 1,848; assets: 91,664; display: 65,568; platform: 27,937; runtime: 31; wifi/app: 2,996 |
+| output (load/run) | `.internalRAM.bss` | 281,281 | LVGL: 65,536; SDK/driver: 21,509; SDK/network: 1,848; assets: 95,872; display: 65,568; platform: 27,945; runtime: 7; wifi/app: 2,996 |
 | output (load/run) | `.wifi_ram` | 177,221 | SDK/driver: 89,088; SDK/network: 5,643; assets: 40,044; runtime: 10; wifi/app: 42,436 |
 | output (load/run) | `.internalRAM` | 16,384 | platform: 16,384 |
 | output (load/run) | `.internalRAM.data` | 2,608 | SDK/driver: 14; SDK/network: 2,592; runtime: 2 |
 | output (load/run) | `.stack` | 2,048 | runtime: 2,048 |
-| input | asset_player.obj (.internalRAM.bss.assets) in .internalRAM.bss [load/run] | 91,664 | assets |
+| input | asset_player.obj (.internalRAM.bss.assets) in .internalRAM.bss [load/run] | 91,920 | assets |
 | input | <linker> (.common:ram_heap) in .wifi_ram [load/run] | 80,095 | SDK/driver |
 | input | lvgl_stdlib_builtin_lv_mem_core_builtin.obj (.internalRAM.bss.lvgl) in .internalRAM.bss [load/run] | 65,536 | LVGL |
 | input | web.obj (.bss.web_response) in .wifi_ram [load/run] | 41,024 | wifi/app |
@@ -388,11 +419,13 @@ display, wifi/app and platform by object name prefix.
 
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
-| output (load/run) | `.asset_psram` | 8,056,768 | assets: 8,056,768 |
+| output (load/run) | `.asset_psram` | 7,008,192 | assets: 7,008,192 |
+| output (load/run) | `.asset_ring` | 1,048,576 | assets: 1,048,576 |
 | output (load/run) | `.externalRAM.rtos_heap` | 327,680 | RTOS: 327,680 |
 | output (load/run) | `.psram_boot_scratch` | 4,096 | runtime: 4,096 |
 | output (load/run) | `.asset_psram_hdr` | 64 | assets: 64 |
-| input | asset_player.obj (.asset_psram) in .asset_psram [load/run] | 8,056,768 | assets |
+| input | asset_player.obj (.asset_psram) in .asset_psram [load/run] | 7,008,192 | assets |
+| input | asset_xflash.obj (.asset_ring) in .asset_ring [load/run] | 1,048,576 | assets |
 | input | ti_freertos_config.obj (.bss.ucHeap) in .externalRAM.rtos_heap [load/run] | 327,680 | RTOS |
 | input | <linker> (padding/reservation) in .psram_boot_scratch [load/run] | 4,096 | runtime |
 | input | asset_player.obj (.asset_psram_hdr) in .asset_psram_hdr [load/run] | 64 | assets |

@@ -35,13 +35,31 @@ int asset_upload_begin(asset_upload_t *s, void *destination, uint32_t capacity,
     return 0;
 }
 
+int asset_upload_begin_sink(asset_upload_t *s, uint32_t capacity, uint32_t size, uint32_t crc,
+                            asset_upload_sink_t sink, void *context)
+{
+    memset(s, 0, sizeof(*s));
+    if (!sink || size < ASSET_HEADER_SIZE || size > capacity) { return -1; }
+    s->sink = sink;
+    s->sink_context = context;
+    s->size = size;
+    s->crc = crc;
+    return 0;
+}
+
 unsigned asset_upload_chunk(asset_upload_t *s, uint32_t sequence,
                             const void *data, uint32_t size, uint32_t crc)
 {
     if (sequence != s->sequence) { return 2; }
-    if (!s->destination || !size || size > ASSET_UPLOAD_CHUNK || size > s->size - s->received ||
-        asset_crc32(data, size) != crc) { return 1; }
-    memcpy(s->destination + s->received, data, size);
+    if ((!s->destination && !s->sink) || s->failed || !size || size > ASSET_UPLOAD_CHUNK ||
+        size > s->size - s->received || asset_crc32(data, size) != crc) { return 1; }
+    if (s->sink) {
+        /* The medium may already hold part of this chunk after a failure, so a failed
+         * sink call ends the upload instead of letting the host retry the same range. */
+        if (s->sink(s->sink_context, s->received, data, size)) { s->failed = 1; return 1; }
+    } else {
+        memcpy(s->destination + s->received, data, size);
+    }
     s->received += size;
     ++s->sequence;
     return 0;

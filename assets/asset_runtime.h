@@ -8,10 +8,23 @@
 #define ASSET_PSRAM_HEADER 0x60001000U
 #define ASSET_PSRAM_HEADER_BYTES 64U
 #define ASSET_PSRAM_BASE (ASSET_PSRAM_HEADER + ASSET_PSRAM_HEADER_BYTES)
-#if defined(CC35_WIFI) && CC35_WIFI
-#define ASSET_PSRAM_CAPACITY (8U * 1024U * 1024U - 4096U - ASSET_PSRAM_HEADER_BYTES - 327680U)
+/* X2: xflash streaming playback keeps a frame-slot ring in PSRAM, carved
+ * permanently from the top of the pack region (`.asset_ring`, linker script). A frame is
+ * at most 8 descriptors (96 B) + 115,200 payload B, so a 128 KiB slot always holds one
+ * whole frame. The ring exists only in CC35_XFLASH=1 builds; with the external flash
+ * code absent the pack capacity is exactly what it was before X2. */
+#define ASSET_STREAM_SLOTS 8U
+#define ASSET_STREAM_SLOT_BYTES (128U * 1024U)
+#define ASSET_STREAM_RING_BYTES (ASSET_STREAM_SLOTS * ASSET_STREAM_SLOT_BYTES)
+#if defined(CC35_XFLASH) && CC35_XFLASH
+#define ASSET_PSRAM_RING_RESERVE ASSET_STREAM_RING_BYTES
 #else
-#define ASSET_PSRAM_CAPACITY (8U * 1024U * 1024U - 4096U - ASSET_PSRAM_HEADER_BYTES)
+#define ASSET_PSRAM_RING_RESERVE 0U
+#endif
+#if defined(CC35_WIFI) && CC35_WIFI
+#define ASSET_PSRAM_CAPACITY (8U * 1024U * 1024U - 4096U - ASSET_PSRAM_HEADER_BYTES - 327680U - ASSET_PSRAM_RING_RESERVE)
+#else
+#define ASSET_PSRAM_CAPACITY (8U * 1024U * 1024U - 4096U - ASSET_PSRAM_HEADER_BYTES - ASSET_PSRAM_RING_RESERVE)
 #endif
 #define ASSET_UPLOAD_CHUNK 4096U
 
@@ -23,12 +36,22 @@ void asset_pipeline_begin(asset_pipeline_t *pipeline);
 unsigned asset_pipeline_buffer(const asset_pipeline_t *pipeline);
 void asset_pipeline_sent(asset_pipeline_t *pipeline);
 
+/* Where accepted chunk bytes go: a memory destination (PSRAM pack), or a sink
+ * callback (X2 programs them straight into the external flash). A sink returns 0, or
+ * nonzero when the medium failed; that failure is sticky (`failed`) because a retried
+ * chunk must never be programmed twice. Chunks are accepted strictly in order. */
+typedef int (*asset_upload_sink_t)(void *context, uint32_t offset, const void *data, uint32_t size);
 typedef struct {
     uint8_t *destination;
     uint32_t size, received, sequence, crc;
+    asset_upload_sink_t sink;
+    void *sink_context;
+    int failed;
 } asset_upload_t;
 int asset_upload_begin(asset_upload_t *state, void *destination, uint32_t capacity,
                        uint32_t size, uint32_t crc);
+int asset_upload_begin_sink(asset_upload_t *state, uint32_t capacity, uint32_t size, uint32_t crc,
+                            asset_upload_sink_t sink, void *context);
 /* 0 accepted, 1 CRC/length failure, 2 sequence failure; duplicates never write. */
 unsigned asset_upload_chunk(asset_upload_t *state, uint32_t sequence,
                             const void *data, uint32_t size, uint32_t crc);

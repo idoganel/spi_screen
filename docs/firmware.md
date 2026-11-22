@@ -1,5 +1,98 @@
 # F2/F2b firmware: built, host-measured; board confirmation pending
 
+## X2: video packs on the external flash, UART upload and streaming playback
+
+Offline implementation (host tests, both firmware variants build with 0 warnings and pass
+`tools/fw_audit.py`); **no board measurement yet**. Design and numbers:
+[assets.md](assets.md#x2-external-flash-packs-uart-upload-and-streaming-playback). Needs the X1
+wiring and a flash fitted; without one every xflash command refuses with `reason=absent`.
+
+`CC35_XFLASH=0` omits all of it: `asset_xflash.c`, `asset_xpack.c`, `asset_xstore.c`,
+`asset_stream.c`, the `.asset_ring` section and the producer task are not linked (the audit
+checks that), the PSRAM pack capacity is exactly the pre-X2 value, and the xflash words of
+the console refuse (`ASSET SRC xflash refused reason=CC35_XFLASH=0`,
+`ASSET LOAD ... xflash refused reason=CC35_XFLASH=0`, `ASSET VERIFY refused ...`,
+`ASSET XINFO present=0 reason=CC35_XFLASH=0`).
+
+| Command | Output / constraints |
+|---|---|
+| `ASSET XINFO` | `ASSET XINFO present=1 jedec= name= device_bytes= limited= capacity= hz= store=valid\|none\|interrupted_upload\|<reason> [bytes= pack_crc= seq= entries= selected=]`. The host loader asks this for the capacity |
+| `ASSET SRC xflash` | Opens the store (envelope + pack header + manifest checks, no payload read). Failure: `ASSET SRC xflash refused reason=<absent\|none\|interrupted_upload\|magic\|version\|header_crc\|size\|pack_header\|pack_manifest\|read> [detail=<pack error>]`, then `ASSET ERROR ...`; the previous source stays. `ASSET SRC flash\|psram` deselects it |
+| `ASSET LIST` | With xflash selected: `ASSET LIST src=xflash restored=0 seq= bytes= entries= psram_base= capacity= valid= anim_errors= store_capacity= ring_bytes= xflash_capacity=` and one line per entry in the usual format (descriptor tables are read in windows). Every source's LIST now also prints `ring_bytes=` |
+| `ASSET PLAY <id> [loops]` | Streams a VIDEO from the selected store (see below). `ASSET PLAY <id> src=xflash error=not_found\|not_video\|unsupported reason=audio_on_xflash` for the clear refusals |
+| `ASSET VERIFY` | Whole-pack CRC against the envelope: `ASSET VERIFY crc=ok bytes= pack_crc= seq= entries= verify_ms= KB/s= xf_hz=` or `ASSET VERIFY crc=fail reason=<crc\|read\|...>`. Works on the store whether or not it is selected |
+| `ASSET LOAD <bytes> <crc32hex> [baud=1000000] xflash` | UART upload straight into the store, same protocol as before; ends with `ASSET DONE ... dest=xflash xflash_valid=1 program_ms= erase_ms= verify_ms= entries= seq= xf_hz=`. Refusals before the baud switch: `ASSET LOAD xflash refused reason=<absent\|busy\|size capacity=<n>\|erase\|...>` |
+| `XF ...` | While an xflash upload or a stream runs everything except `XF STATUS` answers `XF error=busy`; `ASSET LOAD ... xflash` and `ASSET PLAY` on xflash refuse with `reason=busy` while `XF BENCH` runs |
+
+The three xflash commands that move much data (`LOAD`, `VERIFY`, `PLAY`) raise SPI0 to 40 MHz
+for their duration and restore the previous `XF CLK` value; the 20 MHz probe default is too
+slow for a detailed 20 FPS clip (X1: 1.49 MB/s into PSRAM at 20 MHz, 2.24 MB/s at 40 MHz).
+`LOAD` and `VERIFY` also borrow one LCD DMEM band (16,320 B) as the read window, so the
+read-back pass is a direct DMA into DMEM (no bounce copy); `PLAY` and the others need no
+window. A source change is invisible to the panel scene: ANIM/IMAGE entries and
+`LV SCENE assets` use the mapped source (`ASSET SRC flash|psram`), never the xflash.
+
+**Producer.** `xstream` task, priority 1 (the X1 bench task's), 3 KiB stack in DMEM, created
+at the first stream. Per frame: one read of the 96-byte descriptor slice plus the next frame's
+first descriptor, one read of the whole contiguous payload (up to 115,200 B), both through
+`xflash_read_any` (4 KiB DMA jobs into the DMEM bounce, CPU copy into the PSRAM slot). It
+sleeps on a counting semaphore of free slots, so it runs only when the consumer sleeps, waits
+for SPI DMA or has finished a frame. **Consumer** = the PLAY loop: it waits on a counting
+semaphore of ready slots (10 s guard), decodes with the code that plays a mapped pack, frees
+the slot. No `printf` in either; the report is printed after playback.
+
+Entry points added to the X1 driver, and why: none in the transfer code. The adapter uses
+`xflash_read` (direct DMA into DMEM/DTCM; it returns `-6` for other memory before it touches
+the bus, then the adapter falls back to `xflash_read_any` for PSRAM and the console stack),
+`xflash_read_any`, `xflash_program`, `xflash_erase` (16 x 4 KiB when the part has no 64 KiB
+opcode), `xflash_info` and `xflash_set_hz`. `xflash_console.c` gained
+`xflash_exclusive_begin()/end()` so the XF console cannot interleave with a stream or an
+upload (a bench started first blocks them instead).
+
+### X2 board procedure (reviewer; nothing here has been run)
+
+Build the packs (see assets.md) and the firmware (`scripts/build-fw.ps1`, default), flash,
+open the console at 115200. Use the console port of your PC (COM8 in the X1 run).
+
+1. **Regression.** Boot. `ASSET LIST`, then `ASSET PLAY v_motion 5`.
+   Expect `ASSET LIST src=builtin ... capacity=7008192 ... ring_bytes=1048576` (the PSRAM pack
+   capacity is 1,048,576 B smaller than before, 8,056,768 -> 7,008,192) and
+   `ASSET PLAY v_motion src=builtin frames=30 target_fps=30/1 achieved_fps=30.000 late=0 ...
+   errors=0` (src is `store` if a P2 pack is saved). Also `MEM`: note `console_stack_free_min`.
+2. **Upload.** Close the terminal, then
+   `python -B tools/packload.py COM8 build/x2_m15.bin --dest xflash`.
+   Expect `ASSET DONE 0 bytes=11716034 crc=<hex> elapsed_us=... KB/s=... naks=0 dest=xflash
+   xflash_valid=1 program_ms=... erase_ms=... verify_ms=... entries=1 seq=1 xf_hz=40000000`
+   and `Host achieved ... KB/s`. Estimates (not measurements): program ~31 s (383 kB/s),
+   erase ~15 s (180 blocks x 81 ms), verify ~7 s (3.4 MB/s read plus three CRC passes),
+   total at 1 Mbaud about 170-200 s. Then in the console: `ASSET SRC xflash`, `ASSET LIST`,
+   expect `src=xflash ... seq=1 bytes=11716034 entries=1 ... xflash_capacity=16773120` and
+   `m15 type=VIDEO 240x240 frames=225 fps=15/1 format=1 version=1 packed=11715922
+   raw=25920000 payload=11694322 skip/lz4/raw/adpcm=0/.../.../0`. Repeat with `--baud
+   2000000`, `3000000`, `4000000` on `build/x2_m30.bin` (10,625,664 B): `naks` should stay 0
+   and the host rate should rise; keep 1 Mbaud as the default unless a higher rate is clean.
+3. **Persistence.** `SYS RESET`; no boot delay from the store (boot does not read it).
+   `ASSET SRC xflash`, `ASSET LIST`: same pack. `ASSET VERIFY`: expect `crc=ok` and about 5-8 s.
+4. **Streaming.** `ASSET PLAY m15`, `ASSET PLAY m20`, `ASSET PLAY m30` (re-upload m20/m30 or
+   keep the last one uploaded; the store holds one pack), each followed by `LCD DMA STATUS`,
+   `LCD TIMEOUTS`, `XF STATUS`.
+   Expect for m15 and m20 `src=xflash ... achieved_fps=15.000|20.000 late=0 ... errors=0
+   underruns=0 stall_us_max=0 prefill_ms=200-400 flash_kbs=~2000 flash_need_kbs=~780|~1130
+   ring_slots=8 xf_hz=40000000`, `LCD TIMEOUTS count=0`, `LCD DMA STATUS ... unexpected=0
+   failed=0 canceled=0`, `XF STATUS ... retries=0 failed=0 timeouts=0`. m30 is the limit test
+   (needs ~1.77 MB/s and a ~26 ms decode in a 33.3 ms frame): record `late`, `underruns`,
+   `decode_us_avg`, `flash_kbs`, no pass/fail. Watch the panel for stale bands or corruption.
+   `ASSET PLAY m15 3` checks the seamless loop (no gap, `late=0`).
+5. **Interruption.** Start `python -B tools/packload.py COM8 build/x2_m20.bin --dest xflash`
+   and pull the USB cable halfway. After reconnecting: `ASSET XINFO` -> `store=interrupted_upload`,
+   `ASSET SRC xflash` -> `ASSET SRC xflash refused reason=interrupted_upload`, then
+   `ASSET SRC flash`, `ASSET PLAY v_motion 5` still plays the built-in pack. (If only the host
+   side is killed and the board stays powered, the board times out after 5 s with
+   `ASSET DONE 3 ... xflash_valid=0 reason=incomplete`.)
+6. **Power cycle** (owner). Upload `m15` again, unplug, replug, `ASSET SRC xflash`,
+   `ASSET PLAY m15`: the pack is still there and plays.
+   Also run `MEM` after steps 2-4: `console_stack_free_min` must stay above 512 B.
+
 ## X1: external SPI0 NOR (done on board #2X 2026-11-22; radio-load step pending)
 
 `CC35_XFLASH=1` (default, validated literal 0/1) probes after LCD init,
@@ -709,6 +802,17 @@ separately if needed; this repository's offline checks do not install anything.
 At default 1 Mbaud the 8N1 ceiling is 100 KB/s; 60–95 KB/s is a provisional
 transport estimate, not a board result. Actual board and host rates include
 different startup/finalization intervals, so retain both reported values.
+
+**X2 destination.** `ASSET LOAD <size> <crc> [baud] xflash` speaks exactly this protocol; steps
+1-4 are unchanged except that each accepted chunk is **programmed into the external flash
+before it is acknowledged** (erasing ahead as the write pointer needs it, up to 64 KiB blocks in
+about 0.1-2 s, well inside the host's 2 s retry window and the board's 5 s idle timer). Step 5
+becomes: read the whole pack back, check the announced CRC, validate header, manifest,
+entry CRCs and block tables, commit the envelope; `ASSET DONE` carries
+`dest=xflash xflash_valid=<0|1> program_ms erase_ms verify_ms entries seq xf_hz` instead of
+`psram_valid` and, on failure, `reason=`. A flash program/erase error ends the transfer
+immediately (the host's retries would otherwise re-program a range that may already hold
+data). The PSRAM pack and its retained header are not touched.
 
 ### A2 board procedure (reviewer only)
 

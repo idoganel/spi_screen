@@ -121,7 +121,7 @@ SOURCES := $(FW_DIR)/app/main_app.c \
 SOURCES := $(filter-out %/wifi.c %/wifi_files.c %/wifi_port.c %/wifi_hif.c %/wifi_xmem.c %/web.c %/asset_service.c,$(SOURCES))
 SOURCES := $(filter-out %/flash_stress.c %/flash_stress_core.c,$(SOURCES))
 ifeq ($(CC35_XFLASH),0)
-SOURCES := $(filter-out %/xflash.c %/xflash_core.c %/xflash_console.c %/spi0_guard.c,$(SOURCES))
+SOURCES := $(filter-out %/xflash.c %/xflash_core.c %/xflash_console.c %/spi0_guard.c %/asset_xflash.c %/asset_xpack.c %/asset_xstore.c %/asset_stream.c,$(SOURCES))
 endif
 ifeq ($(CC35_FLASH_RADIO_TEST),1)
 SOURCES += $(REPO_DIR)/platform/cc35xx/flash_stress.c $(REPO_DIR)/common/flash_stress_core.c
@@ -175,7 +175,7 @@ $(foreach source,$(SOURCES),$(eval $(call C_RULE,$(source))))
 compile: $(OBJECTS)
 	$(CC) -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 -Wl,-u,_c_int00 $(filter-out $(BUILD_DIR)/lvgl_%,$(OBJECTS)) "$(BUILD_DIR)/lvgl_link.cmd" \
         -L"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" -L"$(BUILD_DIR)/syscfg" \
-        $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) -Wl,--define=CC35_DMA_TRACE=$(CC35_DMA_TRACE) "$(FW_DIR)/cc35xx_freertos.cmd" \
+        $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) -Wl,--define=CC35_XFLASH=$(CC35_XFLASH) -Wl,--define=CC35_DMA_TRACE=$(CC35_DMA_TRACE) "$(FW_DIR)/cc35xx_freertos.cmd" \
         -Wl,-m,"$(BUILD_DIR)/spi_screen.map" -Wl,--rom_model -Wl,--warn_sections \
         -L"$(TICLANG_ARMCOMPILER)/lib" -llibc.a -o "$(BUILD_DIR)/spi_screen.out"
 images:

@@ -2,6 +2,9 @@
 #include "asset_runtime.h"
 #include "asset_retain.h"
 #include "asset_flash_store.h"
+#if CC35_XFLASH
+#include "asset_xflash.h"
+#endif
 #if CC35_FLASH_RADIO_TEST
 #include "flash_stress.h"
 #endif
@@ -47,6 +50,9 @@ static uint8_t asset_player_still[ASSET_FRAME_CAPACITY]
     __attribute__((section(".internalRAM.bss.assets"), aligned(32)));
 static asset_wire_t asset_player_wire __attribute__((section(".internalRAM.bss.assets")));
 static uint8_t asset_player_input[512] __attribute__((section(".internalRAM.bss.assets")));
+/* ASSET DONE is replayed for a retransmitted final chunk, so it outlives the receive loop;
+ * DMEM keeps it out of DTCM and off the 4 KiB console stack. */
+static char asset_player_done[256] __attribute__((section(".internalRAM.bss.assets")));
 static asset_pack_t asset_player_flash, asset_player_ram, asset_player_stored;
 static asset_entry_t asset_player_animation;
 static asset_anim_t asset_player_decoder;
@@ -68,6 +74,15 @@ const char *asset_player_source(void)
     case ASSET_SOURCE_STORE: return "store";
     default: return "builtin";
     }
+}
+
+/* What LIST/PLAY report: the xflash store when selected, else the mapped pack's source. */
+static const char *asset_player_source_name(void)
+{
+#if CC35_XFLASH
+    if (asset_xflash_selected()) { return "xflash"; }
+#endif
+    return asset_player_source();
 }
 
 /* Drop the PSRAM pack from use. The retained header is handled separately. */
@@ -158,15 +173,54 @@ const char *asset_player_save_request(unsigned operation)
     return NULL;
 }
 
-static void asset_player_list(void)
+static void asset_player_print_entry(const asset_entry_t *e, const uint32_t codecs[4], uint32_t payload)
 {
-    asset_pack_t *pack = asset_player_pack();
     char text[320];
-    snprintf(text, sizeof(text), "ASSET LIST src=%s restored=%u seq=%lu bytes=%lu entries=%lu psram_base=0x%08lx capacity=%u valid=%u anim_errors=%lu store_capacity=%u\r\n",
+    snprintf(text, sizeof(text), "%s type=%s %lux%lu frames=%lu fps=%lu/%lu format=%lu version=%lu packed=%lu raw=%lu payload=%lu skip/lz4/raw/adpcm=%lu/%lu/%lu/%lu\r\n",
+        e->name, e->type == ASSET_VIDEO ? "VIDEO" : e->type == ASSET_ANIM ? "ANIM" : e->type == ASSET_AUDIO ? "AUDIO" : "IMAGE",
+        (unsigned long)e->width, (unsigned long)e->height, (unsigned long)e->frames,
+        (unsigned long)e->fps_num, (unsigned long)e->fps_den, (unsigned long)e->format,
+        (unsigned long)e->version, (unsigned long)e->size, (unsigned long)(e->type == ASSET_AUDIO ?
+            asset_audio_position(e, e->frames) * e->height * 2U : e->frame_bytes * e->frames),
+        (unsigned long)payload, (unsigned long)codecs[0], (unsigned long)codecs[1], (unsigned long)codecs[2], (unsigned long)codecs[3]);
+    cc35_console_write(text);
+}
+
+#if CC35_XFLASH
+/* The pack stays on the external flash: manifest and descriptor tables are read through a
+ * window, one entry at a time. Same record format as the mapped sources. */
+static int asset_player_list_xflash(void)
+{
+    asset_xflash_summary_t summary;
+    char text[384];
+    if (asset_xflash_summary(&summary)) { return -1; }
+    snprintf(text, sizeof(text), "ASSET LIST src=xflash restored=0 seq=%lu bytes=%lu entries=%lu psram_base=0x%08lx capacity=%u valid=%u anim_errors=%lu store_capacity=%u ring_bytes=%u xflash_capacity=%lu\r\n",
+        (unsigned long)summary.sequence, (unsigned long)summary.size, (unsigned long)summary.count,
+        (unsigned long)(uintptr_t)asset_player_psram, ASSET_PSRAM_CAPACITY, asset_player_ram.count != 0,
+        (unsigned long)asset_player_anim_errors, ASSET_STORE_CAPACITY, ASSET_STREAM_RING_BYTES, (unsigned long)summary.capacity);
+    cc35_console_write(text);
+    for (uint32_t i = 0; i < summary.count; ++i) {
+        asset_entry_t e;
+        uint32_t codecs[4], payload;
+        if (asset_xflash_entry_stats(i, &e, codecs, &payload)) { cc35_console_write("ASSET LIST error=xflash_read\r\n"); return -1; }
+        asset_player_print_entry(&e, codecs, payload);
+    }
+    return 0;
+}
+#endif
+
+static int asset_player_list(void)
+{
+#if CC35_XFLASH
+    if (asset_xflash_selected()) { return asset_player_list_xflash(); }
+#endif
+    asset_pack_t *pack = asset_player_pack();
+    char text[352];
+    snprintf(text, sizeof(text), "ASSET LIST src=%s restored=%u seq=%lu bytes=%lu entries=%lu psram_base=0x%08lx capacity=%u valid=%u anim_errors=%lu store_capacity=%u ring_bytes=%u\r\n",
         asset_player_source(), asset_player_restored != 0, (unsigned long)asset_player_sequence,
         (unsigned long)pack->size, (unsigned long)pack->count,
         (unsigned long)(uintptr_t)asset_player_psram, ASSET_PSRAM_CAPACITY,
-        asset_player_ram.count != 0, (unsigned long)asset_player_anim_errors, ASSET_STORE_CAPACITY);
+        asset_player_ram.count != 0, (unsigned long)asset_player_anim_errors, ASSET_STORE_CAPACITY, ASSET_PSRAM_RING_RESERVE);
     cc35_console_write(text);
     for (uint32_t i = 0; i < pack->count; ++i) {
         asset_entry_t e;
@@ -179,15 +233,9 @@ static void asset_player_list(void)
                 ++codecs[block.codec]; payload += block.size;
             }
         }
-        snprintf(text, sizeof(text), "%s type=%s %lux%lu frames=%lu fps=%lu/%lu format=%lu version=%lu packed=%lu raw=%lu payload=%lu skip/lz4/raw/adpcm=%lu/%lu/%lu/%lu\r\n",
-            e.name, e.type == ASSET_VIDEO ? "VIDEO" : e.type == ASSET_ANIM ? "ANIM" : e.type == ASSET_AUDIO ? "AUDIO" : "IMAGE",
-            (unsigned long)e.width, (unsigned long)e.height, (unsigned long)e.frames,
-            (unsigned long)e.fps_num, (unsigned long)e.fps_den, (unsigned long)e.format,
-            (unsigned long)e.version, (unsigned long)e.size, (unsigned long)(e.type == ASSET_AUDIO ?
-                asset_audio_position(&e, e.frames) * e.height * 2U : e.frame_bytes * e.frames),
-            (unsigned long)payload, (unsigned long)codecs[0], (unsigned long)codecs[1], (unsigned long)codecs[2], (unsigned long)codecs[3]);
-        cc35_console_write(text);
+        asset_player_print_entry(&e, codecs, payload);
     }
+    return 0;
 }
 
 static int asset_player_copy(void)
@@ -223,8 +271,30 @@ static int asset_player_send(void *context, unsigned band, const void *pixels, u
 static int asset_player_play(const char *id, uint32_t loops)
 {
     asset_entry_t e;
-    if (!prof_hz() || asset_pack_find(asset_player_pack(), id, &e) || e.type != ASSET_VIDEO ||
-        lcd_buffers_claim(LCD_BUFFERS_BENCH)) { return -1; }
+#if CC35_XFLASH
+    /* The pack stays on the external flash and frames stream through the PSRAM ring. */
+    /* DMEM state owned by asset_xflash.c: the console task stack is only 4 KiB. */
+    asset_xflash_play_t *const xplay = asset_xflash_play_state();
+    const int stream = asset_xflash_selected();
+#else
+    const int stream = 0;
+#endif
+    if (!prof_hz()) { return -1; }
+#if CC35_XFLASH
+    if (stream) {
+        if (asset_xflash_play_find(id, &e, xplay)) { return -1; }
+    } else
+#endif
+    if (asset_pack_find(asset_player_pack(), id, &e) || e.type != ASSET_VIDEO) { return -1; }
+    if (lcd_buffers_claim(LCD_BUFFERS_BENCH)) { return -1; }
+#if CC35_XFLASH
+    /* Prefill before any clock starts: the ring is full before the first frame, and its
+     * time is reported separately instead of counting as a late first frame. */
+    if (stream && asset_xflash_play_begin(xplay, loops)) {
+        lcd_buffers_release(LCD_BUFFERS_BENCH);
+        return -1;
+    }
+#endif
     uint64_t decode = 0, wait = 0, clock = 0, decoded = 0, sent = 0, compressed = 0;
     uint32_t maximum = 0, frames = 0, late = 0, errors = 0, previous = prof_cycles();
     uint32_t start_tick = (uint32_t)xTaskGetTickCount(), idle = cc35_idle_ticks();
@@ -234,7 +304,7 @@ static int asset_player_play(const char *id, uint32_t loops)
                               (uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, 0, 1)},
         asset_player_clock, asset_player_wait, asset_player_send, NULL};
     asset_entry_t audio;
-    if (!asset_audio_find(asset_player_pack(), &e, &audio)) {
+    if (!stream && !asset_audio_find(asset_player_pack(), &e, &audio)) {
         int result = av_player_play(&e, &audio, loops, &io);
         lcd_buffers_release(LCD_BUFFERS_BENCH);
         return result;
@@ -248,8 +318,20 @@ static int asset_player_play(const char *id, uint32_t loops)
             if (asset_service_upload_pending()) { goto playback_done; }
 #endif
             uint32_t frame_start = prof_cycles();
+#if CC35_XFLASH
+            asset_entry_t view;
+            if (stream) {
+                /* Waits for the producer when the ring is empty (counted as an underrun and
+                 * included in this frame's time); never skips, SKIP bands need the frame before. */
+                if (asset_xflash_play_next(xplay, &view)) { ++errors; break; }
+                asset_video_begin(&video, &view);
+            }
+#endif
             asset_playback_frame_t stats;
             if (asset_playback_frame(&video, &pipeline, &io, &stats)) { ++errors; }
+#if CC35_XFLASH
+            if (stream) { asset_xflash_play_release(); }
+#endif
             wait += stats.wait; decode += stats.decode;
             compressed += stats.compressed; decoded += stats.decoded; sent += stats.sent;
             if (stats.decode > maximum) { maximum = stats.decode; }
@@ -274,6 +356,10 @@ playback_done:
 #endif
     (void)st7789_wait();
     lcd_buffers_release(LCD_BUFFERS_BENCH);
+#if CC35_XFLASH
+    /* Also on errors and aborts: stop the producer, wait out its read, free the ring. */
+    if (stream && asset_xflash_play_end(xplay) && !errors) { ++errors; }
+#endif
     uint64_t us = asset_player_us(clock);
     uint32_t fps = us ? (uint32_t)((uint64_t)frames * 1000000000U / us) : 0;
     /* This caller remains on the stack during the A/V dispatch above. */
@@ -281,14 +367,22 @@ playback_done:
     st7789_window_stats_t windows = st7789_window_stats();
     uint32_t ticks = (uint32_t)xTaskGetTickCount() - start_tick;
     uint32_t idle_pct = ticks ? (cc35_idle_ticks() - idle) * 100U / ticks : 0;
-    snprintf(text, sizeof(text), "ASSET PLAY %s src=%s frames=%lu target_fps=%lu/%lu achieved_fps=%lu.%03lu late=%lu decode_us_avg=%llu decode_us_max=%llu spi_wait_us/frame=%llu decoded_bytes/frame=%llu sent_bytes/frame=%llu compressed_bytes/frame=%llu elapsed_us=%llu errors=%lu windows_cmd=%lu windows_continued=%lu idle_pct=%lu\r\n",
-        e.name, asset_player_source(), (unsigned long)frames, (unsigned long)e.fps_num, (unsigned long)e.fps_den,
+    snprintf(text, sizeof(text), "ASSET PLAY %s src=%s frames=%lu target_fps=%lu/%lu achieved_fps=%lu.%03lu late=%lu decode_us_avg=%llu decode_us_max=%llu spi_wait_us/frame=%llu decoded_bytes/frame=%llu sent_bytes/frame=%llu compressed_bytes/frame=%llu elapsed_us=%llu errors=%lu windows_cmd=%lu windows_continued=%lu idle_pct=%lu",
+        e.name, asset_player_source_name(), (unsigned long)frames, (unsigned long)e.fps_num, (unsigned long)e.fps_den,
         (unsigned long)(fps / 1000), (unsigned long)(fps % 1000), (unsigned long)late,
         (unsigned long long)(frames ? asset_player_us(decode) / frames : 0),
         (unsigned long long)asset_player_us(maximum), (unsigned long long)(frames ? asset_player_us(wait) / frames : 0),
         (unsigned long long)(frames ? decoded / frames : 0), (unsigned long long)(frames ? sent / frames : 0),
         (unsigned long long)(frames ? compressed / frames : 0), (unsigned long long)us, (unsigned long)errors,
         (unsigned long)windows.windows_cmd, (unsigned long)windows.windows_continued, (unsigned long)idle_pct);
+    size_t used = strlen(text);
+#if CC35_XFLASH
+    if (stream) {
+        asset_xflash_play_format(xplay, us, text + used, sizeof(text) - used);
+        used = strlen(text);
+    }
+#endif
+    snprintf(text + used, sizeof(text) - used, "\r\n");
     cc35_console_write(text);
     return errors ? -1 : 0;
 }
@@ -352,24 +446,45 @@ static void asset_player_ack(uint32_t sequence, unsigned status)
     cc35_console_write(text);
 }
 
-static int asset_player_load(uint32_t size, uint32_t crc, uint32_t baud)
+/* `xflash` selects the destination: the chunks are programmed straight into the external
+ * flash store instead of landing in the PSRAM pack. Same wire protocol either way. */
+static int asset_player_load(uint32_t size, uint32_t crc, uint32_t baud, int xflash)
 {
     asset_upload_t upload;
-    if (!prof_hz() || !asset_region_fits((uint32_t)(uintptr_t)asset_player_psram, size) ||
-        asset_upload_begin(&upload, asset_player_psram, sizeof(asset_player_psram), size, crc)) { return -1; }
-    /* A single region cannot retain an old upload: invalidate before any write,
-     * including the retained header, so a reset mid-transfer boots as invalid. */
-    asset_player_retain_begin();
+    if (!prof_hz()) { return -1; }
+    if (xflash) {
+#if CC35_XFLASH
+        /* Invalidates the xflash store (erases its envelope) and takes the flash; the PSRAM
+         * pack, its retained header and the internal store are not touched. */
+        if (asset_xflash_upload_begin(size, crc, &upload)) { return -1; }
+#else
+        return -1;
+#endif
+    } else {
+        if (!asset_region_fits((uint32_t)(uintptr_t)asset_player_psram, size) ||
+            asset_upload_begin(&upload, asset_player_psram, sizeof(asset_player_psram), size, crc)) { return -1; }
+        /* A single region cannot retain an old upload: invalidate before any write,
+         * including the retained header, so a reset mid-transfer boots as invalid. */
+        asset_player_retain_begin();
+    }
     memset(&asset_player_wire, 0, sizeof(asset_player_wire));
-    char text[192];
+    char text[96];
     snprintf(text, sizeof(text), "ASSET BAUD %lu\r\n", (unsigned long)baud);
     cc35_console_write(text);
-    if (cc35_console_reopen(baud)) { (void)cc35_console_reopen(115200); return -1; }
+    if (cc35_console_reopen(baud)) {
+        (void)cc35_console_reopen(115200);
+#if CC35_XFLASH
+        if (xflash) { asset_xflash_upload_abort(); }
+#endif
+        return -1;
+    }
     cc35_delay_ms(150);
     cc35_console_write("ASSET READY\r\n");
     uint32_t last = asset_player_ms(), previous = prof_cycles(), naks = 0;
     uint64_t cycles = 0;
-    while (upload.received < upload.size && asset_player_ms() - last < 5000) {
+    /* `failed` (a flash program/erase error) ends the transfer at once: the host is NAKed and
+     * would retry a chunk the flash may already hold part of. */
+    while (upload.received < upload.size && !upload.failed && asset_player_ms() - last < 5000) {
         size_t count = cc35_console_read_bytes(asset_player_input, sizeof(asset_player_input));
         if (!count) { cc35_delay_ms(1); }
         else { last = asset_player_ms(); }
@@ -383,15 +498,42 @@ static int asset_player_load(uint32_t size, uint32_t crc, uint32_t baud)
         uint32_t now = prof_cycles(); cycles += (uint32_t)(now - previous); previous = now;
     }
     /* Include full transport CRC + pack validation in the reported rate. */
-    asset_error_t error = asset_upload_finish(&upload, &asset_player_ram);
-    if (!error) { asset_player_retain_commit(&asset_player_ram); }
+    asset_error_t error;
+#if CC35_XFLASH
+    asset_xflash_done_t xdone;
+    memset(&xdone, 0, sizeof(xdone));
+    if (xflash) {
+        /* Read back the whole pack, validate it through a window, and only then commit
+         * the envelope (magic last). A failure leaves the store without an envelope. */
+        asset_xflash_upload_finish(&upload, &xdone);
+        error = (asset_error_t)xdone.status;
+    } else
+#endif
+    {
+        error = asset_upload_finish(&upload, &asset_player_ram);
+        if (!error) { asset_player_retain_commit(&asset_player_ram); }
+    }
     uint32_t now = prof_cycles(); cycles += (uint32_t)(now - previous);
     uint64_t us = asset_player_us(cycles);
-    snprintf(text, sizeof(text), "ASSET DONE %u bytes=%lu crc=%08lx elapsed_us=%llu KB/s=%lu naks=%lu psram_valid=%u\r\n",
-        (unsigned)error, (unsigned long)upload.received, (unsigned long)crc,
-        (unsigned long long)us, (unsigned long)(us ? (uint64_t)upload.received * 1000 / us : 0),
-        (unsigned long)naks, !error);
-    cc35_console_write(text);
+    unsigned long kbs = (unsigned long)(us ? (uint64_t)upload.received * 1000 / us : 0);
+#if CC35_XFLASH
+    if (xflash) {
+        snprintf(asset_player_done, sizeof(asset_player_done),
+            "ASSET DONE %u bytes=%lu crc=%08lx elapsed_us=%llu KB/s=%lu naks=%lu dest=xflash xflash_valid=%u program_ms=%lu erase_ms=%lu verify_ms=%lu entries=%lu seq=%lu xf_hz=%lu%s%s\r\n",
+            (unsigned)error, (unsigned long)upload.received, (unsigned long)crc, (unsigned long long)us, kbs,
+            (unsigned long)naks, !error, (unsigned long)xdone.result.program_ms, (unsigned long)xdone.result.erase_ms,
+            (unsigned long)xdone.result.verify_ms, (unsigned long)xdone.result.entries,
+            (unsigned long)xdone.result.info.sequence, (unsigned long)xdone.xf_hz,
+            xdone.reason ? " reason=" : "", xdone.reason ? xdone.reason : "");
+    } else
+#endif
+    {
+        snprintf(asset_player_done, sizeof(asset_player_done),
+            "ASSET DONE %u bytes=%lu crc=%08lx elapsed_us=%llu KB/s=%lu naks=%lu psram_valid=%u\r\n",
+            (unsigned)error, (unsigned long)upload.received, (unsigned long)crc,
+            (unsigned long long)us, kbs, (unsigned long)naks, !error);
+    }
+    cc35_console_write(asset_player_done);
     /* Wait for host confirmation; replay DONE for a retransmitted final chunk. */
     last = asset_player_ms();
     uint8_t byte;
@@ -400,7 +542,7 @@ static int asset_player_load(uint32_t size, uint32_t crc, uint32_t baud)
         if (!asset_player_wire.used && byte == 'X') { break; }
         uint32_t sequence; unsigned status;
         if (asset_wire_feed(&asset_player_wire, &upload, byte, &sequence, &status)) {
-            asset_player_ack(sequence, status); cc35_console_write(text);
+            asset_player_ack(sequence, status); cc35_console_write(asset_player_done);
         }
     }
     (void)cc35_console_reopen(115200);
@@ -474,7 +616,21 @@ int asset_player_command(const char *line)
     if (was_paused < 0) { cc35_console_write("ASSET ERROR LVGL unavailable\r\n"); return 1; }
     int status = -1;
     uint32_t a = 0, b = 0, baud = 1000000;
-    if (count == 2 && !strcmp(args[1], "LIST")) { asset_player_list(); status = 0; }
+    if (count == 2 && !strcmp(args[1], "LIST")) { status = asset_player_list(); }
+    else if (count == 2 && !strcmp(args[1], "XINFO")) {
+#if CC35_XFLASH
+        asset_xflash_xinfo(); status = 0;
+#else
+        cc35_console_write("ASSET XINFO present=0 reason=CC35_XFLASH=0\r\n");
+#endif
+    }
+    else if (count == 2 && !strcmp(args[1], "VERIFY")) {
+#if CC35_XFLASH
+        status = asset_xflash_verify_command();
+#else
+        cc35_console_write("ASSET VERIFY refused reason=CC35_XFLASH=0\r\n");
+#endif
+    }
 #if CC35_FLASH_RADIO_TEST
     else if (count == 2 && !strcmp(args[1], "STORE")) {
         cc35_console_write(flash_stress_invalidated() ? "ASSET STORE absent reason=stress_invalidated\r\n" :
@@ -498,9 +654,23 @@ int asset_player_command(const char *line)
         if (!strcmp(args[2], "FLASH") || !strcmp(args[2], "BUILTIN")) {
             memset(&asset_player_stored, 0, sizeof(asset_player_stored));
             asset_player_in_ram = 0; status = 0;
+#if CC35_XFLASH
+            asset_xflash_deselect();
+#endif
         }
         else if (!strcmp(args[2], "PSRAM") && asset_player_ram.count) {
             asset_player_in_ram = 1; status = 0;
+#if CC35_XFLASH
+            asset_xflash_deselect();
+#endif
+        }
+        else if (!strcmp(args[2], "XFLASH")) {
+#if CC35_XFLASH
+            /* Opening trusts a valid envelope plus the pack header and manifest checks. */
+            status = asset_xflash_select();
+#else
+            cc35_console_write("ASSET SRC xflash refused reason=CC35_XFLASH=0\r\n");
+#endif
         }
     } else if ((count == 3 || count == 4) && !strcmp(args[1], "PLAY")) {
         a = 1;
@@ -510,11 +680,21 @@ int asset_player_command(const char *line)
         if (!asset_pack_find(asset_player_pack(), args[2], &e) && (e.type == ASSET_ANIM || e.type == ASSET_IMAGE) && e.frame_bytes <= ASSET_FRAME_CAPACITY) {
             strcpy(asset_player_id, e.name); status = 0;
         }
-    } else if ((count == 4 || count == 5) && !strcmp(args[1], "LOAD")) {
-        if (!asset_player_number(args[2], 10, ASSET_PSRAM_CAPACITY, &a) &&
+    } else if (count >= 4 && !strcmp(args[1], "LOAD")) {
+        /* ASSET LOAD <bytes> <crc32hex> [baud] [xflash] */
+        unsigned arguments = count;
+        int xflash = 0;
+        for (char *p = args[count - 1]; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
+        if (!strcmp(args[count - 1], "XFLASH")) { xflash = 1; --arguments; }
+        if ((arguments == 4 || arguments == 5) &&
+            !asset_player_number(args[2], 10, xflash ? UINT32_MAX : ASSET_PSRAM_CAPACITY, &a) &&
             !asset_player_number(args[3], 16, UINT32_MAX, &b) &&
-            (count == 4 || !asset_player_number(args[4], 10, 4000000, &baud)) && baud >= 115200) {
-            status = asset_player_load(a, b, baud);
+            (arguments == 4 || !asset_player_number(args[4], 10, 4000000, &baud)) && baud >= 115200) {
+#if !CC35_XFLASH
+            if (xflash) { cc35_console_write("ASSET LOAD xflash refused reason=CC35_XFLASH=0\r\n"); }
+            else
+#endif
+            status = asset_player_load(a, b, baud, xflash);
         }
     }
     lvport_asset_return(was_paused);
@@ -524,8 +704,8 @@ int asset_player_command(const char *line)
 
 void asset_player_help(void)
 {
-    cc35_console_write("ASSET LIST | COPY | FORGET | SAVE | ERASE | SRC flash|psram | PLAY <id> [loops=1] | ANIM <id>\r\n"
-        "ASSET LOAD <bytes> <crc32hex> [baud=1000000] (tools/packload.py)\r\n");
+    cc35_console_write("ASSET LIST | COPY | FORGET | SAVE | ERASE | SRC flash|psram|xflash | PLAY <id> [loops=1] | ANIM <id>\r\n"
+        "ASSET LOAD <bytes> <crc32hex> [baud=1000000] [xflash] (tools/packload.py) | XINFO | VERIFY\r\n");
 }
 
 #if CC35_WIFI

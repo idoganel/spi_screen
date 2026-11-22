@@ -15,6 +15,9 @@ uint32_t asset_audio_position(const asset_entry_t *entry, uint32_t frame);
 uint32_t asset_audio_samples(const asset_entry_t *entry, uint32_t frame);
 uint32_t asset_audio_stored(uint32_t samples, uint32_t channels, uint32_t format);
 asset_error_t asset_audio_find(const asset_pack_t *pack, const asset_entry_t *video, asset_entry_t *audio);
+/* Field limits only (rate, channels, format, <=150 frames / 5 s); the windowed X2
+ * validator uses this and checks the block data itself through its reader. */
+asset_error_t asset_audio_check_fields(const asset_entry_t *entry);
 asset_error_t asset_audio_validate(const asset_entry_t *entry);
 asset_error_t asset_audio_begin(asset_audio_t *audio, const asset_entry_t *entry, uint32_t frame);
 /* Always emits stereo PCM16, duplicating mono; returns sample frames, zero at EOF. */

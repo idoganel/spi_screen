@@ -90,8 +90,9 @@ int asset_encode_begin(asset_encoder_t *encoder, const char *name, uint32_t type
 int asset_encode_frame(asset_encoder_t *encoder, const uint8_t *rgb)
 {
     asset_entry_t *e = &encoder->entry;
-    if(e->frames >= 18000 || (e->type == ASSET_IMAGE && e->frames != 0) ||
-       (e->type == ASSET_VIDEO && e->frames >= 5U * e->fps_num)) return 0;
+    /* X2: a VIDEO may run to the general 18,000-frame limit (10 min at 30 fps); how much of
+     * it fits is each source's byte budget, checked where the pack is loaded. */
+    if(e->frames >= 18000 || (e->type == ASSET_IMAGE && e->frames != 0)) return 0;
     asset_convert_pixels(encoder->converted, rgb, e->width, e->height, encoder->rgba,
                          encoder->alpha, e->type == ASSET_VIDEO, encoder->dither);
     for(uint32_t b = 0; b < e->blocks_per_frame; ++b) {

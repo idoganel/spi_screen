@@ -12,7 +12,8 @@
 #define ASSET_MAX_BYTES (256U * 1024U * 1024U)
 
 typedef enum { ASSET_OK, ASSET_ERR_ARGUMENT, ASSET_ERR_HEADER, ASSET_ERR_BOUNDS,
-               ASSET_ERR_CRC, ASSET_ERR_ENTRY, ASSET_ERR_BLOCK, ASSET_ERR_DECODE } asset_error_t;
+               ASSET_ERR_CRC, ASSET_ERR_ENTRY, ASSET_ERR_BLOCK, ASSET_ERR_DECODE,
+               ASSET_ERR_IO /* X2: the medium behind a windowed pack failed to read */ } asset_error_t;
 enum { ASSET_VIDEO = 1, ASSET_ANIM = 2, ASSET_IMAGE = 3, ASSET_AUDIO = 4 };
 enum { ASSET_RGB565_WIRE = 1, ASSET_RGB565 = 2, ASSET_RGB565A8 = 3 };
 enum { ASSET_SKIP = 0, ASSET_LZ4 = 1, ASSET_RAW = 2 };
@@ -31,6 +32,19 @@ uint32_t asset_read_u32(const uint8_t *p);
 void asset_write_u32(uint8_t *p, uint32_t value);
 uint32_t asset_crc32(const void *data, size_t size);
 uint32_t asset_pack_crc32(const void *data, size_t size);
+/* Incremental CRC32 for data that is read through a window (xflash packs):
+ * state = ASSET_CRC_INIT, update per piece, asset_crc32_final(state) == asset_crc32(whole). */
+#define ASSET_CRC_INIT UINT32_MAX
+uint32_t asset_crc32_update(uint32_t state, const void *data, size_t size);
+uint32_t asset_crc32_final(uint32_t state);
+/* Decode one 80-byte manifest record. entry->data stays NULL (the caller knows
+ * whether the pack is mapped or windowed); returns the record's entry-region
+ * offset. asset_pack_entry() is this plus `pack->data + offset`. */
+uint32_t asset_entry_decode(const uint8_t *record, asset_entry_t *entry);
+/* Name and field limits of one decoded entry (everything asset_pack_open checks
+ * about a record except bounds, duplicates, CRCs and block tables).
+ * `version` is the pack header's format version. ASSET_OK or ASSET_ERR_ENTRY. */
+asset_error_t asset_entry_check(const asset_entry_t *entry, uint32_t version);
 asset_error_t asset_pack_open(asset_pack_t *pack, const void *data, size_t size);
 asset_error_t asset_pack_entry(const asset_pack_t *pack, uint32_t index, asset_entry_t *entry);
 asset_error_t asset_pack_find(const asset_pack_t *pack, const char *name, asset_entry_t *entry);

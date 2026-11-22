@@ -25,6 +25,11 @@ int xflash_sfdp(uint32_t address, void *dst, size_t bytes);
 int xflash_benchmark(uint32_t bytes, uint32_t repeat, xflash_bench_t *result);
 uint32_t xflash_us(void);
 const char *xflash_error(int code);
+/* X2: an upload or a streaming playback owns the external flash. While held, every XF
+ * console command except STATUS answers `busy`, and the owner cannot start while the
+ * XF BENCH task runs. Task context; -1 when the bench runs or the flash is already held. */
+int xflash_exclusive_begin(void);
+void xflash_exclusive_end(void);
 int xflash_console_command(const char *line);
 void xflash_console_help(void);
 #endif

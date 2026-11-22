@@ -57,12 +57,18 @@ asset_error_t asset_audio_find(const asset_pack_t *pack, const asset_entry_t *vi
     return error || audio->type != ASSET_AUDIO ? ASSET_ERR_ENTRY : ASSET_OK;
 }
 
-asset_error_t asset_audio_validate(const asset_entry_t *e)
+asset_error_t asset_audio_check_fields(const asset_entry_t *e)
 {
     if ((e->width != 22050 && e->width != 44100) || (e->height != 1 && e->height != 2) ||
         (e->format != ASSET_PCM16 && e->format != ASSET_IMA16) ||
         e->frames > 150 || (uint64_t)e->frames * e->fps_den > 5ULL * e->fps_num ||
         e->fps_num > 30ULL * e->fps_den || e->fps_num < e->fps_den) { return ASSET_ERR_ENTRY; }
+    return ASSET_OK;
+}
+
+asset_error_t asset_audio_validate(const asset_entry_t *e)
+{
+    if (asset_audio_check_fields(e)) { return ASSET_ERR_ENTRY; }
     uint32_t cursor = e->frames * ASSET_BLOCK_SIZE;
     if (cursor > e->size) { return ASSET_ERR_BOUNDS; }
     for (uint32_t f = 0; f < e->frames; ++f) {

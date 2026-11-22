@@ -10,6 +10,8 @@
 
 static uint8_t xflash_data[256];
 static _Atomic int xflash_bench_running;
+/* DMEM like the bench stack below: X2 adds nothing to DTCM. */
+static _Atomic int xflash_exclusive_held __attribute__((section(".internalRAM.bss.xflash")));
 static uint32_t xflash_bench_length, xflash_bench_repeat;
 static StackType_t xflash_bench_stack[3072 / sizeof(StackType_t)]
     __attribute__((section(".internalRAM.bss.xflash"), aligned(8)));
@@ -110,6 +112,13 @@ static void xflash_bench_task(void *arg)
         atomic_store(&xflash_bench_running, 0);
     }
 }
+int xflash_exclusive_begin(void)
+{
+    int expected = 0;
+    if (atomic_load(&xflash_bench_running)) { return -1; }
+    return atomic_compare_exchange_strong(&xflash_exclusive_held, &expected, 1) ? 0 : -1;
+}
+void xflash_exclusive_end(void) { atomic_store(&xflash_exclusive_held, 0); }
 void xflash_console_help(void)
 {
     cc35_console_write("XF INFO | SFDP | READ <addr> [len<=256] | ERASE <addr> 4k|32k|64k\r\n"
@@ -138,6 +147,10 @@ int xflash_console_command(const char *line)
     int status_command = argc == 2 && !strcmp(args[1], "STATUS");
     if (running && !status_command) {
         cc35_console_write("XF error=bench_busy\r\n"); return 1;
+    }
+    /* An asset upload or streaming playback has the flash: not even a read may interleave. */
+    if (atomic_load(&xflash_exclusive_held) && !status_command) {
+        cc35_console_write("XF error=busy\r\n"); return 1;
     }
     xflash_info_t info;
     int result = running && status_command ? 0 : xflash_info(&info);

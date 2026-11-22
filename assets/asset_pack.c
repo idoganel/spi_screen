@@ -31,6 +31,12 @@ static uint32_t asset_crc_update(uint32_t crc, const uint8_t *p, size_t size)
     return crc;
 }
 
+uint32_t asset_crc32_update(uint32_t state, const void *data, size_t size)
+{
+    return asset_crc_update(state, data, size);
+}
+uint32_t asset_crc32_final(uint32_t state) { return ~state; }
+
 static uint32_t asset_crc(const uint8_t *p, size_t size, int pack)
 {
     uint32_t crc = UINT32_MAX;
@@ -46,10 +52,8 @@ static uint32_t asset_crc(const uint8_t *p, size_t size, int pack)
 uint32_t asset_crc32(const void *data, size_t size) { return asset_crc(data, size, 0); }
 uint32_t asset_pack_crc32(const void *data, size_t size) { return asset_crc(data, size, 1); }
 
-asset_error_t asset_pack_entry(const asset_pack_t *pack, uint32_t index, asset_entry_t *entry)
+uint32_t asset_entry_decode(const uint8_t *p, asset_entry_t *entry)
 {
-    if(pack == NULL || entry == NULL || index >= pack->count) return ASSET_ERR_ARGUMENT;
-    const uint8_t *p = pack->data + ASSET_HEADER_SIZE + index * ASSET_ENTRY_SIZE;
     memcpy(entry->name, p, 32);
     entry->type = asset_read_u32(p + 32);
     entry->width = asset_read_u32(p + 36);
@@ -60,13 +64,53 @@ asset_error_t asset_pack_entry(const asset_pack_t *pack, uint32_t index, asset_e
     entry->format = asset_read_u32(p + 56);
     entry->flags = asset_read_u32(p + 60);
     entry->version = asset_read_u32(p + 76);
-    entry->data = pack->data + asset_read_u32(p + 64);
+    entry->data = NULL;
     entry->size = asset_read_u32(p + 68);
     entry->blocks_per_frame = entry->type == ASSET_VIDEO ? 8U : 1U;
     entry->frame_bytes = entry->width * entry->height * (entry->format == ASSET_RGB565A8 ? 3U : 2U);
     if (entry->type == ASSET_AUDIO && entry->fps_num && entry->width <= 44100 && entry->fps_den <= 10000) {
         entry->frame_bytes = asset_audio_samples(entry, 0) * entry->height * 2U;
     }
+    return asset_read_u32(p + 64);
+}
+
+asset_error_t asset_pack_entry(const asset_pack_t *pack, uint32_t index, asset_entry_t *entry)
+{
+    if(pack == NULL || entry == NULL || index >= pack->count) return ASSET_ERR_ARGUMENT;
+    entry->data = pack->data + asset_entry_decode(pack->data + ASSET_HEADER_SIZE + index * ASSET_ENTRY_SIZE, entry);
+    return ASSET_OK;
+}
+
+asset_error_t asset_entry_check(const asset_entry_t *e, uint32_t version)
+{
+    const char *nul = memchr(e->name, 0, sizeof(e->name));
+    if(nul == NULL || nul == e->name) return ASSET_ERR_ENTRY;
+    for(const char *s = nul + 1; s < e->name + sizeof(e->name); ++s) {
+        if(*s != 0) return ASSET_ERR_ENTRY;
+    }
+    for(const char *s = e->name; s != nul; ++s) {
+        if(!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') ||
+             (*s >= '0' && *s <= '9') || *s == '_' || *s == '-')) return ASSET_ERR_ENTRY;
+    }
+    if(e->type < ASSET_VIDEO || e->type > ASSET_AUDIO || e->width == 0 ||
+       (e->type != ASSET_AUDIO && e->width > 240) || e->height == 0 || e->height > 240 || e->frames == 0 || e->frames > 18000 ||
+       e->fps_num == 0 || e->fps_num > 120000 || e->fps_den == 0 || e->fps_den > 10000 ||
+       (uint64_t)e->fps_num > 120ULL * e->fps_den || e->flags != 0 || e->version == 0)
+        return ASSET_ERR_ENTRY;
+    if(e->type == ASSET_AUDIO) {
+        if (version < 2) { return ASSET_ERR_ENTRY; }
+        /* Reject rates before computing frame-to-sample products. */
+        if (e->width != 22050 && e->width != 44100) { return ASSET_ERR_ENTRY; }
+    }
+    else if(e->type == ASSET_VIDEO) {
+        /* X2: any length up to the general 18,000 frames (10 min at 30 fps); the
+         * 150-frame / 5 s cap was a PSRAM-budget guess, and each source now has its
+         * own byte budget. Rate and geometry stay as before. */
+        if(e->width != 240 || e->height != 240 || e->format != ASSET_RGB565_WIRE ||
+           (uint64_t)e->fps_num > 30ULL * e->fps_den) return ASSET_ERR_ENTRY;
+    }
+    else if((e->format != ASSET_RGB565 && e->format != ASSET_RGB565A8) ||
+            (e->type == ASSET_IMAGE && e->frames != 1)) return ASSET_ERR_ENTRY;
     return ASSET_OK;
 }
 
@@ -105,36 +149,12 @@ asset_error_t asset_pack_open(asset_pack_t *pack, const void *data, size_t size)
         if(offset != end || bytes > size - end) return ASSET_ERR_BOUNDS;
         asset_entry_t e;
         asset_pack_entry(&candidate, i, &e);
-        const char *nul = memchr(e.name, 0, sizeof(e.name));
-        if(nul == NULL || nul == e.name) return ASSET_ERR_ENTRY;
-        for(const char *s = nul + 1; s < e.name + sizeof(e.name); ++s) {
-            if(*s != 0) return ASSET_ERR_ENTRY;
-        }
-        for(const char *s = e.name; s != nul; ++s) {
-            if(!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') ||
-                 (*s >= '0' && *s <= '9') || *s == '_' || *s == '-')) return ASSET_ERR_ENTRY;
-        }
+        asset_error_t entry_error = asset_entry_check(&e, asset_read_u32(p + 8));
+        if(entry_error != ASSET_OK) return entry_error;
         for(uint32_t j = 0; j < i; ++j) {
             if(strcmp(e.name, (const char *)(p + ASSET_HEADER_SIZE + j * ASSET_ENTRY_SIZE)) == 0)
                 return ASSET_ERR_ENTRY;
         }
-        if(e.type < ASSET_VIDEO || e.type > ASSET_AUDIO || e.width == 0 ||
-           (e.type != ASSET_AUDIO && e.width > 240) || e.height == 0 || e.height > 240 || e.frames == 0 || e.frames > 18000 ||
-           e.fps_num == 0 || e.fps_num > 120000 || e.fps_den == 0 || e.fps_den > 10000 ||
-           (uint64_t)e.fps_num > 120ULL * e.fps_den || e.flags != 0 || e.version == 0)
-            return ASSET_ERR_ENTRY;
-        if(e.type == ASSET_AUDIO) {
-            if (asset_read_u32(p + 8) < 2) { return ASSET_ERR_ENTRY; }
-            /* Reject rates before computing frame-to-sample products. */
-            if (e.width != 22050 && e.width != 44100) { return ASSET_ERR_ENTRY; }
-        }
-        else if(e.type == ASSET_VIDEO) {
-            if(e.width != 240 || e.height != 240 || e.frames > 150 || e.format != ASSET_RGB565_WIRE ||
-               (uint64_t)e.fps_num > 30ULL * e.fps_den ||
-               (uint64_t)e.frames * e.fps_den > 5ULL * e.fps_num) return ASSET_ERR_ENTRY;
-        }
-        else if((e.format != ASSET_RGB565 && e.format != ASSET_RGB565A8) ||
-                (e.type == ASSET_IMAGE && e.frames != 1)) return ASSET_ERR_ENTRY;
         if(asset_crc32(e.data, e.size) != asset_read_u32(m + 72)) return ASSET_ERR_CRC;
         if (e.type == ASSET_AUDIO) {
             asset_error_t error = asset_audio_validate(&e);
@@ -202,6 +222,6 @@ asset_error_t asset_block_decode(const asset_block_t *block, void *output, size_
 
 const char *asset_error_string(asset_error_t error)
 {
-    static const char *const messages[] = {"ok", "argument", "header", "bounds", "crc", "entry", "block", "decode"};
+    static const char *const messages[] = {"ok", "argument", "header", "bounds", "crc", "entry", "block", "decode", "io"};
     return (unsigned)error < sizeof(messages) / sizeof(messages[0]) ? messages[error] : "unknown";
 }

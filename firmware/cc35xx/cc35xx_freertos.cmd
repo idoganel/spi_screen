@@ -57,11 +57,17 @@ st7789_dmem_begin = start(DRAM);
 st7789_dmem_end = end(DRAM);
 sys_psram_begin = start(PSRAM);
 sys_psram_end = end(PSRAM);
-/* All PSRAM is reserved: scratch, retained header/pack, and optional heap. */
-#if CC35_WIFI
-sys_psram_reserved = sys_psram_scratch_size + sys_psram_header_size + sys_psram_pack_size + sys_psram_heap_size;
+/* All PSRAM is reserved: scratch, retained header/pack, X2's streaming ring and the
+ * optional heap. */
+#if CC35_XFLASH
+sys_psram_ring_reserved = sys_psram_ring_size;
 #else
-sys_psram_reserved = sys_psram_scratch_size + sys_psram_header_size + sys_psram_pack_size;
+sys_psram_ring_reserved = 0;
+#endif
+#if CC35_WIFI
+sys_psram_reserved = sys_psram_scratch_size + sys_psram_header_size + sys_psram_pack_size + sys_psram_ring_reserved + sys_psram_heap_size;
+#else
+sys_psram_reserved = sys_psram_scratch_size + sys_psram_header_size + sys_psram_pack_size + sys_psram_ring_reserved;
 #endif
 /* Ordered groups below export actual extents for the runtime MEM command. */
 SECTIONS
@@ -134,6 +140,17 @@ SECTIONS
     .psram_boot_scratch : { . += 4096; } > 0x60000000, type = NOLOAD, RUN_SIZE(sys_psram_scratch_size)
     .asset_psram_hdr : {} > 0x60001000, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_header_size)
     .asset_psram : {} > 0x60001040, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_pack_size)
+#if CC35_XFLASH
+    /* X2: 8 frame slots of 128 KiB for streaming playback from the external flash, the top
+     * 1 MiB of the pack region (right below the RTOS heap with Wi-Fi). NOINIT like the pack:
+     * nothing clears or copies into it at boot, and nothing retains it across a reset. The
+     * pack array in asset_player.c is that much smaller (ASSET_PSRAM_CAPACITY). */
+#if CC35_WIFI
+    .asset_ring : {} > 0x606b0000, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_ring_size)
+#else
+    .asset_ring : {} > 0x60700000, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_ring_size)
+#endif
+#endif
     .externalRAM : > PSRAM
     .externalRAM.bss : > PSRAM
     .externalRAM.data : > PSRAM
