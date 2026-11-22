@@ -7,6 +7,9 @@
 #include "lvport.h"
 #include "sys_stats.h"
 #include "wifi_join.h"
+#if CC35_XFLASH
+#include "xflash.h"
+#endif
 #if CC35_FLASH_RADIO_TEST
 #include "flash_stress.h"
 #endif
@@ -54,6 +57,9 @@ static void cc35_app(void *arg)
      * asset service can touch a pack. */
     asset_player_restore();
     cc35_console_write(st7789_init(&st7789_panel_240x240) == 0 ? "LCD INIT OK\r\n" : "LCD INIT ERROR\r\n");
+#if CC35_XFLASH
+    xflash_probe();
+#endif
     if (lvport_start() != 0) { cc35_console_write("LV START ERROR\r\n"); }
 #if CC35_WIFI
     if (asset_service_init() || wifi_init()) { cc35_console_write("WIFI INIT ERROR\r\n"); }
@@ -61,6 +67,9 @@ static void cc35_app(void *arg)
 #endif
     cc35_memory_report();
     lcd_console_help();
+#if CC35_XFLASH
+    xflash_console_help();
+#endif
     lvport_help();
     if (sys_stats_start()) { cc35_console_write("ERROR SYS start\r\n"); }
     cc35_console_write("> ");
@@ -85,6 +94,9 @@ static void cc35_app(void *arg)
                 else if (cc35_app_is_reset(line)) { cc35_system_reset(); }
                 else if (sys_stats_command(line)) { }
                 else if (lcd_console_diagnostics(line)) { }
+#if CC35_XFLASH
+                else if (xflash_console_command(line)) { }
+#endif
 #if CC35_FLASH_RADIO_TEST
                 else if (flash_stress_command(line)) { }
 #endif
@@ -102,7 +114,12 @@ static void cc35_app(void *arg)
                     for (char *p = line; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
                     int help = strstr(line, "HELP") != NULL;
                     lcd_console_command(line);
-                    if (help) { lvport_help(); }
+                    if (help) {
+                        lvport_help();
+#if CC35_XFLASH
+                        xflash_console_help();
+#endif
+                    }
                 }
 #if CC35_WIFI
                 if (!asset_service_upload_pending()) { asset_service_refresh(); }

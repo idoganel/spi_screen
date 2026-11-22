@@ -42,10 +42,11 @@ typedef struct {
 int st7789_tx_step(st7789_dma_status_t *status, uint32_t mis, unsigned remaining, int pending);
 void st7789_idle_account(st7789_dma_status_t *status, uint32_t begin_us, uint32_t end_us);
 size_t st7789_dma_status_format(char *out, size_t capacity, const st7789_dma_status_t *status);
-typedef struct { uint32_t boot, current, tx, rx, ready; } st7789_dma_priority_t;
+typedef struct { uint32_t boot, current, tx, rx, ready, second; } st7789_dma_priority_t;
 
 /* Preserves reserved bits; finite eight-block bursts keep HIF eligible. */
 uint32_t st7789_dma_priority_value(uint32_t boot, unsigned tx, unsigned rx, int lcd);
+unsigned st7789_dma_priority_second(unsigned lcd_rx, unsigned flash_rx, int xflash, int sdk);
 st7789_dma_class_t st7789_dma_classify(const st7789_dma_event_t *event,
     uint32_t cancel_begin, uint32_t cancel_end);
 void st7789_dma_record(st7789_dma_ring_t *ring, st7789_dma_event_t *event,

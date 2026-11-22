@@ -2,6 +2,7 @@
 #include "bringup.h"
 #include "prof.h"
 #include "sys_stats.h"
+#include "spi0_guard.h"
 #if defined(ST7789_HOST_TEST)
 #include "st7789_fake.h"
 #else
@@ -24,6 +25,9 @@
 #include DeviceFamily_constructPath(inc/hw_systim.h)
 #include DeviceFamily_constructPath(driverlib/dma.h)
 #include "ti_drivers_config.h"
+#if CC35_XFLASH
+extern const SPI_Config SPI_config[];
+#endif
 #if CC35_WIFI
 #include "wifi_hif.h"
 #endif
@@ -115,7 +119,7 @@ void st7789_dma_priority(int mode, st7789_dma_priority_t *priority)
     if (st7789_priority.ready) {
         if (mode == 0 || mode == 1) {
             HWREG(HOST_DMA_TGT_BASE + 0x18u) = st7789_dma_priority_value(
-                st7789_priority.boot, st7789_priority.tx, st7789_priority.rx, mode);
+                st7789_priority.boot, st7789_priority.tx, st7789_priority.second, mode);
         }
         st7789_priority.current = HWREG(HOST_DMA_TGT_BASE + 0x18u);
     }
@@ -622,8 +626,10 @@ static int st7789_open(uint32_t hz, unsigned bits)
 #if !CC35_LCD_DMA_SDK
         if (st7789_fifo_idle(((const SPIWFF3DMA_HWAttrs *)st7789_spi->hwAttrs)->baseAddr) != 0) { return -1; }
 #endif
+        (void)spi0_guard_take();
         SPI_close(st7789_spi);
         st7789_spi = NULL;
+        spi0_guard_give();
     }
     SPI_init();
     SPI_Params_init(&params);
@@ -637,7 +643,9 @@ static int st7789_open(uint32_t hz, unsigned bits)
     params.frameFormat = SPI_POL0_PHA0;
     params.dataSize = bits;
     params.bitRate = hz;
+    (void)spi0_guard_take();
     st7789_spi = SPI_open(CONFIG_SPI_LCD, &params);
+    spi0_guard_give();
     if (st7789_spi == NULL) {
         st7789_ready = 0;
         return -1;
@@ -653,12 +661,23 @@ static int st7789_open(uint32_t hz, unsigned bits)
         st7789_priority.boot = st7789_priority.current = HWREG(HOST_DMA_TGT_BASE + 0x18u);
         st7789_priority.tx = attrs->txDmaChannel;
         st7789_priority.rx = attrs->rxDmaChannel;
+        unsigned flash_rx = attrs->rxDmaChannel;
+#if CC35_XFLASH
+        flash_rx = ((const SPIWFF3DMA_HWAttrs *)SPI_config[CONFIG_SPI_XFLASH].hwAttrs)->rxDmaChannel;
+#endif
+        st7789_priority.second = st7789_dma_priority_second(attrs->rxDmaChannel, flash_rx,
+#if CC35_XFLASH
+            1,
+#else
+            0,
+#endif
+            CC35_LCD_DMA_SDK);
         st7789_priority.ready = 1;
         /* M1d board A/B: with priority off, 1 MB/s UDP drove the RTOS heap
          * low-water mark to 47 KB (134 KB with it on) at no upload-rate cost.
          * The SDK path also needs it to avoid the RX-overflow cancel (#9). */
         HWREG(HOST_DMA_TGT_BASE + 0x18u) = st7789_dma_priority_value(
-            st7789_priority.boot, st7789_priority.tx, st7789_priority.rx, 1);
+            st7789_priority.boot, st7789_priority.tx, st7789_priority.second, 1);
         st7789_priority.current = HWREG(HOST_DMA_TGT_BASE + 0x18u);
     }
 #if CC35_DMA_TRACE

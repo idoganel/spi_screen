@@ -45,6 +45,11 @@ uint32_t st7789_dma_priority_value(uint32_t boot, unsigned tx, unsigned rx, int 
     return (boot & ~UINT32_C(0x1f0f0f01)) | 1u | (tx << 8) | (rx << 16) | (8u << 24);
 }
 
+unsigned st7789_dma_priority_second(unsigned lcd_rx, unsigned flash_rx, int xflash, int sdk)
+{
+    return xflash && !sdk ? flash_rx : lcd_rx;
+}
+
 st7789_dma_class_t st7789_dma_classify(const st7789_dma_event_t *e,
     uint32_t cancel_begin, uint32_t cancel_end)
 {

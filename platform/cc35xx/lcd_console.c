@@ -38,6 +38,13 @@ int lcd_console_diagnostics(const char *line)
         st7789_dma_status_t status;
         st7789_dma_status(&status);
         if (st7789_dma_status_format(text, sizeof(text), &status)) { cc35_console_write(text); }
+#if CC35_XFLASH
+        st7789_dma_priority_t priority;
+        st7789_dma_priority(-1, &priority);
+        snprintf(text, sizeof(text), "LCD DMA SLOTS first=%lu second=%lu\r\n",
+            (unsigned long)((priority.current >> 8) & 15u), (unsigned long)((priority.current >> 16) & 15u));
+        cc35_console_write(text);
+#endif
         return 1;
     }
     if (!strcmp(command, "LCD DMA TRACE") || !strcmp(command, "LCD DMA TRACE CLEAR")) {

@@ -1,5 +1,33 @@
 # Memory map
 
+X1 (2026-11-22, external SPI0 NOR; measured on full links, 0 warnings in our
+files, every audit passed). Signed image size and region use per variant:
+
+| Build | Signed image | FLASH used | DTCM used (free) | DMEM used (free) |
+|---|---:|---:|---:|---:|
+| `CC35_XFLASH=0` (no xflash/guard sources) | 1,712,108 | 1,705,408 | 52,173 (13,362) | 468,189 (52,563) |
+| default (`CC35_XFLASH=1`) | 1,719,888 (+7,780) | 1,713,188 (+7,780) | 53,609 (11,926), **+1,436** | 475,357 (45,395), **+7,168** |
+| `CC35_LCD_DMA_SDK=1` | 1,719,564 | 1,712,864 | 57,705 (7,830) | 487,613 (33,139) |
+| `CC35_FLASH_RADIO_TEST=1` | 1,725,324 | 1,718,624 | 57,849 (7,686) | 485,093 (35,659) |
+
+(The `LCD_DMA_SDK` and `FLASH_RADIO_TEST` rows are also built with
+`CC35_XFLASH=1`; the SDK row carries the 16 KB LCD RX buffer back in DMEM.
+Those two rows were measured before review moved the 4 KB bounce buffer from
+DTCM to DMEM; expect about 4,096 B less DTCM and 4,096 B more DMEM on them now.)
+
+X1 storage, default vs `CC35_XFLASH=0`: DTCM +1,436 B = page/SFDP/command
+buffers, counters, mutexes and the bench task TCB. DMEM +7,168 B = the 4,096 B
+bounce buffer plus the 3,072 B bench task stack (both `.internalRAM.bss.xflash`;
+the audit rejects any xflash use of the LCD's `.dtcm_dma`). Review moved the
+bounce buffer out of DTCM, which had dropped to 7,830 B free; it is 11,926 B
+free now. The PSRAM bench reuses the
+existing 4,096 B `.psram_boot_scratch` reservation at 0x60000000; P1's
+header/pack and the RTOS heap do not move. The generated second SPI instance
+is linked in both X1 variants, so its SDK cost is on both sides of the
+comparison. Maps: `build/x1-off.map`, `build/x1-default.map`
+(`python -B tools/memmap.py --map build/x1-off.map --variant x1-off --map
+build/x1-default.map --variant x1-default`).
+
 M1d (2026-11-20, reviewer builds; Codex's sandbox again could not read the
 ignored asset inputs, so it could not link). All three builds pass with 0
 warnings and every audit. Against the M1c default:
@@ -125,8 +153,8 @@ Generated tables below remain the older baseline. Regenerate with
 `scripts/memmap.ps1 -Variant m1-wifi1 -Document` after a successful build; no
 replacement table has been fabricated from unlinked objects.
 
-Date: 2026-11-20
-Commit: `d33b287` (working tree)
+Date: 2026-11-22
+Commit: `5be850b` (working tree)
 
 Generated from the TI linker map by `tools/memmap.py` (ported from doom_cc35,
 classifier adapted to this project). Regenerate after a firmware build:
@@ -235,15 +263,15 @@ by TI (some shared-region names are truncated). Reserved wireless/peripheral
 and off-target LOG regions are not application RAM. The 1-byte PSRAM region
 in `=0` is a linker placeholder, not usable memory.
 
-| Region | Origin | m1b-default size | m1b-default used | m1b-default free | m1b-default % used |
+| Region | Origin | x1-default size | x1-default used | x1-default free | x1-default % used |
 | --- | --- | --- | --- | --- | --- |
 | CRAM | 0x00000000 | 32,768 | 14,072 | 18,696 | 42.94% |
 | FLASH_INT_VEC | 0x14000000 | 9,216 | 8,468 | 748 | 91.88% **HIGH** |
-| FLASH | 0x14002400 | 1,805,312 | 1,703,776 | 101,536 | 94.38% **HIGH** |
-| TCM_DRAM_NON_SECURE | 0x20000000 | 65,535 | 51,621 | 13,914 | 78.77% |
+| FLASH | 0x14002400 | 1,805,312 | 1,713,188 | 92,124 | 94.90% **HIGH** |
+| TCM_DRAM_NON_SECURE | 0x20000000 | 65,535 | 53,609 | 11,926 | 81.80% |
 | CONNECTIVITY_SHARED_M | 0x28000000 | 256 | 132 | 124 | 51.56% |
 | BOOT_REPORT_SHARED_ME | 0x28000100 | 3,248 | 0 | 3,248 | 0.00% |
-| DRAM | 0x28000db0 | 520,752 | 484,541 | 36,211 | 93.05% **HIGH** |
+| DRAM | 0x28000db0 | 520,752 | 475,357 | 45,395 | 91.28% **HIGH** |
 | ASSET_HANDOFF | 0x2807ffe0 | 32 | 32 | 0 | 100.00% **HIGH** |
 | PSRAM | 0x60000000 | 8,388,608 | 8,388,608 | 0 | 100.00% **HIGH** |
 | LOG_DATA | 0x90000000 | 262,144 | 0 | 262,144 | 0.00% |
@@ -262,7 +290,7 @@ COPY logging sections are excluded. All parsed inputs and attributes are
 available through `--json`. Our objects are split into LVGL, UI, assets,
 display, wifi/app and platform by object name prefix.
 
-### m1b-default
+### x1-default
 
 #### CRAM
 
@@ -292,12 +320,12 @@ display, wifi/app and platform by object name prefix.
 
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
-| output (load/run) | `.text` | 1,107,840 | LVGL: 108,604; RTOS: 11,808; SDK/driver: 62,508; SDK/network: 862,946; UI: 2,766; assets: 13,938; bench/test-only: 1,786; display: 9,306; platform: 12,834; runtime: 15,964; wifi/app: 5,380 |
-| output (load/run) | `.rodata` | 513,088 | LVGL: 134,188; RTOS: 81; SDK/driver: 5,410; SDK/network: 204,904; UI: 155,646; assets: 3,419; bench/test-only: 274; display: 2,961; platform: 3,738; runtime: 652; wifi/app: 1,815 |
+| output (load/run) | `.text` | 1,114,976 | LVGL: 108,604; RTOS: 11,812; SDK/driver: 62,508; SDK/network: 862,946; UI: 2,766; assets: 13,938; bench/test-only: 1,786; display: 10,264; platform: 19,000; runtime: 15,972; wifi/app: 5,380 |
+| output (load/run) | `.rodata` | 515,360 | LVGL: 134,188; RTOS: 81; SDK/driver: 5,474; SDK/network: 204,904; UI: 155,646; assets: 3,419; bench/test-only: 274; display: 3,713; platform: 5,212; runtime: 634; wifi/app: 1,815 |
 | output (load/run) | `.asset_flash` | 62,368 | assets: 62,358; runtime: 10 |
 | output (load) | `.TI.ramfunc` | 13,796 | LVGL: 11,848; SDK/driver: 1,882; display: 48; runtime: 18 |
 | output (load/run) | `.text.__TI` | 3,732 | runtime: 3,732 |
-| output (load/run) | `.cinit` | 2,936 | runtime: 2,936 |
+| output (load/run) | `.cinit` | 2,940 | runtime: 2,940 |
 | output (load/run) | `.binit` | 16 | runtime: 16 |
 | input | ui_fan_atlas.obj (.rodata.ui_fan_atlas) in .rodata [load/run] | 155,520 | UI |
 | input | lvgl_font_lv_font_montserrat_48.obj (.rodata.glyph_bitmap) in .rodata [load/run] | 91,912 | LVGL |
@@ -313,16 +341,16 @@ display, wifi/app and platform by object name prefix.
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
 | output (load/run) | `.dtcm_dma` | 32,640 | display: 32,640 |
-| output (load/run) | `.bss` | 15,996 | LVGL: 28; RTOS: 1,860; SDK/driver: 8,838; SDK/network: 3,805; assets: 84; display: 769; platform: 448; runtime: 164 |
-| output (load/run) | `.data` | 2,981 | RTOS: 794; SDK/driver: 437; SDK/network: 497; UI: 200; assets: 136; bench/test-only: 32; display: 200; platform: 364; runtime: 321 |
+| output (load/run) | `.bss` | 17,744 | LVGL: 28; RTOS: 1,860; SDK/driver: 9,102; SDK/network: 3,805; assets: 84; display: 1,037; platform: 1,664; runtime: 164 |
+| output (load/run) | `.data` | 3,225 | RTOS: 794; SDK/driver: 437; SDK/network: 497; UI: 200; assets: 136; bench/test-only: 32; display: 224; platform: 584; runtime: 321 |
 | input | lcd_buffers.obj (.dtcm_dma) in .dtcm_dma [load/run] | 32,640 | display |
 | input | ti_drivers_config.obj (.bss.gl_PSA_Key) in .bss [load/run] | 3,304 | SDK/driver |
 | input | ti_drivers_config.obj (.bss.volatileAllocBuffer) in .bss [load/run] | 2,760 | SDK/driver |
 | input | hsmddk_cc35xx_its.a : tfm_internal_trusted_storage.c.obj (.bss.asset_data) in .bss [load/run] | 1,600 | SDK/network |
 | input | <linker> (.common:lv_global) in .bss [load/run] | 528 | SDK/driver |
+| input | ti_drivers_config.obj (.bss.SPIWFF3DMA_objects) in .bss [load/run] | 528 | SDK/driver |
 | input | secure_drivers_cc35xx_mbedtls.a : HSMXXF3.c.obj (.bss.operation) in .bss [load/run] | 524 | SDK/driver |
 | input | ti_freertos_config.obj (.bss.vApplicationGetIdleTaskMemory.uxIdleTaskStack) in .bss [load/run] | 512 | RTOS |
-| input | ti_freertos_config.obj (.bss.vApplicationGetTimerTaskMemory.uxTimerTaskStack) in .bss [load/run] | 512 | RTOS |
 
 #### CONNECTIVITY_SHARED_M
 
@@ -335,7 +363,7 @@ display, wifi/app and platform by object name prefix.
 
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
-| output (load/run) | `.internalRAM.bss` | 286,277 | LVGL: 65,536; SDK/driver: 21,509; SDK/network: 1,848; assets: 91,664; display: 81,952; platform: 20,769; runtime: 3; wifi/app: 2,996 |
+| output (load/run) | `.internalRAM.bss` | 277,089 | LVGL: 65,536; SDK/driver: 21,509; SDK/network: 1,848; assets: 91,664; display: 65,568; platform: 27,937; runtime: 31; wifi/app: 2,996 |
 | output (load/run) | `.wifi_ram` | 177,221 | SDK/driver: 89,088; SDK/network: 5,643; assets: 40,044; runtime: 10; wifi/app: 42,436 |
 | output (load/run) | `.internalRAM` | 16,384 | platform: 16,384 |
 | output (load/run) | `.internalRAM.data` | 2,608 | SDK/driver: 14; SDK/network: 2,592; runtime: 2 |
@@ -345,9 +373,9 @@ display, wifi/app and platform by object name prefix.
 | input | lvgl_stdlib_builtin_lv_mem_core_builtin.obj (.internalRAM.bss.lvgl) in .internalRAM.bss [load/run] | 65,536 | LVGL |
 | input | web.obj (.bss.web_response) in .wifi_ram [load/run] | 41,024 | wifi/app |
 | input | asset_service.obj (.bss.asset_service_snapshot) in .wifi_ram [load/run] | 40,000 | assets |
-| input | st7789.obj (.internalRAM.bss.lcd) in .internalRAM.bss [load/run] | 32,928 | display |
 | input | lcd_buffers.obj (.internalRAM.bss.bands) in .internalRAM.bss [load/run] | 32,640 | display |
 | input | ti_drivers_config.obj (.internalRAM.bss) in .internalRAM.bss [load/run] | 18,608 | SDK/driver |
+| input | st7789.obj (.internalRAM.bss.lcd) in .internalRAM.bss [load/run] | 16,544 | display |
 
 #### ASSET_HANDOFF
 

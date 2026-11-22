@@ -1,5 +1,103 @@
 # F2/F2b firmware: built, host-measured; board confirmation pending
 
+## X1: external SPI0 NOR (built, awaiting hardware)
+
+`CC35_XFLASH=1` (default, validated literal 0/1) probes after LCD init,
+before LVGL/Wi-Fi startup. `CC35_XFLASH=0` omits xflash/guard sources,
+probe, help and command dispatch; SPI0 is never opened. The unused generated
+instance remains. Build with `scripts/build-fw.ps1 -MakeVariables CC35_XFLASH=0`.
+The no-chip path prints `XF PROBE present=0 jedec=ffffff` (or 000000), closes
+SPI0 and does not wait for WIP. The owner must confirm boot overhead <~10 ms.
+
+| Command | Output / constraints |
+|---|---|
+| `XF INFO` | `XF INFO present=1 jedec= name= bytes= limited= sfdp= sr1= sr2= sr3= hz= dma_tx=4 dma_rx=5` |
+| `XF SFDP` | `XF DATA <hex-address> <hex>`: header/parameter headers and BFPT, 32 bytes per line |
+| `XF READ <addr> [len]` | Same dump format; default 32, maximum 256 bytes |
+| `XF ERASE <addr> 4k\|32k\|64k` | Aligned only; `XF ERASE ok ms=` or `XF ERASE error=` |
+| `XF TEST <addr> <len> [seed]` | Address 4K-aligned, seed default 1; erases the covering 4K-rounded range, programs, verifies; `XF TEST ok len= erase_ms= prog_ms= prog_kbs= read_ms= read_kbs= errors=0` or `XF TEST error=mismatch addr= errors=1` |
+| `XF BENCH <len> [repeat]` | Read-only from address zero; repeat default 1, 1..1024; background task prints `XF BENCH start len= repeat=`, then `XF BENCH len= dtcm_kbs= psram_kbs= jobs= retries= failed= hz= bounce_us= repeat=` |
+| `XF CLK <hz>` | 1000000..40000000; reopen, report register-derived `XF CLK hz=` |
+| `XF STATUS` | Lifetime transactions/jobs/bytes_read/bytes_programmed/erases/retries/failed/timeouts/guard_waits/guard_max_us/bounce_bytes/bounce_us |
+
+Numbers are decimal or explicit `0x` hex. Commands are case-insensitive.
+Absent-chip commands print `XF error=absent`. Bounds use the usable capacity;
+above 16 MiB only the first 16 MiB is used (`limited=1`). SFDP density wins
+over JEDEC; invalid/missing SFDP falls back to the capacity byte. The known
+part table supplies names only. SFDP erase types must advertise the X1
+three-byte opcodes 20/52/D8; unsupported types are refused, never chip-erased.
+Four-byte-only devices are identified but have zero usable capacity.
+No protection/status registers are changed: a protected chip may refuse writes.
+
+Flash operations serialize on one mutex. Each CS window also takes the
+shared SPI0 reset guard; LCD SDK open/close takes the same guard. A short
+`SPI_transfer` sends the command/address/dummy bytes, then data jobs of at
+most 16383 bytes follow **without raising GPIO CS**. This keeps RX draining
+SDK-owned and avoids another polled register implementation. The SDK itself
+polls jobs below its configured DMA threshold. All frames are eight bits.
+Reads retry once after SDK failures/cancels; no program/erase retry hides an
+uncertain write. Page programs are split at 256 bytes and CPU-stage into
+internal RAM. WIP deadlines: program 10 ms, 4K 750 ms, 32K 2.5 s, 64K 4 s;
+erase polling delays one RTOS tick and releases the reset guard each poll.
+The SDK blocking transfer deadline is 250 ms, converted to ClockP ticks
+(132 ms worst job at 1 MHz). SDK internal polling/cancel loops retain their
+own limitations ([software-limitations #15](software-limitations.md#15-spi0-reset-guard-for-the-second-spi-bus-x1)).
+
+`xflash_read` rejects destinations outside linker-defined DTCM/DMEM.
+`xflash_read_any` uses one 4 KiB internal buffer and CPU copies, measuring
+copy time in `bounce_us` and volume in `bounce_bytes`. Short command/ID/status
+bytes also CPU-stage through two eight-byte DTCM arrays: the console task's
+heap-allocated stack lives in PSRAM in Wi-Fi builds. Bench uses the boot
+scratch PSRAM page documented in [hardware.md](hardware.md). Rates are decimal
+kB/s and include command/job overhead; PSRAM rate includes the copy. Bench
+reports counter deltas across both paths. It adds a 3072-byte DMEM task stack.
+The PSRAM destination reuses the same 4 KiB scratch page and may stay cached;
+its rate measures this bounce API path, not uncached streaming over a unique
+1 MiB PSRAM range. No whole-cache flush is added to the transfer path.
+The task is created lazily; other XF commands return `bench_busy` while it runs, except
+`XF STATUS`, which snapshots counters without waiting for IO.
+
+### Owner board sequence (not run by the implementation agent)
+
+1. No chip: boot must print `XF PROBE present=0 jedec=ffffff` or `000000`.
+   `XF INFO` -> `XF error=absent`; `LV RESUME`, `ASSET PLAY v_motion` must
+   behave as before. Compare startup time with a `CC35_XFLASH=0` image.
+2. Wire per hardware.md while powered down. Boot -> e.g.
+   `XF PROBE present=1 jedec=ef6018 bytes=16777216 hz=20000000 ms=<measured>`.
+   Run `XF INFO`, `XF SFDP`: expect matching ID/name/capacity, `limited=0`,
+   `sfdp=1` for a valid BFPT, DMA 4/5, and SFDP signature `53464450`.
+3. Run `XF CLK 1000000`, `XF TEST 0 65536`, `XF STATUS`. Repeat at 10000000,
+   20000000 and 40000000. Expect actual clock output, `XF TEST ok len=65536
+   ... errors=0`; no failed/retries/timeouts in this unloaded test. Read back
+   with `XF READ 0 256`; `XF ERASE 1 4k` must refuse alignment, and
+   `XF READ 16777216 1` must refuse the range on a 16 MiB chip.
+4. `XF CLK 20000000`, `XF BENCH 1048576 4`; wait for final line. Repeat at
+   40000000. Expect nonzero rates and `jobs=4096 retries=0 failed=0` per
+   successful run (256 chunks * header/data * two paths * four repeats).
+   `bounce_us` is measured, not predicted.
+5. Capture playback alone: `ASSET PLAY av_motion 10`, `SYS`, `LCD DMA STATUS`,
+   `LCD TIMEOUTS`. Then issue `XF BENCH 1048576 8` followed immediately by
+   `ASSET PLAY av_motion 10`, and capture the same diagnostics plus
+   `XF STATUS`. Existing ASSET PLAY blocks the console, so the background
+   bench must be launched **first**. Expect a bench final line during
+   playback, `jobs=8192 retries=0 failed=0`, no new LCD timeouts, and no
+   material change in video late frames or wire rate against playback alone.
+   Record both idle and concurrent flash rates. At least one final bench
+   line must visibly overlap playback before declaring separate-bus success.
+6. Join Wi-Fi before starting audio. Repeat step 5 under 1 MB/s UDP and
+   collect `WIFI STATS` as well. The spec names `tools/radioload.py`, but that
+   tool currently supplies HTTP/ping, **no UDP sender**. Use the reviewer's
+   existing `python <scratch>/udpblast.py <IP> 120 1000` (documented in
+   m1c-dma-abort.md), alongside
+   `python -B tools/radioload.py <IP> --duration 120 --ping --csv build/x1-radio.csv`.
+   Expect priority `first=0 second=5` (`0x08050001` from the usual boot value),
+   no LCD timeouts, bounded flash retries and zero terminal flash errors.
+   `XF STATUS failed` counts failed *attempts*, including recovered ones;
+   capture it with retries and the bench success/error line. SDK LCD A/B
+   intentionally retains `first=0 second=1`; it is not the two-bus default.
+
+Validation and fresh image/memory results are recorded in memory-map.md.
+
 ## M1d: TX-only LCD DMA (done on board #2X, 2026-11-20)
 
 Default `CC35_LCD_DMA_SDK=0` drives only TX DMA for pixels. RXEN is never

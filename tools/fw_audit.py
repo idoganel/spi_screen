@@ -116,9 +116,19 @@ def audit():
         placements[f'{obj}:{section}'] = {'address': address, 'bytes': size}
     generated = (build / 'syscfg/ti_drivers_config.c').read_text()
     channels = [int(value) for value in re.findall(r'\.(?:tx|rx)DmaChannel\s*=\s*(\d+)', generated)]
-    assert sorted(channels) == [0, 1, 2, 3], f'Unexpected DMA channels {channels}'
+    assert sorted(channels) == [0, 1, 2, 3, 4, 5], f'Unexpected DMA channels {channels}'
+    assert re.search(r'\.baseAddr = SPI0_BASE,[\s\S]*?\.rxDmaChannel = 5,[\s\S]*?\.txDmaChannel = 4,[\s\S]*?\.csnPin\s*= GPIO_INVALID_INDEX', generated), 'X1 SPI0 must use software CS and DMA 4/5'
+    assert not re.search(r'xflash\.obj\s+\(\.dtcm_dma\)', allocation), 'X1 must not use the LCD DTCM DMA section'
+    xflash_dma = re.search(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+xflash\.obj\s+\(\.internalRAM\.bss\.xflash\)', allocation, re.M)
+    if xflash_dma:
+        address, size = int(xflash_dma[1], 16), int(xflash_dma[2], 16)
+        assert size == 4096 and dmem['origin'] <= address and address + size <= dmem['origin'] + dmem['size'], 'X1 bounce buffer must be 4 KiB DMEM'
+        placements['xflash:.internalRAM.bss.xflash'] = {'address': address, 'bytes': size}
     assert 'I2SWFF3_objects' in generated and 'CONFIG_I2S_AUDIO' in generated, 'I2S configuration missing'
     pins = (build / 'syscfg/ti_drivers_config.h').read_text()
+    for name, gpio in (('CONFIG_GPIO_XFLASH_CS', 26), ('CONFIG_GPIO_SPI_XFLASH_SCLK', 27),
+                      ('CONFIG_GPIO_SPI_XFLASH_POCI', 28), ('CONFIG_GPIO_SPI_XFLASH_PICO', 29)):
+        assert re.search(r'#define\s+' + name + r'\s+' + str(gpio) + r'\b', pins), f'Wrong X1 pin {name}'
     for pin, gpio in (('SD1', 17), ('SCK', 19), ('WS', 16)):
         assert re.search(r'#define\s+CONFIG_GPIO_I2S_AUDIO_' + pin + r'\s+' + str(gpio) + r'\b', pins), f'I2S {pin} pin changed'
     assert re.search(r'\.sd0Pin\s*=\s*GPIO_INVALID_INDEX', generated), 'I2S SD0 must be disabled'
@@ -194,7 +204,7 @@ def audit():
               'lvgl_pool_bytes': 65536, 'lvgl_stack_bytes': 12288, 'console_stack_bytes': 4096,
               'freertos_heap_bytes': int(heap[1], 0)}
     (build / 'memory.json').write_text(json.dumps(report, indent=2) + '\n')
-    print('P2+A5 audit passed: store region, NOINIT request/retained pack, CRAM flash routines, internal I2S DMA/SDK state, SPI/UART channels 0..3 (11 reserved), pool/stacks, signed slot + 64 KiB headroom')
+    print('P2+A5 audit passed: store region, NOINIT request/retained pack, CRAM flash routines, internal I2S DMA/SDK state, SPI/UART channels 0..3 + X1 SPI0 4/5 (11 reserved), pool/stacks, signed slot + 64 KiB headroom')
     print(json.dumps(report, indent=2))
 
 

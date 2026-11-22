@@ -24,7 +24,7 @@ Rules:
 | 2 | LCD SPI | `SPIWFF3DMA` chip select | Set `CTL0.HWCSN` directly (continuous CS) | in use |
 | 3 | LCD SPI | `SPI_transfer` for commands | Polled FIFO writes with a temporary `DSS` change | in use (F4) |
 | 4 | LCD SPI | transfer completion / cancel | Own deadline and bounded TX-only cancel; SDK detach retained for A/B | in use (M1d) |
-| 5 | Host DMA | `PRIOCFG` (no SDK API) | Direct register write: LCD channels first | default at first SPI open (M1d); `LCD DMA PRIO off` to undo |
+| 5 | Host DMA | `PRIOCFG` (no SDK API) | LCD TX first; X1 flash RX second in TX-only builds | default at first SPI open; `LCD DMA PRIO off` to undo |
 | 6 | LCD SPI | RX overflow treated as fatal | **TX-only LCD DMA, bypassing `SPIWFF3DMA` for pixels** | in use (M1d, board-verified) |
 | 7 | Wi-Fi HIF | `hif.c` + `XMEMWFF3` PSRAM access | Compile SDK `hif.c` with renamed calls; CPU copy instead of secure uDMA | in use |
 | 8 | Wi-Fi logs / libc | `Report`, `syslog`, CIO stdio | Stubs that discard output | in use |
@@ -34,6 +34,7 @@ Rules:
 | 12 | Encoder | SDK timer driver (no QDEC) | Register-level GPT1 QDEC | in use (opt-in build) |
 | 13 | Linker | Toolbox `FLASH_SIZE` | Fixed app-slot size in our linker file | in use |
 | 14 | SysConfig | network_terminal settings | Appended at build time by `configure-wifi.ps1` | in use |
+| 15 | SPI0 NOR | `SPIWFF3DMA_flushFifos` resets SPI0 for all instances | Shared task guard for LCD open/close and flash CS windows, read retry | X1 built, board pending |
 
 ## 1. Explicit RX buffer instead of the SDK's DTCM scratch
 
@@ -107,10 +108,13 @@ Rules:
 
 - **SDK:** no API. Boot value `0x1f0f0f00` (bit 0 `PRIOEN` = 0, round robin).
 - **We do:** `LCD DMA PRIO lcd` writes `HOST_DMA_TGT_BASE + 0x18`:
-  priority on, the handle's TX channel first, RX second, at most 8 blocks.
+  priority on, the handle's TX channel first, at most 8 blocks.
   SysConfig assigns TX=CH0 and RX=CH1 (`ti_drivers_config.c`), so with boot
   `0x1f0f0f00` this is `0x08010001` (read back on board #2X in M1c). In the
-  TX-only build the second slot (RX) is unused. Reserved bits are preserved.
+  TX-only build with `CC35_XFLASH=1`, the second slot is flash RX CH5:
+  `0x08050001`. With `CC35_XFLASH=0` or `CC35_LCD_DMA_SDK=1`, the second slot
+  remains LCD RX CH1 (`0x08010001`). The channel comes from generated
+  `SPI_config` HWAttrs, not a second register owner. Reserved bits are preserved.
   `off` restores the value captured at the first `st7789_open`.
 - **Why:**
   - SDK path (`CC35_LCD_DMA_SDK=1`): chip-limits #9. With priority off, the
@@ -129,6 +133,9 @@ Rules:
   boot value at runtime.
 - **Where:** `platform/cc35xx/st7789.c` (`st7789_dma_priority`),
   `st7789_dma_diag.c` (`st7789_dma_priority_value`).
+  `st7789_dma_priority_second` is the host-tested slot policy. `LCD DMA PRIO`
+  reports the actual register slots; `LCD DMA STATUS` adds a `LCD DMA SLOTS`
+  line. Flash never rewrites PRIOCFG when opening or changing clock.
 - **Upgrade check:** whether a new SDK or the wireless firmware writes
   `PRIOCFG` itself, and HIF throughput with the LCD channels ahead of it.
 
@@ -345,6 +352,52 @@ FIFO are still unverified on screen; the board's own counters showed no errors.
   is never written to. The UART2 RX ring is raised from 256 B to 8 KiB.
 - **Upgrade check:** the module and option names in the new SysConfig
   metadata.
+
+## 15. SPI0 reset guard for the second SPI bus (X1)
+
+- **SDK:** `SPIWFF3DMA_flushFifos` (`SPIWFF3DMA.c:1180-1192`) disables the
+  requested instance but always resets **SPI0_BASE** (`SPIWFF3DMA.c:1188-1190`;
+  the disable on line 1185 correctly uses `hwAttrs->baseAddr`). `initHw`
+  (line 1203, every `SPI_open`) and the RXOVF cancel in `hwiFxn` (line 404)
+  call it, even for SPI1. `SPI_close` does not. The TRM requires reset only while
+  idle; a mid-read reset loses SPI0 FIFO data. The SDK tree stays read-only.
+- **We do:** `spi0_guard.{c,h}` provides one static RTOS mutex. LCD open/close
+  takes it; xflash holds it for every complete GPIO-CS window and its own
+  reopen. A separate flash mutex serializes whole operations (including WIP),
+  but each status poll releases the reset guard. Erases therefore never hold
+  the LCD behind their long busy delay. No ISR takes a mutex. The default
+  TX-only LCD path has no SDK RXOVF cancel; its own reset already targets SPI1.
+  Eight-bit blocking SDK jobs send command/address/dummy then data with CS
+  held low. Errors/cancels count as failed attempts; reads deselect and retry
+  once from the original address, then return an error. Small command and
+  ID/status bytes CPU-stage through internal arrays when the caller's stack
+  is in PSRAM (Wi-Fi console task); payload reads use internal RAM or the
+  4 KiB CPU bounce path. The SDK timeout is converted from 250 ms to ClockP
+  ticks using `ClockP_getSystemTickPeriod()`.
+  Erases/programs are not retried. Clock/probe reopen uses the same guard.
+- **Where:** `platform/cc35xx/spi0_guard.c`, `st7789.c` (`st7789_open`),
+  `xflash.c` (`xflash_transaction`, `xflash_read_locked`, `xflash_wait`).
+- **Cost:** flash transaction/reopen serialization with LCD reopen, a mutex,
+  counters and a possible second read. `XF STATUS` reports guard waits/max us,
+  retries, failed attempts and timeouts; no transfer-path logging.
+- **Remaining SDK A/B risk:** `CC35_LCD_DMA_SDK=1` retains its ISR RXOVF
+  cancel. It cannot wait on this task mutex and can still reset SPI0 during
+  a flash read. The read retry is bounded at one but cannot detect corruption
+  if the SDK reports completion. Keep A/B priority on and verify patterns;
+  the coexistence proof is for the default TX-only build. SDK's short polled
+  transfers and DMA cancel still contain unbounded internal loops; X1 bounds
+  WIP and sets a 250 ms blocking transfer deadline, not a replacement SDK
+  cancellation driver. This is an existing SDK fault-recovery limitation,
+  not a demonstrated hardware failure in X1.
+- **Status/evidence:** board pending. Host tests run production flash code
+  with fake SDK calls to check absent probe, eight-bit memory policy, job
+  splitting, one read retry, page splitting, and guard release while WIP
+  delays/timeouts execute. SysConfig generated SPI0 at GPIO27/29/28 and GPIO
+  CS26 with DMA4/5. No electrical/performance claim yet.
+- **Upgrade check:** replace/remove the coordination only after verifying
+  `flushFifos` uses `hwAttrs->baseAddr`, reset/close/cancel call sites, threshold
+  polling and timeout units, RXOVF handling, Three Pin CS mux behaviour and
+  completion semantics. Recheck priority and rerun both-bus tests under HIF.
 
 ## Open items (not yet worked around)
 

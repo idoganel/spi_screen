@@ -31,6 +31,24 @@ uart.uart.dmaRxChannel.$assign = "DMA_CH3";
 
 // Avoid LP_SPI1's POCI=GPIO15: the soldered panel uses GPIO15 for DC.
 var SPI = scripting.addModule("/ti/drivers/SPI");
+var xflash_spi = SPI.addInstance();
+xflash_spi.$name = "CONFIG_SPI_XFLASH";
+xflash_spi.mode = "Three Pin";
+xflash_spi.spi.$assign = "SPI0";
+xflash_spi.spi.dmaTxChannel.$assign = "DMA_CH4";
+xflash_spi.spi.dmaRxChannel.$assign = "DMA_CH5";
+xflash_spi.spi.sclkPin.$assign = "boosterpack.7";
+xflash_spi.spi.picoPin.$assign = "boosterpack.15";
+xflash_spi.spi.pociPin.$assign = "boosterpack.14";
+["sclkPin", "picoPin", "pociPin"].forEach(function (pin) {
+    scripting.suppress("Connected to hardware.*", xflash_spi.spi, pin);
+});
+var xflash_cs = GPIO.addInstance();
+xflash_cs.$name = "CONFIG_GPIO_XFLASH_CS";
+xflash_cs.mode = "Output";
+xflash_cs.initialOutputState = "High";
+xflash_cs.gpioPin.$assign = "boosterpack.18";
+scripting.suppress("Connected to hardware.*", xflash_cs, "gpioPin");
 var lcd_spi = SPI.addInstance();
 lcd_spi.$name = "CONFIG_SPI_LCD";
 lcd_spi.mode = "Four Pin CS Active Low";

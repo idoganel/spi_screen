@@ -1,5 +1,36 @@
 # Board #2X and the 240x240 panel
 
+## External flash (X1)
+
+SPI0 configuration **b1** in [spi-pinmux.md](spi-pinmux.md) is a separate
+bus from the LCD. Only a **1.8 V** NOR may connect directly. VIO2 (J11) and
+VDDSF stay at 1.8 V; the owner must find and meter the 1.8 V supply near
+J11/J14 before wiring. Do not connect a 3.3 V IS25LP breakout without a
+level shifter. No existing LCD, UART, audio or encoder pin moves.
+
+| Flash pin (SOIC-8 / WSON-8) | Signal | CC35 GPIO | BoosterPack | IOSEL |
+|---|---|---|---|---|
+| 1 | /CS, software GPIO | 26 | BP.18 | GPIO |
+| 2 | DO / IO1 / POCI / MISO | 28 | BP.14 | 4 |
+| 3 | /WP / IO2 | tie to 1.8 V through 10 kOhm | — | — |
+| 4 | GND | — | BP.20 / BP.22 | — |
+| 5 | DI / IO0 / PICO / MOSI | 29 | BP.15 | 4 |
+| 6 | CLK | 27 | BP.7 | 4 |
+| 7 | /HOLD or /RESET / IO3 | tie to 1.8 V through 10 kOhm | — | — |
+| 8 | VCC, **1.8 V only** | — | metered 1.8 V rail near J11/J14 | — |
+
+Place 100 nF at VCC. The likely product part is W25Q128JW (16 MiB), model
+still TBD. SysConfig uses Three Pin SPI0, GPIO CS initially high, DMA TX=4
+and RX=5. LCD keeps 0/1, UART 2/3, Wi-Fi HIF 11. Generated pin and DMA
+tables were inspected offline; no electrical or timing result is claimed.
+
+`XF BENCH` uses the single 4096-byte xflash bounce buffer in DMEM and CPU-copies
+into **0x60000000..0x60000fff**, the linker-reserved boot scratch page.
+No runtime owner uses this page; the boot chain uses it only before the
+application starts. It is below P1's retained header at 0x60001000 and pack
+at 0x60001040, and does not overlap the Wi-Fi heap. No host DMA pointer may
+refer to PSRAM. Benchmark scratch is intentionally disposable on reset.
+
 F1 builds for LP-EM-CC35X1ET board **#2X**, XDS110 **LS4205DO**,
 IS25WJ032F 4 MiB external flash, and the ET die with 8 MiB stacked PSRAM.
 The board is activated with TI's SDK example key, so images must be signed.

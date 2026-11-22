@@ -19,6 +19,13 @@ endif
 CC35_FLASH_RADIO_TEST ?= 0
 CC35_DMA_TRACE ?= 0
 CC35_LCD_DMA_SDK ?= 0
+CC35_XFLASH ?= 1
+ifneq ($(words $(CC35_XFLASH)),1)
+$(error CC35_XFLASH must be 0 or 1)
+endif
+ifeq ($(filter $(CC35_XFLASH),0 1),)
+$(error CC35_XFLASH must be 0 or 1)
+endif
 ifneq ($(words $(CC35_LCD_DMA_SDK)),1)
 $(error CC35_LCD_DMA_SDK must be 0 or 1)
 endif
@@ -88,6 +95,7 @@ ifeq ($(filter $(LV_PROF),0 1),)
 $(error LV_PROF must be 0 or 1)
 endif
 CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
+    -DCC35_XFLASH=$(CC35_XFLASH) \
     -DCC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK) \
     -DCC35_DMA_TRACE=$(CC35_DMA_TRACE) -DCC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) -DCC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) \
     -include "$(REPO_DIR)/platform/cc35xx/idle.h" \
@@ -112,6 +120,9 @@ SOURCES := $(FW_DIR)/app/main_app.c \
     $(wildcard $(BUILD_DIR)/syscfg/*.c)
 SOURCES := $(filter-out %/wifi.c %/wifi_files.c %/wifi_port.c %/wifi_hif.c %/wifi_xmem.c %/web.c %/asset_service.c,$(SOURCES))
 SOURCES := $(filter-out %/flash_stress.c %/flash_stress_core.c,$(SOURCES))
+ifeq ($(CC35_XFLASH),0)
+SOURCES := $(filter-out %/xflash.c %/xflash_core.c %/xflash_console.c %/spi0_guard.c,$(SOURCES))
+endif
 ifeq ($(CC35_FLASH_RADIO_TEST),1)
 SOURCES += $(REPO_DIR)/platform/cc35xx/flash_stress.c $(REPO_DIR)/common/flash_stress_core.c
 endif
@@ -144,6 +155,7 @@ all: configure
 	$(MAKE) -C "$(BUILD_DIR)" -f "$(FW_DIR)/makefile" compile
 	$(MAKE) -C "$(BUILD_DIR)" -f "$(FW_DIR)/makefile" images
 configure:
+	@echo CC35_XFLASH=$(CC35_XFLASH)
 	@echo CC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK)
 	@echo CC35_DMA_TRACE=$(CC35_DMA_TRACE) CC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) CC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) CC35_WIFI=$(CC35_WIFI)
 	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)"

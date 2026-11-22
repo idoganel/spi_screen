@@ -230,3 +230,18 @@ Do not treat an offline build as a hardware measurement.
   - The SDK starts both SPI channels with `remainingBytesBurst=true`, which driverlib documents as HIF-only (`dma.h:244-258`).
   - Firmware monitor-mode watchpoints are not available on CC35xx: `DAUTHSTATUS=0xaa` without the debug token; `DEMCR.SDME=1` with it.
 - **Wish:** an SPI DMA mode that doesn't need an RX drain for write-only peripherals, and documented DMA priority guidance for HIF coexistence.
+
+## 10. SPI FIFO reset is only safe while the SPI is idle (X1, board pending)
+
+- **When / scenario:** 2026-11-22, bringing up a separate SPI0 NOR while the
+  LCD uses SPI1.
+- **Limit (TRM 18.3.2.4):** a FIFO flush (`CTL0.FIFORST`) "must be triggered
+  when no SPI transactions are in progress". A flush during a transaction
+  needs a second flush before the next transfer, and the in-flight data is lost.
+- **Cost:** any code that flushes SPI0 while a flash read is moving bytes
+  corrupts or drops that read. The SDK does exactly that from the SPI1 (LCD)
+  open path (SDK bug, not silicon: `software-limitations.md` #15).
+- **What we did:** one shared guard, held while bytes move, so no SPI0 flush
+  can overlap a flash transaction. Details and upgrade check are in
+  [software-limitations.md #15](software-limitations.md#15-spi0-reset-guard-for-the-second-spi-bus-x1).
+- **Evidence:** TRM 18.3.2.4 (text extract), no board measurement yet.
