@@ -8,19 +8,44 @@ VDDSF stay at 1.8 V; the owner must find and meter the 1.8 V supply near
 J11/J14 before wiring. Do not connect a 3.3 V IS25LP breakout without a
 level shifter. No existing LCD, UART, audio or encoder pin moves.
 
-| Flash pin (SOIC-8 / WSON-8) | Signal | CC35 GPIO | BoosterPack | IOSEL |
-|---|---|---|---|---|
-| 1 | /CS, software GPIO | 26 | BP.18 | GPIO |
-| 2 | DO / IO1 / POCI / MISO | 28 | BP.14 | 4 |
-| 3 | /WP / IO2 | tie to 1.8 V through 10 kOhm | — | — |
-| 4 | GND | — | BP.20 / BP.22 | — |
-| 5 | DI / IO0 / PICO / MOSI | 29 | BP.15 | 4 |
-| 6 | CLK | 27 | BP.7 | 4 |
-| 7 | /HOLD or /RESET / IO3 | tie to 1.8 V through 10 kOhm | — | — |
-| 8 | VCC, **1.8 V only** | — | metered 1.8 V rail near J11/J14 | — |
+The owner has two 1.8 V Winbond parts: **W25Q12PWSSIM** first (8-pin SOIC
+208-mil, 16 MiB), then **W25Q256JWFIM** (16-pin SOIC 300-mil, 32 MiB).
+The two packages have different pinouts:
 
-Place 100 nF at VCC. The likely product part is W25Q128JW (16 MiB), model
-still TBD. SysConfig uses Three Pin SPI0, GPIO CS initially high, DMA TX=4
+| Signal | W25Q12PW SOIC-8 pin | W25Q256JW SOIC-16 pin | CC35 GPIO | BoosterPack | IOSEL |
+|---|---|---|---|---|---|
+| /CS, software GPIO | 1 | 7 | 26 | BP.18 | GPIO |
+| DO / IO1 / POCI / MISO | 2 | 8 | 28 | BP.14 | 4 |
+| /WP / IO2 | 3 | 9 | 10 kOhm to 1.8 V | — | — |
+| GND | 4 | 10 | — | BP.20 / BP.22 | — |
+| DI / IO0 / PICO / MOSI | 5 | 15 | 29 | BP.15 | 4 |
+| CLK | 6 | 16 | 27 | BP.7 | 4 |
+| /HOLD or /RESET / IO3 | 7 | 1 | 10 kOhm to 1.8 V | — | — |
+| VCC, **1.8 V only** | 8 | 2 | — | metered 1.8 V rail near J11/J14 | — |
+| /RESET (dedicated) | — | 3 | leave open or tie to VCC (internal pull-up) | — | — |
+| NC | — | 4, 5, 6, 11-14 | — | — | — |
+
+Place 100 nF at VCC. Both "M" ordering options ship with **QE=0**, so /WP
+and /HOLD are live inputs: the pull-ups are required, not optional.
+
+Datasheet facts the driver relies on (W25Q12PW Rev C 2024-03-14,
+W25Q256JW 2021-03-10):
+
+| | W25Q12PWSSIM | W25Q256JWFIM |
+|---|---|---|
+| JEDEC ID (9Fh) | `EF8018` (the -IQ part is `EF6018`) | `EF8019` (the -IQ part is `EF6019`) |
+| Supply | 1.65-1.95 V | 1.7-1.95 V |
+| Power-up address mode | 3-byte only | 3-byte (ADP=0 factory default), Extended Address Register cleared to 0 |
+| Reachable by X1 | all 16 MiB | first 16 MiB (`limited=1`); X1 never writes the Extended Address Register |
+| Page program / 4 KB / 64 KB / chip erase (typ-max) | 0.12-1.5 ms / 30-400 ms / 120-1,000 ms / 10-100 s | 0.8-5 ms / 50-400 ms / 200-2,000 ms / 90-400 s |
+| X1 busy-wait limit (page / 4 KB / 64 KB) | 10 ms / 750 ms / 4 s: above both parts' maxima | same |
+
+`XF INFO` will print the name `W25Q128JW` for `EF8018`: the W25Q12PW-IM
+shares that ID, and the name is cosmetic (geometry comes from SFDP). Using
+the upper 16 MiB of the W25Q256JW needs 4-byte opcodes or the Extended
+Address Register, which belongs in a later task.
+
+SysConfig uses Three Pin SPI0, GPIO CS initially high, DMA TX=4
 and RX=5. LCD keeps 0/1, UART 2/3, Wi-Fi HIF 11. Generated pin and DMA
 tables were inspected offline; no electrical or timing result is claimed.
 
