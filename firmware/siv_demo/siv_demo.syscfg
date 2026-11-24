@@ -1,0 +1,36 @@
+// @cliArgs --board /ti/boards/LP_EM_CC35X1ET --rtos freertos
+system.getScript("kernel_config_release.syscfg.js");
+
+var uart = scripting.addModule("/ti/drivers/UART2").addInstance();
+uart.$hardware = system.deviceData.board.components.XDS110UART;
+uart.$name = "CONFIG_UART_CONSOLE";
+uart.rxRingBufferSize = 2048;
+uart.uart.dmaTxChannel.$assign = "DMA_CH2";
+uart.uart.dmaRxChannel.$assign = "DMA_CH3";
+
+scripting.addModule("/ti/drivers/AESCTR").addInstance().$name = "CONFIG_SIV_CTR";
+scripting.addModule("/ti/drivers/AESCMAC").addInstance().$name = "CONFIG_SIV_CMAC";
+var hsm = scripting.addModule("/ti/drivers/HSM");
+hsm.usePsramWithCrypto = false;
+hsm.useFlashWithCrypto = false;
+
+var memory = scripting.addModule("/ti/memoryconfig/MemoryConfigurator/Mem_cfg");
+memory.flash_device_type = "IS25WJ032F";
+memory.flash_device_size = 4;
+memory.ota = true;
+memory.psram_type = "STACKED_PSRAM_AP_8M";
+
+var action = scripting.addModule("/ti/vendorutils/Action/ActionReq");
+action.activation_type = "sdk_example_key";
+action.fuse_programming_instruction_update = false;
+action.flash_factory_reset = false;
+action.protected_storage = false;
+action.tbl_image_rollback_enabled = false;
+action.wsoc_image_rollback_enabled = false;
+action.vendor_image_rollback_enabled = false;
+action.vendor_bl3_rollback_enabled = false;
+action.debug_bypass_enable = true;
+action.full_open_vendors_all_ns_debug = true;
+action.primary_vendor_image_version = "@SIV_VERSION@";
+
+scripting.addModule("/freertos/FreeRTOS").heapSize = 32768;

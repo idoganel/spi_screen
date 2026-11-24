@@ -122,3 +122,18 @@ if(MSVC)
 endif()
 add_test(NAME av_completion_watchdog COMMAND test_av_watch)
 set_tests_properties(av_completion_watchdog PROPERTIES TIMEOUT 10)
+
+set(siv_core ../../firmware/siv_demo/core)
+add_executable(test_siv test_siv.c ${siv_core}/siv.c ${siv_core}/siv_soft.c
+    ${siv_core}/siv_container.c ${siv_core}/siv_install.c ${siv_core}/siv_vectors.c)
+target_include_directories(test_siv PRIVATE ${siv_core})
+if(MSVC)
+    target_compile_definitions(test_siv PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(test_siv PRIVATE /W4 /WX)
+endif()
+add_test(NAME siv_rfc_and_streaming COMMAND test_siv core)
+add_test(NAME siv_container_and_fwu COMMAND test_siv fwu)
+add_test(NAME siv_python_interop COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/test_siv_tools.py"
+    interop $<TARGET_FILE:test_siv> "${CMAKE_CURRENT_BINARY_DIR}")
+set_tests_properties(siv_python_interop PROPERTIES SKIP_RETURN_CODE 77)
+add_test(NAME siv_sender_fake_transport COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/test_siv_tools.py" sender)

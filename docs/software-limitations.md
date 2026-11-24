@@ -35,6 +35,7 @@ Rules:
 | 13 | Linker | Toolbox `FLASH_SIZE` | Fixed app-slot size in our linker file | in use |
 | 14 | SysConfig | network_terminal settings | Appended at build time by `configure-wifi.ps1` | in use |
 | 15 | SPI0 NOR | `SPIWFF3DMA_flushFifos` resets SPI0 for all instances | Shared task guard for LCD open/close and flash CS windows, read retry | X1 built, board pending |
+| 16 | Standalone SIV OTA | PSA FWU scope and CMAC segmented state | Vendor-only FWU adapter, block commit, fix CMAC asset cleanup | SIV1 built, board pending |
 
 ## 1. Explicit RX buffer instead of the SDK's DTCM scratch
 
@@ -409,3 +410,39 @@ FIFO are still unverified on screen; the board's own counters showed no errors.
   driverlib documents as HIF-only (`dma.h:244-258`). M1d deliberately keeps
   `true` for TX-only too. Its effect is unknown; verify with TI/on the board
   before changing it (LCD blocks are one word; jobs contain whole words).
+
+## 16. Standalone SIV OTA adaptations
+
+- **FWU component scope.** SDK 10.20.00.39 `psa_fwu.c:1182` opens and
+  reconciles all slot types on init, including flash state writes from the
+  helpers at lines 358, 372, and 542. `firmware/siv_demo/prepare_build.py`
+  adapts the standalone copy to query and write only the two vendor image
+  slots. It rejects primary/active targets for scalar mutation and keeps
+  primary bookkeeping in RAM. During trial, it recognizes the previous
+  vendor image even if its state word is erased. It checks for successful
+  XMEM opens and stops validation reboot if its trailer write fails. Build
+  the SDK FWU and OTFDE source directly, replacing OSI memory aliases with
+  libc equivalents. No Wi-Fi archives are needed. On upgrade, check SDK
+  component filtering, initial and trial states, both directions of the
+  logical slot swap, and XMEM offset calculations before removing the adapter.
+- **FWU accept.** `psa_fwu_accept` sets `OTA_COMMIT_AND_PROTECT_BIT`
+  (`psa_fwu.c:1273–1295`). `psa_fwu_request_reboot` forwards that request to
+  BL2 via scratchpad (`psa_fwu.c:1154–1177`). The SDK OTP guide
+  `getting_started/otp_fuses.rst.txt:211–220` describes fuse programming on
+  commit. The app does not call accept and the standalone reboot adapter
+  rejects both commit modes before setting the scratchpad. Validate/trial
+  reboot and rejection use the SDK flow. On upgrade, verify the documented
+  behavior against BL2 and the no-fuse requirement before enabling accept.
+- **CMAC segmented cleanup.** SDK `AESCMACXXF3.c:1266,1452–1465,2107–2156`
+  clears the segmented marker after an update and skips asset cleanup when
+  the operation type is segmented, even on cancellation. The generated
+  standalone copy preserves the marker during `addData`, takes the HSM
+  resource for cancellation cleanup, and propagates deletion failures.
+  The wrapper uses one-step for empty CMAC and separates a multi-block
+  final tail into one add and one finalize call. CTR uses the stock driver,
+  including its zero-input finalize, and caches short keystream locally. The
+  wrapper reacquires and releases the HSM lock after CTR final/cancel to
+  clear the SDK mailbox token buffers that can contain key material
+  (`HSMXXF3.c:1561–1616,3023–3035`).
+  On upgrade, re-run A.1/A.2, one-byte streaming, interleave and abort KATs
+  and inspect repeated operation asset counts before dropping the fixes.

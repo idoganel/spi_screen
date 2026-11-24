@@ -245,3 +245,24 @@ Do not treat an offline build as a hardware measurement.
   can overlap a flash transaction. Details and upgrade check are in
   [software-limitations.md #15](software-limitations.md#15-spi0-reset-guard-for-the-second-spi-bus-x1).
 - **Evidence:** TRM 18.3.2.4 (text extract), no board measurement yet.
+
+## 11. HSM AES modes and DMA visibility (SIV1, board pending)
+
+- **Scenario:** decrypt and authenticate an AES-SIV vendor update on board #2X.
+- **Limit:** CC35xx exposes AES-CMAC and AES-CTR through the HSM. AES-SIV
+  requires composition in the application. The HSM cannot directly DMA
+  from PSRAM or external flash. The SDK requires whole-block segmented
+  CMAC and CTR updates and nonzero input to segmented CMAC finalize.
+- **Cost:** one CPU copy for each PSRAM chunk and internal I/O workspace for
+  the HSM driver. SIV retains up to 31 plaintext bytes for the final CMAC.
+- **Implementation:** portable S2V plus segmented CMAC/CTR, word-aligned
+  DMEM staging, and zero-byte SysConfig bounce buffers. Empty CMAC uses
+  one-step sign. CTR caches a partial keystream block across short updates.
+- **Evidence:** SDK `HSMWFF3.syscfg.js:211`, `AESCMACXXF3.c:2247,2292`,
+  `AESCTRXXF3.c:1524`, and the SIV map audit.
+- **I2S and the HSM (found in review):** the HSM drivers cite errata SYS_211
+  and take a common lock to keep AHB bus masters away during HSM key loads
+  and data tokens. The SDK comment in `AESCMACXXF3.c` says
+  there is no such protection for I2S, so "I2S must not be used at the same
+  time as the HSM". The demo has no audio. An integrated update must stop
+  A5 audio before any HSM operation.
