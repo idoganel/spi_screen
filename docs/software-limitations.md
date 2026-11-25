@@ -36,6 +36,7 @@ Rules:
 | 14 | SysConfig | network_terminal settings | Appended at build time by `configure-wifi.ps1` | in use |
 | 15 | SPI0 NOR | `SPIWFF3DMA_flushFifos` resets SPI0 for all instances | Shared task guard for LCD open/close and flash CS windows, read retry | X1 built, board pending |
 | 16 | Standalone SIV OTA | PSA FWU scope and CMAC segmented state | Vendor-only FWU adapter, guarded vendor-only commit, fix CMAC asset cleanup | SIV2 built, board pending |
+| 17 | I2S + HSM | SDK comment: no I2S while the HSM is in use | **Nothing yet (optional item)** | unverified, to be tested on the board |
 
 ## 1. Explicit RX buffer instead of the SDK's DTCM scratch
 
@@ -457,3 +458,45 @@ FIFO are still unverified on screen; the board's own counters showed no errors.
   (`HSMXXF3.c:1561–1616,3023–3035`).
   On upgrade, re-run A.1/A.2, one-byte streaming, interleave and abort KATs
   and inspect repeated operation asset counts before dropping the fixes.
+
+## 17. I2S together with the HSM (optional, unverified)
+
+Not a confirmed limit. Listed until a board test confirms or rules it out;
+no code depends on it.
+
+- **SDK:** the CC35xx SDK contains the comment "Due to errata SYS_211, get HSM
+  lock to avoid AHB bus master transactions. For now, there is no protection
+  against I2S, so I2S must not be used at the same time as the HSM."
+  - In code built for CC35xx: `aescmac/AESCMACXXF3.c:1878` (its `#if` names
+    CC35XX), `sha2/SHA2XXF3HSM.c:576,1675` and `sha3/SHA3XXF3HSM.c:577,1693`
+    (no family `#if`).
+  - Similar text in `cryptoutils/hsm/HSMXXF3.c:1353,1485` is CC27xx/CC23x1
+    only.
+  - The lock (`CommonResourceXXF3`) is compiled for CC35xx, but in this SDK
+    only the HSM-based drivers take it. `I2SWFF3.c` mentions neither the HSM
+    nor the lock, so nothing in software keeps the two apart.
+- **For a real limit:** the files target CC35xx; I2S and the HSM are both bus
+  initiators and share an interconnect ID group ("I2S/HSM", TRM SWRU626
+  `ERRSTA2`).
+- **Against:** SYS_211 is a CC274xx advisory (SWRZ161C) about CAN and APU
+  traffic. The CC35xxE errata (SWRZ167, December 2025, initial release) has no
+  such entry.
+- **Relation to the Wi-Fi join wedge (chip-limits #7): weak.** The normal
+  image links the HSM drivers, but the WPA2-PSK path looks like software
+  crypto: PBKDF2 on mbedTLS SHA-1, key unwrap through mbedTLS key wrap, and
+  `os_get_random` uses `rand()` (`osi_common.c:88-98`). HSM users in
+  `crypto_mbedtls.c` are `crypto_psa_get_random` (elliptic-curve code, so
+  WPA3) and `aes_encrypt_init` (1246). Their use in our join, and HSM use by
+  the radio core, weren't traced. CPU starvation stays the leading
+  explanation for #7.
+- **We do:** nothing for this item.
+- **Would affect if real:** audio during a firmware update (SIV) or TLS, and
+  any Wi-Fi security step that uses the HSM.
+- **Test to close it (board pending):** Wi-Fi off, play a 60 s tone while a
+  low-priority task loops AES-CMAC, AES-CTR, SHA-256 and random numbers on the
+  HSM. Run the same length with an equal CPU-only load as the control. Compare
+  underruns, recoveries, I2S error flags (`PTR_ERR`, `BUS_ERR`), `failed`, and
+  the HSM results. Repeat with LCD DMA on.
+- **Upgrade check:** whether a new SDK or a CC35xx errata revision drops,
+  keeps or explains SYS_211. Ask TI if the board test shows a fault.
+- **Where:** nowhere in our code yet; chip-limits #11.
