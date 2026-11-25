@@ -37,6 +37,7 @@ Rules:
 | 15 | SPI0 NOR | `SPIWFF3DMA_flushFifos` resets SPI0 for all instances | Shared task guard for LCD open/close and flash CS windows, read retry | X1 built, board pending |
 | 16 | Standalone SIV OTA | PSA FWU scope and CMAC segmented state | Vendor-only FWU adapter, guarded vendor-only commit, fix CMAC asset cleanup | SIV2 built, board pending |
 | 17 | I2S + HSM | SDK comment: no I2S while the HSM is in use | **Nothing yet (optional item)** | unverified, to be tested on the board |
+| 18 | Wi-Fi random numbers | `os_get_random` uses unseeded `rand()` | **Nothing yet (low priority)** | from source and map, not tested on the board |
 
 ## 1. Explicit RX buffer instead of the SDK's DTCM scratch
 
@@ -500,3 +501,25 @@ no code depends on it.
 - **Upgrade check:** whether a new SDK or a CC35xx errata revision drops,
   keeps or explains SYS_211. Ask TI if the board test shows a fault.
 - **Where:** nowhere in our code yet; chip-limits #11.
+
+## 18. Wi-Fi `os_get_random` uses `rand()` (low priority)
+
+- **SDK:** `ti/drivers/net/wifi/wifi_host_driver/utils/osi_common.c:88-98`
+  fills the buffer from `rand()`, which isn't a cryptographic generator.
+  hostap's `random_get_bytes` maps to it (`hostap/src/crypto/random.h:16`).
+  Our image links `rand` and has no `srand` symbol, so the sequence should
+  restart identically after every reset (not checked on the board).
+- **Used for:** the WPA client nonce (`rsn_supp/wpa.c:769`), a WPA3
+  intermediate value (`common/dragonfly.c:121`) and a Diffie-Hellman private
+  key (`crypto_mbedtls.c:2458`; whether our join modes ever run it wasn't
+  traced).
+- **Not affected:** WPA3 (SAE) values drawn through `crypto_bignum_rand`,
+  which takes its random numbers from the HSM (`crypto_mbedtls.c:2099-2109`).
+- **Why low priority:** the WPA client nonce is sent in the clear and needs to
+  be unique rather than secret, and the session key also mixes in the access
+  point's fresh nonce and the passphrase-derived key. Raise the priority
+  before using DPP, OWE or EAP methods that need secret random values here.
+- **We do:** nothing. A fix would replace `os_get_random` with an HSM-backed
+  version at link time, as #7 and #8 replace other SDK calls.
+- **Upgrade check:** whether a new SDK implements `os_get_random` with the HSM.
+- **Where:** nowhere in our code.
