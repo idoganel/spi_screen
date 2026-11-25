@@ -261,14 +261,13 @@ Do not treat an offline build as a hardware measurement.
 - **Evidence:** SDK `HSMWFF3.syscfg.js:211`, `AESCMACXXF3.c:2247,2292`,
   `AESCTRXXF3.c:1524`, and the SIV map audit.
 - **I2S and the HSM (open question, not a known CC35xx limit):** comments in
-  the SDK (`AESCMACXXF3.c:1878`, `SHA2XXF3HSM.c:576,1675`,
-  `HSMXXF3.c:1353,1485`) cite errata SYS_211 and say I2S must not be used at
-  the same time as the HSM. SYS_211 is a **CC274xx** advisory (SWRZ161C: CAN
+  CC35xx-built SDK code (`AESCMACXXF3.c:1878`, `SHA2XXF3HSM.c:576,1675`,
+  `SHA3XXF3HSM.c:577,1693`) cite errata SYS_211 and say I2S must not be used
+  at the same time as the HSM. Tracked as software-limitations #17. SYS_211 is a **CC274xx** advisory (SWRZ161C: CAN
   and APU traffic together with DMA, I2S or HSM as bus initiators). The
   CC35xxE errata (SWRZ167, December 2025, the initial release) lists only
   RADIO_01, RADIO_02 and ADC_01. The HSM drivers are shared with the CC27xx
   family and on CC35xx only the HSM drivers take that lock, so the comment
-  was probably inherited. The two blocks do share one interconnect initiator
+  may be inherited. The two blocks do share one interconnect initiator
   ID group on CC35xx ("I2S/HSM", TRM SWRU626 `ERRSTA2`), so bus contention
-  isn't excluded. Test audio during `SIV BENCH`-style load when an update is
-  integrated with A5 audio. Until then, don't treat it as a rule.
+  isn't excluded. Not a rule until the board test in software-limitations #17.
