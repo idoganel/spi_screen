@@ -531,6 +531,15 @@ int lvport_asset_pause(void)
     return lvport_asset_was_paused;
 }
 
+#if CC35_HSM_I2S_TEST
+int lvport_assets_running(void)
+{
+    /* Foreground ASSET PLAY holds the console, so it cannot overlap a run.
+     * The assets scene can animate on the LVGL task with the console idle. */
+    return (unsigned)lvport_scene == 2 && !lvport_paused;
+}
+#endif
+
 void lvport_asset_return(int was_paused)
 {
     lvport_request_t request = {LVPORT_ASSET_RETURN, (unsigned)was_paused};

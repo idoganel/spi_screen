@@ -94,7 +94,11 @@ void st7789_timeouts(st7789_recovery_t *state, st7789_snapshot_t *snapshot)
 {
     uintptr_t key = HwiP_disable();
     *state = st7789_recovery;
+#if CC35_HSM_I2S_TEST
+    if (snapshot) { *snapshot = st7789_snapshot; }
+#else
     *snapshot = st7789_snapshot;
+#endif
     HwiP_restore(key);
 }
 

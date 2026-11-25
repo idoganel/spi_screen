@@ -1,4 +1,4 @@
-param([ValidateSet(0, 1)][int]$Wifi = 1)
+param([ValidateSet(0, 1)][int]$Wifi = 1, [ValidateSet(0, 1)][int]$HsmI2s = 0)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $text = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'spi_screen.syscfg') -Raw
@@ -11,5 +11,26 @@ rtos.timerTaskPriority = 9;
 rtos.heapSize = 327680;
 scripting.addModule("/ti/drivers/CryptoKeyKeyStore_PSA");
 '@
+}
+if ($HsmI2s) {
+    $text += @'
+
+// Direct TI driver instances for the I2S/HSM test, separate from PSA.
+rtos.useTimeSlicing = true;
+scripting.addModule("/ti/drivers/AESCMAC").addInstance().$name = "CONFIG_HSMI2S_CMAC";
+scripting.addModule("/ti/drivers/AESCTR").addInstance().$name = "CONFIG_HSMI2S_CTR";
+scripting.addModule("/ti/drivers/SHA2").addInstance().$name = "CONFIG_HSMI2S_SHA";
+var rng = scripting.addModule("/ti/drivers/RNG");
+rng.rngReturnBehavior = "RNG_RETURN_BEHAVIOR_POLLING";
+rng.addInstance().$name = "CONFIG_HSMI2S_RNG";
+'@
+    if (-not $Wifi) {
+        $text += @'
+
+var hsm = scripting.addModule("/ti/drivers/HSM");
+hsm.usePsramWithCrypto = false;
+hsm.useFlashWithCrypto = false;
+'@
+    }
 }
 $text | Set-Content -LiteralPath (Join-Path $root 'build/fw/spi_screen.syscfg') -Encoding ASCII

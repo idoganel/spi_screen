@@ -28,6 +28,10 @@ static wifi_join_t wifi_credentials;
 static unsigned wifi_request;
 static int wifi_started, wifi_role, wifi_ready;
 static _Atomic int wifi_connected, wifi_reason;
+#if CC35_HSM_I2S_TEST
+/* Wlan start/stop requests complete on the same console that calls this. */
+int wifi_radio_active(void) { return wifi_started || atomic_load(&wifi_connected); }
+#endif
 #if CC35_FLASH_RADIO_TEST
 static _Atomic unsigned wifi_disconnects;
 void wifi_health(uint32_t *associated, uint32_t *disconnects)

@@ -123,6 +123,14 @@ endif()
 add_test(NAME av_completion_watchdog COMMAND test_av_watch)
 set_tests_properties(av_completion_watchdog PROPERTIES TIMEOUT 10)
 
+add_executable(test_hsm_i2s test_hsm_i2s.c ../../common/hsm_i2s_core.c)
+target_include_directories(test_hsm_i2s PRIVATE ../../common)
+if(MSVC)
+    target_compile_options(test_hsm_i2s PRIVATE /W4 /WX)
+endif()
+add_test(NAME hsm_i2s_core COMMAND test_hsm_i2s)
+add_test(NAME hsm_i2s_fake_transport COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/test_hsmi2s.py")
+
 set(siv_core ../../firmware/siv_demo/core)
 add_executable(test_siv test_siv.c ${siv_core}/siv.c ${siv_core}/siv_soft.c
     ${siv_core}/siv_container.c ${siv_core}/siv_link.c ${siv_core}/siv_update.c ${siv_core}/siv_vectors.c)

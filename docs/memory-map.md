@@ -1,5 +1,32 @@
 # Memory map
 
+## I2S1 opt-in with Wi-Fi linked
+
+The before/after default builds at `697e8b2` matched from `MEMORY CONFIGURATION`
+through the end of the linker map. Their compiled source lists, 11,196 defined
+ELF symbol entries, and 17 generated SysConfig files also matched.
+
+| Bytes | Default | `CC35_HSM_I2S_TEST=1` | Delta |
+| --- | ---: | ---: | ---: |
+| Signed image | 1,730,320 | 1,738,160 | +7,840 |
+| Signed slot headroom | 76,016 | 68,176 | −7,840 |
+| FLASH used | 1,723,620 | 1,731,460 | +7,840 |
+| DMEM used | 479,549 | 484,813 | +5,264 |
+| DTCM used | 53,609 | 53,089 | −520 |
+| CRAM used | 14,072 | 14,072 | 0 |
+| PSRAM reserved | 8,388,608 | 8,388,608 | 0 |
+
+The test owns 4,264 B of DMEM, including its 3,072 B stack and a 720 B report line. The four generated
+driver objects add 452 B. The opt-in linker moves the existing 524 B HSM mailbox
+state from DTCM to DMEM. With LVGL paused, the HSM borrows 4,096 B from each of
+the existing DMEM LCD bands. LCD stress uses the separate fill buffer. The
+opt-in firmware has 35,939 B free in DMEM and 12,446 B free in DTCM.
+
+The generated tables below stay the default image. See the
+[I2S1 board handoff](tasks/I2S1-board-handoff.md).
+
+## X2
+
 X2 (2026-11-22, external-flash packs and streaming playback; full links of the working
 tree, 0 warnings in our files and in generated/SDK code, every audit passed). Against the
 X1 default rebuilt from the same tree before any X2 change:

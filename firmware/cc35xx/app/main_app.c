@@ -13,6 +13,9 @@
 #if CC35_FLASH_RADIO_TEST
 #include "flash_stress.h"
 #endif
+#if CC35_HSM_I2S_TEST
+#include "hsm_i2s_test.h"
+#endif
 #if CC35_WIFI
 #include "wifi.h"
 #include "asset_service.h"
@@ -71,9 +74,15 @@ static void cc35_app(void *arg)
     xflash_console_help();
 #endif
     lvport_help();
+#if CC35_HSM_I2S_TEST
+    hsm_i2s_test_help();
+#endif
     if (sys_stats_start()) { cc35_console_write("ERROR SYS start\r\n"); }
     cc35_console_write("> ");
     for (;;) {
+#if CC35_HSM_I2S_TEST
+        hsm_i2s_test_poll();
+#endif
         asset_player_reset_poll();
 #if CC35_WIFI
         asset_service_poll();
@@ -94,6 +103,10 @@ static void cc35_app(void *arg)
                 else if (cc35_app_is_reset(line)) { cc35_system_reset(); }
                 else if (sys_stats_command(line)) { }
                 else if (lcd_console_diagnostics(line)) { }
+#if CC35_HSM_I2S_TEST
+                else if (hsm_i2s_test_command(line)) { }
+                else if (hsm_i2s_test_busy()) { cc35_console_write("HSMI2S BUSY; STATUS / STOP / RESET\r\n"); }
+#endif
 #if CC35_XFLASH
                 else if (xflash_console_command(line)) { }
 #endif
@@ -116,6 +129,9 @@ static void cc35_app(void *arg)
                     lcd_console_command(line);
                     if (help) {
                         lvport_help();
+#if CC35_HSM_I2S_TEST
+                        hsm_i2s_test_help();
+#endif
 #if CC35_XFLASH
                         xflash_console_help();
 #endif

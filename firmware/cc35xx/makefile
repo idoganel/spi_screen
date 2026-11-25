@@ -17,6 +17,13 @@ ifeq ($(filter $(CC35_WIFI),0 1),)
 $(error CC35_WIFI must be 0 or 1)
 endif
 CC35_FLASH_RADIO_TEST ?= 0
+CC35_HSM_I2S_TEST ?= 0
+ifneq ($(words $(CC35_HSM_I2S_TEST)),1)
+$(error CC35_HSM_I2S_TEST must be 0 or 1)
+endif
+ifeq ($(filter $(CC35_HSM_I2S_TEST),0 1),)
+$(error CC35_HSM_I2S_TEST must be 0 or 1)
+endif
 CC35_DMA_TRACE ?= 0
 CC35_LCD_DMA_SDK ?= 0
 CC35_XFLASH ?= 1
@@ -120,6 +127,14 @@ SOURCES := $(FW_DIR)/app/main_app.c \
     $(wildcard $(BUILD_DIR)/syscfg/*.c)
 SOURCES := $(filter-out %/wifi.c %/wifi_files.c %/wifi_port.c %/wifi_hif.c %/wifi_xmem.c %/web.c %/asset_service.c,$(SOURCES))
 SOURCES := $(filter-out %/flash_stress.c %/flash_stress_core.c,$(SOURCES))
+SOURCES := $(filter-out %/hsm_i2s_test.c %/hsm_i2s_core.c,$(SOURCES))
+ifeq ($(CC35_HSM_I2S_TEST),1)
+CFLAGS += -DCC35_HSM_I2S_TEST=1
+HSM_I2S_SDK_CFLAGS := -DENABLE_KEY_STORAGE=1 -I"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/third_party/mbedtls/include" \
+    -I"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/third_party/mbedtls/ti/port"
+SOURCES += $(REPO_DIR)/platform/cc35xx/hsm_i2s_test.c $(REPO_DIR)/common/hsm_i2s_core.c \
+    $(BUILD_DIR)/hsm_i2s_sdk/HSMXXF3.c $(BUILD_DIR)/hsm_i2s_sdk/I2SWFF3.c
+endif
 ifeq ($(CC35_XFLASH),0)
 SOURCES := $(filter-out %/xflash.c %/xflash_core.c %/xflash_console.c %/spi0_guard.c %/asset_xflash.c %/asset_xpack.c %/asset_xstore.c %/asset_stream.c,$(SOURCES))
 endif
@@ -159,8 +174,11 @@ configure:
 	@echo CC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK)
 	@echo CC35_DMA_TRACE=$(CC35_DMA_TRACE) CC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) CC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) CC35_WIFI=$(CC35_WIFI)
 	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)"
-	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/configure-wifi.ps1" -Wifi $(CC35_WIFI)
+	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/configure-wifi.ps1" -Wifi $(CC35_WIFI) -HsmI2s $(CC35_HSM_I2S_TEST)
 	$(SYSCFG_CMD) --output "$(BUILD_DIR)/syscfg" "$(BUILD_DIR)/spi_screen.syscfg"
+ifeq ($(CC35_HSM_I2S_TEST),1)
+	python -B "$(FW_DIR)/prepare-hsm-i2s.py" "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/ti/drivers" "$(BUILD_DIR)/hsm_i2s_sdk"
+endif
 	python -B "$(REPO_DIR)/tools/lvgl_sources.py"
 
 $(BUILD_DIR)/asset_blob.obj: FORCE
@@ -169,13 +187,13 @@ $(BUILD_DIR)/asset_blob.obj: FORCE
 define C_RULE
 $(BUILD_DIR)/$(call object_name,$(1)): $(1) FORCE
 	@echo Compiling $(notdir $(1))
-	@$(CC) $(CFLAGS) $(if $(findstring /third_party/lvgl/,$(1)),-w $(LVGL_OPT),) $(if $(filter hif.c,$(notdir $(1))),-Wno-unknown-pragmas -DXMEMWFF3_read=wifi_xmem_read -DXMEMWFF3_write=wifi_xmem_write -DHIFRead=wifi_hif_read -DHIFWrite=wifi_hif_write,) $(if $(filter ti_drivers_config.c,$(notdir $(1))),-fno-common,) -c "$$<" -o "$$@"
+	@$(CC) $(CFLAGS) $(if $(filter HSMXXF3.c hsm_i2s_test.c ti_drivers_config.c,$(notdir $(1))),$(HSM_I2S_SDK_CFLAGS),) $(if $(findstring /third_party/lvgl/,$(1)),-w $(LVGL_OPT),) $(if $(filter hif.c,$(notdir $(1))),-Wno-unknown-pragmas -DXMEMWFF3_read=wifi_xmem_read -DXMEMWFF3_write=wifi_xmem_write -DHIFRead=wifi_hif_read -DHIFWrite=wifi_hif_write,) $(if $(filter ti_drivers_config.c,$(notdir $(1))),-fno-common,) -c "$$<" -o "$$@"
 endef
 $(foreach source,$(SOURCES),$(eval $(call C_RULE,$(source))))
 compile: $(OBJECTS)
 	$(CC) -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 -Wl,-u,_c_int00 $(filter-out $(BUILD_DIR)/lvgl_%,$(OBJECTS)) "$(BUILD_DIR)/lvgl_link.cmd" \
         -L"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" -L"$(BUILD_DIR)/syscfg" \
-        $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) -Wl,--define=CC35_XFLASH=$(CC35_XFLASH) -Wl,--define=CC35_DMA_TRACE=$(CC35_DMA_TRACE) "$(FW_DIR)/cc35xx_freertos.cmd" \
+        $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) -Wl,--define=CC35_XFLASH=$(CC35_XFLASH) -Wl,--define=CC35_DMA_TRACE=$(CC35_DMA_TRACE) -Wl,--define=CC35_HSM_I2S_TEST=$(CC35_HSM_I2S_TEST) "$(FW_DIR)/cc35xx_freertos.cmd" \
         -Wl,-m,"$(BUILD_DIR)/spi_screen.map" -Wl,--rom_model -Wl,--warn_sections \
         -L"$(TICLANG_ARMCOMPILER)/lib" -llibc.a -o "$(BUILD_DIR)/spi_screen.out"
 images:

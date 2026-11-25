@@ -157,13 +157,36 @@ def audit():
     for pin, gpio in (('SD1', 17), ('SCK', 19), ('WS', 16)):
         assert re.search(r'#define\s+CONFIG_GPIO_I2S_AUDIO_' + pin + r'\s+' + str(gpio) + r'\b', pins), f'I2S {pin} pin changed'
     assert re.search(r'\.sd0Pin\s*=\s*GPIO_INVALID_INDEX', generated), 'I2S SD0 must be disabled'
-    assert 'I2SWFF3.c.obj' in text, 'I2SWFF3 driver missing'
+    hsmi2s = 'hsm_i2s_test.obj' in text
+    i2s_driver = r'I2SWFF3\.obj' if hsmi2s else r'I2SWFF3\.c\.obj'
+    assert re.search(i2s_driver, text), 'I2SWFF3 driver missing'
     i2s_object = re.search(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+.*\(\.bss.I2SWFF3_objects\)', allocation, re.M)
     assert i2s_object and dmem['origin'] <= int(i2s_object[1], 16) and int(i2s_object[1], 16) + int(i2s_object[2], 16) <= dmem['origin'] + dmem['size'], 'I2S SDK DMA state must be DMEM'
     assert 4096 + 3072 <= placements['audio_i2s:.internalRAM.bss.audio']['bytes'] <= 8192, 'I2S ring/stack budget changed'
-    for match in re.finditer(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+.*I2SWFF3.c.obj\s+\((\.(?:bss|data)[^)]*)\)', allocation, re.M):
+    for match in re.finditer(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+.*' + i2s_driver + r'\s+\((\.(?:bss|data)[^)]*)\)', allocation, re.M):
         address, size = int(match[1], 16), int(match[2], 16)
         assert dmem['origin'] <= address and address + size <= dmem['origin'] + dmem['size'], 'I2S driver state escaped DMEM'
+    if hsmi2s:
+        assert 'HSMXXF3.obj' in allocation and 'HSMXXF3.c.obj' not in allocation, 'Expected one instrumented HSM backend'
+        assert 'I2SWFF3.c.obj' not in allocation, 'Expected one instrumented I2S backend'
+        state_bytes = 0
+        for section in ('.internalRAM.bss.hsmi2s', '.bss.AESCMACXXF3_objects',
+                        '.bss.AESCTRXXF3_objects', '.bss.SHA2XXF3HSM_objects', '.bss.RNGXXF3HSM_objects'):
+            match = re.search(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+.*\(' + re.escape(section) + r'\)', allocation, re.M)
+            assert match, f'I2S/HSM placement missing for {section}'
+            address, size = int(match[1], 16), int(match[2], 16)
+            assert (address % 4 == 0 and dmem['origin'] <= address and
+                    address + size <= dmem['origin'] + dmem['size']), f'{section} must be aligned in DMEM'
+            placements[section] = {'address': address, 'bytes': size}
+            state_bytes += size
+        mailbox = re.search(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+HSMXXF3\.obj \(\.bss\.operation\)', allocation, re.M)
+        assert mailbox, 'Missing HSM mailbox buffers'
+        address, size = int(mailbox[1], 16), int(mailbox[2], 16)
+        assert address % 4 == 0 and dmem['origin'] <= address and address + size <= dmem['origin'] + dmem['size'], \
+            'HSM mailbox buffers must be aligned in DMEM'
+        placements['HSMXXF3:.bss.operation'] = {'address': address, 'bytes': size}
+        assert 3072 <= state_bytes <= 8192, 'I2S/HSM stack and instance budget exceeded'
+        assert 'RNGXXF3HSM_returnBehavior = RNG_RETURN_BEHAVIOR_POLLING' in generated
     external = json.loads((build / 'syscfg/external_memory_configurator.json').read_text())
     assert external['flash_type']['flash_device_type'] == 'IS25WJ032F', 'Wrong flash'
     assert external['psram_type'] == 'STACKED_PSRAM_AP_8M', 'Wrong ET image configuration'

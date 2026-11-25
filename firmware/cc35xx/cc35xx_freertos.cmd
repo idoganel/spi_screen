@@ -122,7 +122,13 @@ SECTIONS
         .internalRAM.bss : {
             *(.internalRAM.bss*)
             *(.bss.I2SWFF3_objects)
+#if CC35_HSM_I2S_TEST
+            I2SWFF3.obj(.data* .bss*)
+            HSMXXF3.obj(.bss.operation)
+            *(.bss.AESCMACXXF3_objects .bss.AESCTRXXF3_objects .bss.SHA2XXF3HSM_objects .bss.RNGXXF3HSM_objects)
+#else
             -l"ti/drivers/lib/ticlang/m33f/drivers_cc35xx.a"<I2SWFF3.c.obj>(.data* .bss*)
+#endif
         } ALIGN(32)
         .internalRAM.data : {} ALIGN(4)
         .sysmem : {}

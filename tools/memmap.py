@@ -27,12 +27,13 @@ def classify(output, owner, section):
     text = (output + " " + owner + " " + section).lower().replace("\\", "/")
     if any(token in text for token in (
         ".bench_", "bench.obj", "bench.c.obj", "vpipe_bench", "lcd_test", "spi_diag",
-        "wadupload_test", "test_storage", "flash_stress",
+        "wadupload_test", "test_storage", "flash_stress", "hsm_i2s",
     )):
         return "bench/test-only"
     if "freertos" in text or output == ".stack":
         return "RTOS" if output != ".stack" else "runtime"
-    if any(token in text for token in ("drivers_", "driverlib", "ti_drivers", ".common:")):
+    if any(token in text for token in ("drivers_", "driverlib", "ti_drivers", ".common:",
+                                       "hsmxxf3.obj", "i2swff3.obj")):
         return "SDK/driver"
     if any(token in owner.lower() for token in (
         "lwip.a", "hostap.a", "nimble.a", "wifi_stack.a", "wifi_host_driver.a",

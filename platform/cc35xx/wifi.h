@@ -2,6 +2,9 @@
 #define WIFI_H
 #include <stddef.h>
 #include <stdint.h>
+#if CC35_HSM_I2S_TEST
+int wifi_radio_active(void);
+#endif
 #if CC35_FLASH_RADIO_TEST
 void wifi_health(uint32_t *associated, uint32_t *disconnects);
 #endif

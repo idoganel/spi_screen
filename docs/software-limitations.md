@@ -36,7 +36,7 @@ Rules:
 | 14 | SysConfig | network_terminal settings | Appended at build time by `configure-wifi.ps1` | in use |
 | 15 | SPI0 NOR | `SPIWFF3DMA_flushFifos` resets SPI0 for all instances | Shared task guard for LCD open/close and flash CS windows, read retry | X1 built, board pending |
 | 16 | Standalone SIV OTA | PSA FWU scope and CMAC segmented state | Vendor-only FWU adapter, guarded vendor-only commit, fix CMAC asset cleanup | SIV2 built, board pending |
-| 17 | I2S + HSM | SDK comment: no I2S while the HSM is in use | **Nothing yet (optional item)** | unverified, to be tested on the board |
+| 17 | I2S + HSM | SDK comment: no I2S while the HSM is in use | **Nothing in the product (optional item)**; opt-in test I2S1 | unverified, test built, board pending |
 | 18 | Wi-Fi random numbers | `os_get_random` uses unseeded `rand()` | **Nothing yet (low priority)** | from source and map, not tested on the board |
 
 ## 1. Explicit RX buffer instead of the SDK's DTCM scratch
@@ -490,17 +490,26 @@ no code depends on it.
   WPA3) and `aes_encrypt_init` (1246). Their use in our join, and HSM use by
   the radio core, weren't traced. CPU starvation stays the leading
   explanation for #7.
-- **We do:** nothing for this item.
+- **We do:** build the optional `CC35_HSM_I2S_TEST=1` I2S1 board test. It
+  uses the SDK's CMAC, CTR, SHA2 and RNG polling drivers with public data,
+  plus CPU-only and LCD DMA controls. The generated SDK copies in `build/fw`
+  capture raw I2S flags before the ISR clears them and count HSM mailbox
+  responses before the drivers consume them. Bounded direct mailbox waits
+  cover the SDK boot path, which can poll with interrupts masked. Timeouts
+  quarantine the test's buffers and HSM access until device reset.
 - **Would affect if real:** audio during a firmware update (SIV) or TLS, and
   any Wi-Fi security step that uses the HSM.
-- **Test to close it (board pending):** Wi-Fi off, play a 60 s tone while a
-  low-priority task loops AES-CMAC, AES-CTR, SHA-256 and random numbers on the
-  HSM. Run the same length with an equal CPU-only load as the control. Compare
-  underruns, recoveries, I2S error flags (`PTR_ERR`, `BUS_ERR`), `failed`, and
-  the HSM results. Repeat with LCD DMA on.
+- **Test to close it (board pending):** run `HSMI2S SUITE 60` with the radio
+  stopped. Compare confirmed samples, underruns, recoveries, raw I2S flags,
+  the terminal audio latch and checked HSM results. The suite includes a
+  CPU duty control and repeats CPU and mixed HSM activity with LCD DMA.
+  See [I2S1 board handoff](tasks/I2S1-board-handoff.md).
 - **Upgrade check:** whether a new SDK or a CC35xx errata revision drops,
-  keeps or explains SYS_211. Ask TI if the board test shows a fault.
-- **Where:** nowhere in our code yet; chip-limits #11.
+  keeps or explains SYS_211. Check the generated adapter against any change
+  to boot mailbox waits, polled result handling and I2S interrupt handling.
+  Ask TI if the board test shows a fault.
+- **Where:** `platform/cc35xx/hsm_i2s_test.c`,
+  `firmware/cc35xx/prepare-hsm-i2s.py`, and chip-limits #11.
 
 ## 18. Wi-Fi `os_get_random` uses `rand()` (low priority)
 
