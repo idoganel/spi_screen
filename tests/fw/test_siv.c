@@ -1,12 +1,14 @@
 #include "siv.h"
 #include "siv_container.h"
-#include "siv_install.h"
+#include "siv_link.h"
+#include "siv_update.h"
 #include "siv_soft.h"
 #include "siv_vectors.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); exit(1); } } while (0)
 
@@ -117,145 +119,376 @@ static void test_siv_core(const siv_backend *b)
 }
 
 typedef struct {
-    uint8_t *change;
-    unsigned validate, start, writes, finish, install, cancel, clean;
-    size_t offset;
+    char calls[512];
+    size_t used, offset, size;
+    char fail;
 } test_siv_fake;
+
+static uint8_t test_siv_byte(size_t offset)
+{
+    return (uint8_t)(offset ^ (offset >> 8) ^ (offset >> 16));
+}
+
+static int test_siv_call(test_siv_fake *fake, char call)
+{
+    CHECK(fake->used < sizeof(fake->calls) - 1);
+    fake->calls[fake->used++] = call;
+    return fake->fail == call;
+}
+
+static const char *test_siv_preflight(void *state, const siv_container *c)
+{
+    test_siv_fake *fake = state;
+    fake->size = c->plaintext_len;
+    return test_siv_call(fake, 'p') ? "preflight" : NULL;
+}
 
 static const char *test_siv_validate(void *state, const siv_container *c, const uint8_t *p)
 {
-    test_siv_fake *fake = state;
-    ++fake->validate;
-    return siv_container_version(c, "1.1.0.0") && p[0] == 0x12 ? NULL : "manifest";
-}
-
-static int test_siv_start(void *state, const uint8_t *p, size_t n)
-{
-    test_siv_fake *fake = state;
-    CHECK(p[0] == 0x12 && n == 8);
-    ++fake->start;
-    fake->offset = n;
-    if (fake->change) {
-        *fake->change ^= 1;
-    }
-    return 0;
+    CHECK(c->version.major == 1 && p[0] == test_siv_byte(0));
+    return test_siv_call(state, 'v') ? "manifest" : NULL;
 }
 
 static int test_siv_write(void *state, size_t offset, const uint8_t *data, size_t n)
 {
     test_siv_fake *fake = state;
-    CHECK(offset == fake->offset && data && n);
-    ++fake->writes;
+    CHECK(offset == fake->offset && n && n <= fake->size - offset);
+    for (size_t i = 0; i < n; ++i) {
+        CHECK(data[i] == test_siv_byte(offset + i));
+    }
     fake->offset += n;
-    return 0;
+    return test_siv_call(fake, offset == 0 ? 's' : 'w');
+}
+
+static int test_siv_start(void *state, const uint8_t *p, size_t n)
+{
+    CHECK(n == 8);
+    return test_siv_write(state, 0, p, n);
 }
 
 static int test_siv_finish(void *state)
 {
-    ++((test_siv_fake *)state)->finish;
-    return 0;
+    test_siv_fake *fake = state;
+    CHECK(fake->offset == fake->size);
+    return test_siv_call(fake, 'f');
 }
 
 static int test_siv_install(void *state)
 {
-    ++((test_siv_fake *)state)->install;
-    return 0;
+    return test_siv_call(state, 'i');
 }
 
 static int test_siv_cancel(void *state)
 {
-    ++((test_siv_fake *)state)->cancel;
-    return 0;
+    return test_siv_call(state, 'x');
 }
 
 static int test_siv_clean(void *state)
 {
     test_siv_fake *fake = state;
-    CHECK(fake->cancel == 1);
-    ++fake->clean;
-    return 0;
+    CHECK(fake->calls[fake->used - 1] == 'x');
+    return test_siv_call(state, 'c');
+}
+
+static siv_fwu test_siv_vtable(test_siv_fake *fake)
+{
+    return (siv_fwu){fake, 8, test_siv_preflight, test_siv_validate, test_siv_start, test_siv_write,
+                     test_siv_finish, test_siv_install, test_siv_cancel, test_siv_clean};
+}
+
+static uint64_t test_siv_header(uint8_t header[SIV_HEADER_BYTES], uint32_t n, uint32_t chunk)
+{
+    uint8_t id[SIV_BLOCK] = {0xab, 0x35};
+    CHECK(!siv_container_header(header, n, chunk, (siv_version){1, 1, 0, 0}, id));
+    return SIV_HEADER_BYTES + (uint64_t)SIV_BLOCK * (1 + (n - 1) / chunk) + n;
+}
+
+static int test_siv_seal(const siv_backend *b, const uint8_t *header, uint32_t index, uint32_t count,
+                         uint8_t *buf, size_t n, uint8_t tag[SIV_BLOCK])
+{
+    uint8_t pos[8];
+    siv_container_ad(pos, index, count);
+    const uint8_t *ad[] = {header, pos};
+    const size_t lengths[] = {SIV_HEADER_BYTES, sizeof(pos)};
+    return siv_encrypt(b, siv_demo_key, ad, lengths, 2, buf, buf, n, tag);
+}
+
+static const char *test_siv_feed(siv_update *u, const uint8_t *header, uint32_t index,
+                                 uint32_t src, uint32_t ad_count, char flip)
+{
+    size_t n = siv_container_chunk(&u->container, index);
+    uint8_t tag[SIV_BLOCK];
+    for (size_t i = 0; i < n; ++i) {
+        u->buffer[i] = test_siv_byte((size_t)src * u->container.chunk_len + i);
+    }
+    CHECK(!test_siv_seal(u->backend, header, src, ad_count, u->buffer, n, tag));
+    if (flip == 'v') {
+        tag[0] ^= 1;
+    } else if (flip == 'c') {
+        u->buffer[n - 1] ^= 1;
+    }
+    const char *reason = siv_update_chunk(u, index, tag, u->buffer, n);
+    for (size_t i = 0; i < n; ++i) {
+        CHECK(u->buffer[i] == 0);
+    }
+    return reason;
+}
+
+static void test_siv_latch(siv_update *u, const char *reason)
+{
+    uint8_t tag[SIV_BLOCK] = {0};
+    CHECK(!strcmp(siv_update_chunk(u, 0, tag, u->buffer, 1), reason));
+    CHECK(!strcmp(siv_update_finish(u), reason));
+    CHECK(!strcmp(siv_update_abort(u, NULL), reason));
+}
+
+static void test_siv_parser(const siv_backend *b)
+{
+    uint8_t header[SIV_HEADER_BYTES], buf[4096];
+    uint64_t total = test_siv_header(header, 73, sizeof(buf));
+    siv_container parsed;
+    for (uint64_t n = 0; n < total; ++n) {
+        CHECK(siv_container_parse(&parsed, header, n < sizeof(header) ? (size_t)n : sizeof(header), n));
+    }
+    for (size_t i = 0; i < sizeof(header); ++i) {
+        uint8_t changed[SIV_HEADER_BYTES];
+        memcpy(changed, header, sizeof(changed));
+        changed[i] ^= 1;
+        for (unsigned install = 0; install < 2; ++install) {
+            test_siv_fake fake = {0};
+            siv_fwu fwu = test_siv_vtable(&fake);
+            siv_update u = {0};
+            const char *reason = siv_update_begin(&u, changed, sizeof(changed), total, b, siv_demo_key,
+                                                  buf, sizeof(buf), install ? &fwu : NULL);
+            int structurally_valid = (i >= 20 && i < 28) || (i >= 32 && i < 48);
+            if (structurally_valid) {
+                CHECK(!reason);
+                CHECK(!strcmp(test_siv_feed(&u, header, 0, 0, 1, 0), "tag"));
+            } else {
+                CHECK(!strcmp(reason, "container"));
+            }
+            CHECK(!strcmp(fake.calls, install && structurally_valid ? "p" : ""));
+        }
+    }
+    CHECK(siv_container_parse(&parsed, header, sizeof(header), total + 1));
+    siv_container_put32(header + 16, 2);
+    CHECK(siv_container_parse(&parsed, header, sizeof(header), total + SIV_BLOCK));
+    for (uint32_t chunk = 4096; chunk <= SIV_CHUNK_MAX; chunk *= 2) {
+        total = test_siv_header(header, UINT32_MAX, chunk);
+        CHECK(total > UINT32_MAX && !siv_container_parse(&parsed, header, sizeof(header), total));
+        CHECK(siv_container_chunk(&parsed, parsed.count - 1) == chunk - 1);
+        CHECK(siv_container_parse(&parsed, header, sizeof(header), (uint32_t)total));
+        siv_container_put32(header + 16, UINT32_MAX);
+        CHECK(siv_container_parse(&parsed, header, sizeof(header), total));
+    }
+}
+
+static void test_siv_good(const siv_backend *b, uint32_t size, uint32_t chunk, const char *calls)
+{
+    uint8_t header[SIV_HEADER_BYTES], buffer[SIV_CHUNK_MAX];
+    uint64_t total = test_siv_header(header, size, chunk);
+    test_siv_fake fake = {0};
+    siv_fwu fwu = test_siv_vtable(&fake);
+    siv_update u = {0};
+    CHECK(!siv_update_begin(&u, header, sizeof(header), total, b, siv_demo_key, buffer, sizeof(buffer), &fwu));
+    for (uint32_t i = 0; i < u.container.count; ++i) {
+        CHECK(!test_siv_feed(&u, header, i, i, u.container.count, 0));
+    }
+    CHECK(!siv_update_finish(&u));
+    if (calls) {
+        CHECK(!strcmp(fake.calls, calls));
+        fake = (test_siv_fake){0};
+        CHECK(!siv_update_begin(&u, header, sizeof(header), total, b, siv_demo_key, buffer, sizeof(buffer), NULL));
+        for (uint32_t i = 0; i < u.container.count; ++i) {
+            CHECK(!test_siv_feed(&u, header, i, i, u.container.count, 0));
+        }
+        CHECK(!siv_update_finish(&u) && !fake.used);
+    } else {
+        CHECK(fake.used == u.container.count + 5 && !memcmp(fake.calls, "pvs", 3) &&
+              !strcmp(fake.calls + fake.used - 2, "fi"));
+        for (size_t i = 3; i < fake.used - 2; ++i) {
+            CHECK(fake.calls[i] == 'w');
+        }
+    }
+}
+
+static void test_siv_errors(const siv_backend *b)
+{
+    static const struct { char fail; const char *calls, *reason; } cases[] = {
+        {'p', "p", "preflight"}, {'v', "pv", "manifest"}, {'s', "pvsxc", "start"},
+        {'w', "pvswxc", "write"}, {'f', "pvswwfxc", "finish"}, {'i', "pvswwfixc", "install"},
+        {'x', "pvswxc", "cleanup"}, {'c', "pvswxc", "cleanup"}
+    };
+    uint8_t header[SIV_HEADER_BYTES], buf[4096];
+    uint64_t total = test_siv_header(header, 4097, sizeof(buf));
+    siv_update u = {0};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        test_siv_fake fake = {.fail = cases[i].fail};
+        siv_fwu fwu = test_siv_vtable(&fake);
+        const char *reason = siv_update_begin(&u, header, sizeof(header), total, b, siv_demo_key,
+                                              buf, sizeof(buf), &fwu);
+        if (!reason) { reason = test_siv_feed(&u, header, 0, 0, 2, 0); }
+        if (!reason) {
+            char flip = fake.fail == 'x' || fake.fail == 'c' ? 'c' : 0;
+            reason = test_siv_feed(&u, header, 1, 1, 2, flip);
+        }
+        if (!reason) { reason = siv_update_finish(&u); }
+        CHECK(reason && !strcmp(reason, cases[i].reason));
+        test_siv_latch(&u, reason);
+        CHECK(!strcmp(fake.calls, cases[i].calls));
+    }
+    test_siv_fake fake = {0};
+    siv_fwu fwu = test_siv_vtable(&fake);
+    uint8_t tag[SIV_BLOCK] = {0};
+    CHECK(!siv_update_begin(&u, header, sizeof(header), total, b, siv_demo_key, buf, sizeof(buf), &fwu));
+    CHECK(!strcmp(siv_update_chunk(&u, 1, tag, buf, 1), "order"));
+    CHECK(!strcmp(fake.calls, "p"));
+    fake = (test_siv_fake){0};
+    CHECK(!siv_update_begin(&u, header, sizeof(header), total, b, siv_demo_key, buf, sizeof(buf), &fwu));
+    CHECK(!strcmp(siv_update_begin(&u, header, sizeof(header), total, b, siv_demo_key, buf, sizeof(buf), &fwu), "order"));
+    CHECK(!strcmp(fake.calls, "p"));
+    for (unsigned timeout = 0; timeout < 2; ++timeout) {
+        fake = (test_siv_fake){0};
+        CHECK(!siv_update_begin(&u, header, sizeof(header), total, b, siv_demo_key, buf, sizeof(buf), &fwu));
+        CHECK(!test_siv_feed(&u, header, 0, 0, 2, 0));
+        const char *reason = timeout ? siv_update_abort(&u, "timeout") : siv_update_finish(&u);
+        CHECK(!strcmp(reason, timeout ? "timeout" : "order"));
+        test_siv_latch(&u, reason);
+        CHECK(!strcmp(fake.calls, "pvswxc"));
+    }
+    fake = (test_siv_fake){0};
+    CHECK(!siv_update_begin(&u, header, sizeof(header), total, b, siv_demo_key, buf, sizeof(buf), &fwu));
+    CHECK(!test_siv_feed(&u, header, 0, 0, 2, 0));
+    CHECK(!test_siv_feed(&u, header, 1, 1, 2, 0));
+    CHECK(!siv_update_finish(&u) && !strcmp(fake.calls, "pvswwfi"));
+    /* A chunk must fit the caller's buffer, or collecting it would overrun. */
+    fake = (test_siv_fake){0};
+    CHECK(!strcmp(siv_update_begin(&u, header, sizeof(header), total, b, siv_demo_key, buf, sizeof(buf) - 1, &fwu),
+                  "buffer"));
+    CHECK(!strcmp(siv_update_begin(&u, header, sizeof(header), total, b, siv_demo_key, NULL, sizeof(buf), &fwu),
+                  "buffer"));
+    CHECK(!strcmp(fake.calls, ""));
+    /* Callers outside the engine rely on open itself to wipe a bad chunk. */
+    uint8_t sealed[32] = {0}, zero[32] = {0};
+    memset(sealed, 0x5a, sizeof(sealed));
+    CHECK(siv_update_open(b, siv_demo_key, header, 0, 2, tag, sealed, sizeof(sealed)) == SIV_AUTH);
+    CHECK(!memcmp(sealed, zero, sizeof(zero)));
+}
+
+static void test_siv_corruptions(const siv_backend *b)
+{
+    uint8_t header[SIV_HEADER_BYTES], other[SIV_HEADER_BYTES], buf[4096];
+    uint64_t total = test_siv_header(header, 8193, sizeof(buf));
+    memcpy(other, header, sizeof(other));
+    other[32] ^= 1;
+    for (unsigned install = 0; install < 2; ++install) {
+        for (unsigned kind = 0; kind < 7; ++kind) {
+            test_siv_fake fake = {0};
+            siv_fwu fwu = test_siv_vtable(&fake);
+            siv_update u = {0};
+            CHECK(!siv_update_begin(&u, kind == 5 ? other : header, sizeof(header), total, b, siv_demo_key,
+                                    buf, sizeof(buf), install ? &fwu : NULL));
+            uint32_t index = kind < 2 || kind == 5 ? 0u : kind == 6 ? 2u : 1u;
+            for (uint32_t i = 0; i < index; ++i) {
+                CHECK(!test_siv_feed(&u, header, i, i, 3, 0));
+            }
+            uint32_t src = kind == 2 ? 0 : kind == 3 ? 2 : index;
+            char flip = kind == 0 ? 'v' : kind == 1 ? 'c' : 0;
+            CHECK(!strcmp(test_siv_feed(&u, kind == 4 ? other : header, index, src, kind == 6 ? 4u : 3u, flip), "tag"));
+            test_siv_latch(&u, "tag");
+            CHECK(!strcmp(fake.calls, !install ? "" : index == 0 ? "p" : index == 1 ? "pvswxc" : "pvswwxc"));
+        }
+        const uint64_t sizes[] = {total - SIV_BLOCK - 1, total - 1, total + 1, total + SIV_BLOCK + sizeof(buf)};
+        for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+            test_siv_fake fake = {0};
+            siv_fwu fwu = test_siv_vtable(&fake);
+            siv_update u = {0};
+            CHECK(!strcmp(siv_update_begin(&u, header, sizeof(header), sizes[i], b, siv_demo_key,
+                                           buf, sizeof(buf), install ? &fwu : NULL), "container"));
+            CHECK(!fake.used);
+        }
+    }
+}
+
+static void test_siv_link(void)
+{
+    siv_link link = {0};
+    uint8_t frame[SIV_FRAME_BYTES] = {'S', 'V', 0, 0, 0, 0, 64};
+    CHECK(siv_link_crc((const uint8_t *)"123456789", 9) == 0xcbf43926u);
+    siv_container_put32(frame + SIV_FRAME_BYTES - 4, siv_link_crc(frame, SIV_FRAME_BYTES - 4));
+    CHECK(siv_link_check(&link, frame, 64) == SIV_LINK_NEW);
+    CHECK(siv_link_check(&link, frame, 1) == SIV_LINK_RETRY);
+    frame[50] ^= 1;
+    CHECK(siv_link_check(&link, frame, 64) == SIV_LINK_RETRY && link.next == 0);
+    frame[50] ^= 1;
+    siv_link_acknowledge(&link, frame);
+    CHECK(siv_link_check(&link, frame, 1024) == SIV_LINK_DUPLICATE && link.next == 1);
+    frame[50] ^= 1;
+    siv_container_put32(frame + SIV_FRAME_BYTES - 4, siv_link_crc(frame, SIV_FRAME_BYTES - 4));
+    CHECK(siv_link_check(&link, frame, 1024) == SIV_LINK_SEQUENCE && link.next == 1);
 }
 
 static void test_siv_fwu(const siv_backend *b)
 {
-    uint8_t data[160] = {0}, plain[73] = {0x12}, scratch[13], manifest[8];
-    size_t header = siv_container_header(data, sizeof(data), sizeof(plain), "1.1.0.0");
-    CHECK(header == 44);
-    size_t total = header + SIV_BLOCK + sizeof(plain);
-    siv_container c;
-    for (size_t n = 0; n < total; ++n) {
-        CHECK(siv_container_parse(&c, data, n) == SIV_ERROR);
-    }
-    CHECK(siv_container_parse(&c, data, total + 1) == SIV_ERROR);
-    CHECK(siv_container_parse(&c, data, SIV_CONTAINER_MAX + 1) == SIV_ERROR);
-    const size_t fields[] = {0, 4, 6, 8, 12, 16, 20};
-    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
-        data[fields[i]] ^= 0x80;
-        CHECK(siv_container_parse(&c, data, total) == SIV_ERROR);
-        data[fields[i]] ^= 0x80;
-    }
-    /* Total length still adds up, but one header byte belongs to no AD string. */
-    ++data[4];
-    --data[8];
-    CHECK(siv_container_parse(&c, data, total) == SIV_ERROR);
-    --data[4];
-    ++data[8];
-    CHECK(!siv_container_parse(&c, data, total));
-    CHECK(!siv_encrypt(b, siv_demo_key, c.ad, c.ad_len, c.ad_count, plain, data + header + 16,
-                       sizeof(plain), data + header));
-    test_siv_fake fake = {0};
-    const siv_fwu fwu = {&fake, sizeof(manifest), test_siv_validate, test_siv_start, test_siv_write,
-                         test_siv_finish, test_siv_install, test_siv_cancel, test_siv_clean};
-    data[header] ^= 1;
-    CHECK(!siv_container_parse(&c, data, total));
-    CHECK(!strcmp(siv_install(&c, b, siv_demo_key, scratch, sizeof(scratch), manifest, &fwu), "tag"));
-    CHECK(!fake.validate && !fake.start && !fake.writes && !fake.finish && !fake.install && !fake.cancel && !fake.clean);
-    data[header] ^= 1;
-    CHECK(!siv_container_parse(&c, data, total));
-    fake.change = data + total - 1;
-    CHECK(!strcmp(siv_install(&c, b, siv_demo_key, scratch, sizeof(scratch), manifest, &fwu), "tag"));
-    CHECK(fake.validate == 1 && fake.start == 1 && fake.writes && !fake.finish && !fake.install);
-    CHECK(fake.cancel == 1 && fake.clean == 1);
-    *fake.change ^= 1;
-    memset(&fake, 0, sizeof(fake));
-    CHECK(!siv_install(&c, b, siv_demo_key, scratch, sizeof(scratch), manifest, &fwu));
-    CHECK(fake.start == 1 && fake.offset == sizeof(plain) && fake.finish == 1 && fake.install == 1);
-    CHECK(!fake.cancel && !fake.clean);
-    for (size_t i = 0; i < sizeof(manifest); ++i) { CHECK(manifest[i] == 0); }
-    for (size_t i = 0; i < sizeof(scratch); ++i) { CHECK(scratch[i] == 0); }
+    test_siv_parser(b);
+    test_siv_good(b, 8, 4096, "pvsfi");
+    test_siv_good(b, 73, 4096, "pvswfi");
+    test_siv_good(b, 4097, 4096, "pvswwfi");
+    test_siv_good(b, 8192, 4096, "pvswwfi");
+    test_siv_good(b, 8193, 4096, "pvswwwfi");
+    test_siv_errors(b);
+    test_siv_corruptions(b);
+    test_siv_link();
+    CHECK(!siv_update_accept_guard(1, 0, 1, 1));
+    CHECK(!strcmp(siv_update_accept_guard(1, 0, 2, 1), "otp_major"));
+    CHECK(!strcmp(siv_update_accept_guard(0, 0, 1, 1), "no_trial"));
+    CHECK(!strcmp(siv_update_accept_guard(1, 1, 1, 1), "reboot_pending"));
 }
 
 static void test_siv_file(const siv_backend *b, const char *verb, const char *input,
-                          const char *output, const char *version)
+                          const char *output, uint32_t chunk)
 {
-    static uint8_t data[SIV_CONTAINER_MAX], result[SIV_CONTAINER_MAX];
-    FILE *file = fopen(input, "rb");
-    CHECK(file);
-    size_t n = fread(data, 1, sizeof(data), file);
-    CHECK(!ferror(file) && fgetc(file) == EOF && !ferror(file));
-    CHECK(!fclose(file));
-    siv_container c;
-    if (!strcmp(verb, "encrypt")) {
-        size_t header = siv_container_header(result, sizeof(result), n, version);
-        CHECK(header && !siv_container_parse(&c, result, header + 16 + n));
-        CHECK(!siv_encrypt(b, siv_demo_key, c.ad, c.ad_len, c.ad_count, data, result + header + 16, n, result + header));
-        n += header + 16;
+    uint8_t header[SIV_HEADER_BYTES], buffer[SIV_CHUNK_MAX], tag[SIV_BLOCK];
+    int encrypt = !strcmp(verb, "encrypt");
+    CHECK(encrypt || !strcmp(verb, "decrypt"));
+    FILE *in = fopen(input, "rb");
+    CHECK(in && !fseek(in, 0, SEEK_END));
+    long len = ftell(in);
+    CHECK(len > 0 && !fseek(in, 0, SEEK_SET));
+    uint64_t total = (uint64_t)len;
+    if (encrypt) {
+        total = test_siv_header(header, (uint32_t)len, chunk);
     } else {
-        CHECK(!strcmp(verb, "decrypt") && !siv_container_parse(&c, data, n));
-        siv_ctx ctx = {0};
-        CHECK(!siv_decrypt_begin(&ctx, b, siv_demo_key, c.ad, c.ad_len, c.ad_count, c.tag, c.plaintext_len));
-        for (size_t offset = 0; offset < c.plaintext_len;) {
-            size_t take = c.plaintext_len - offset;
-            if (take > 997) { take = 997; }
-            CHECK(!siv_decrypt_update(&ctx, c.ciphertext + offset, result + offset, take));
-            offset += take;
-        }
-        size_t final;
-        CHECK(!siv_decrypt_final(&ctx, NULL, &final));
-        n = c.plaintext_len;
+        CHECK(fread(header, 1, sizeof(header), in) == sizeof(header));
     }
-    file = fopen(output, "wb");
-    CHECK(file && fwrite(result, 1, n, file) == n && !fclose(file));
+    siv_container c;
+    CHECK(!siv_container_parse(&c, header, sizeof(header), total));
+    FILE *out = fopen(output, "wb");
+    CHECK(out);
+    if (encrypt) {
+        CHECK(fwrite(header, 1, sizeof(header), out) == sizeof(header));
+    }
+    int valid = 1;
+    for (uint32_t i = 0; i < c.count; ++i) {
+        size_t n = siv_container_chunk(&c, i);
+        if (!encrypt) {
+            CHECK(fread(tag, 1, sizeof(tag), in) == sizeof(tag));
+        }
+        CHECK(fread(buffer, 1, n, in) == n);
+        if (encrypt) {
+            CHECK(!test_siv_seal(b, header, i, c.count, buffer, n, tag));
+            CHECK(fwrite(tag, 1, sizeof(tag), out) == sizeof(tag));
+        } else if (siv_update_open(b, siv_demo_key, header, i, c.count, tag, buffer, n)) {
+            valid = 0;
+            break;
+        }
+        CHECK(fwrite(buffer, 1, n, out) == n);
+    }
+    CHECK(!fclose(out) && !fclose(in));
+    if (!valid) {
+        CHECK(!remove(output));
+        CHECK(valid);
+    }
 }
 
 int main(int argc, char **argv)
@@ -263,9 +496,15 @@ int main(int argc, char **argv)
     siv_soft state = {0};
     siv_backend backend = siv_soft_backend(&state);
     if (argc == 5) {
-        test_siv_file(&backend, argv[1], argv[2], argv[3], argv[4]);
+        test_siv_file(&backend, argv[1], argv[2], argv[3], strtoul(argv[4], NULL, 10));
     } else if (argc == 2 && !strcmp(argv[1], "core")) {
         test_siv_core(&backend);
+    } else if (argc == 2 && !strcmp(argv[1], "constant")) {
+        clock_t start = clock();
+        test_siv_good(&backend, 6700000, SIV_CHUNK_MAX, NULL);
+        double elapsed = (double)(clock() - start) / CLOCKS_PER_SEC;
+        printf("SIV constant memory bytes=6700000 workspace=%u seconds=%.3f\n", SIV_CHUNK_MAX, elapsed);
+        CHECK(elapsed < 10.0);
     } else {
         CHECK(argc == 2 && !strcmp(argv[1], "fwu"));
         test_siv_fwu(&backend);

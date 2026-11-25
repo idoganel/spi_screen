@@ -1,6 +1,4 @@
 #include "siv_app.h"
-#include "siv_hsm.h"
-#include "siv_install.h"
 #include "ti_flash_map_config.h"
 
 #include <stdio.h>
@@ -10,13 +8,7 @@
 #define SIV_GPE_MAGIC 0x690c47c2u
 #define SIV_SLOT_METADATA (4096u - TI_FWU_MANIFEST_INTEGRITY_SIZE - TI_FWU_MAGIC_NUMBER_SIZE)
 
-typedef struct {
-    psa_fwu_component_t inactive;
-    psa_fwu_image_version_t running;
-} siv_fwu_target;
-
 static int siv_fwu_reboot_pending;
-static _Alignas(4) PSA_FWU_GPESlot_t siv_fwu_manifest;
 
 static int siv_fwu_query(psa_fwu_component_t slot, psa_fwu_component_info_t *info)
 {
@@ -40,16 +32,56 @@ static void siv_fwu_version(char out[32], psa_fwu_image_version_t v)
                    (unsigned)v.patch, (unsigned long)v.build);
 }
 
-static int siv_fwu_older(psa_fwu_image_version_t a, psa_fwu_image_version_t b)
+static int siv_fwu_read_slots(psa_fwu_component_info_t slots[2])
 {
-    if (a.major != b.major) { return a.major < b.major; }
-    if (a.minor != b.minor) { return a.minor < b.minor; }
-    if (a.patch != b.patch) { return a.patch < b.patch; }
-    return a.build < b.build;
+    psa_fwu_init();
+    return siv_fwu_query(Vendor_Image_Slot_1, &slots[0]) && siv_fwu_query(Vendor_Image_Slot_2, &slots[1]);
+}
+
+static const char *siv_fwu_running(const psa_fwu_component_info_t slots[2], unsigned *running)
+{
+    if (slots[0].impl.running_status == slots[1].impl.running_status) {
+        return "running_slot";
+    }
+    *running = slots[0].impl.running_status ? 0u : 1u;
+    char version[32];
+    siv_fwu_version(version, slots[*running].version);
+    return strcmp(version, SIV_VERSION) || slots[*running].error != PSA_SUCCESS ? "running_version" : NULL;
+}
+
+static const char *siv_fwu_preflight(void *state, const siv_container *c)
+{
+    siv_fwu_target *target = state;
+    psa_fwu_component_info_t slots[2];
+    unsigned running;
+    if (!siv_fwu_read_slots(slots)) {
+        return "slot_query";
+    }
+    const char *reason = siv_fwu_running(slots, &running);
+    if (reason) {
+        return reason;
+    }
+    unsigned other = running ^ 1u;
+    if (siv_fwu_reboot_pending || slots[running].state != PSA_FWU_UPDATED ||
+        !slots[running].impl.Primary || slots[other].impl.Primary) {
+        return "slot_state";
+    }
+    target->inactive = Vendor_Image_Slot_1 + other;
+    uint32_t slot_size = siv_fwu_slot_size(target->inactive);
+    if (slot_size <= SIV_SLOT_METADATA || c->plaintext_len > slot_size - SIV_SLOT_METADATA) {
+        return "manifest_size";
+    }
+    psa_fwu_image_version_t v = slots[running].version;
+    if (c->version.major != v.major) {
+        return "otp_major";
+    }
+    return siv_container_version_cmp(c->version, (siv_version){v.major, v.minor, v.patch, v.build}) < 0 ?
+           "downgrade" : NULL;
 }
 
 static const char *siv_fwu_validate(void *state, const siv_container *c, const uint8_t *manifest)
 {
+    (void)state;
     PSA_FWU_GPESlot_t image;
     memcpy(&image, manifest, sizeof(image));
     const PSA_FWU_GPEHeader_t *header = &image.Manifest.GPE_Header;
@@ -58,84 +90,75 @@ static const char *siv_fwu_validate(void *state, const siv_container *c, const u
         c->plaintext_len - sizeof(image) < (uint64_t)header->ih_img_size + header->ih_protect_tlv_size + 4u) {
         return "manifest_size";
     }
+    uint8_t integrity = 0;
+    for (size_t i = 0; i < TI_FWU_MANIFEST_INTEGRITY_SIZE; ++i) {
+        integrity |= (uint8_t)~manifest[i];
+    }
+    if (!integrity) {
+        return "manifest_integrity";
+    }
     const PSA_FWU_GPEVersion_t *v = &image.Manifest.GPE_Version;
-    psa_fwu_image_version_t version = {v->iv_major, v->iv_minor, v->iv_revision, v->iv_build_num};
-    char text[32];
-    siv_fwu_version(text, version);
-    if (!siv_container_version(c, text)) {
-        return "ad_version";
+    return siv_container_version_cmp(c->version, (siv_version){v->iv_major, v->iv_minor,
+                                     v->iv_revision, v->iv_build_num}) ? "ad_version" : NULL;
+}
+
+static psa_status_t siv_fwu_prepare_slot(psa_fwu_component_t inactive)
+{
+    psa_fwu_component_info_t slot;
+    if (!siv_fwu_writable(inactive, &slot)) {
+        return PSA_ERROR_NOT_PERMITTED;
     }
-    siv_fwu_target *target = state;
-    psa_fwu_init();
-    psa_fwu_component_info_t slots[2];
-    if (!siv_fwu_query(Vendor_Image_Slot_1, &slots[0]) || !siv_fwu_query(Vendor_Image_Slot_2, &slots[1]) ||
-        slots[0].impl.running_status == slots[1].impl.running_status) {
-        return "running_slot";
+    if (slot.state == PSA_FWU_WRITING || slot.state == PSA_FWU_CANDIDATE) {
+        psa_status_t rc = psa_fwu_cancel(inactive);
+        if (rc != PSA_SUCCESS) {
+            return rc;
+        }
+        slot.state = PSA_FWU_FAILED;
     }
-    unsigned running = slots[0].impl.running_status ? 0u : 1u;
-    unsigned other = running ^ 1u;
-    if (siv_fwu_reboot_pending || slots[running].state != PSA_FWU_UPDATED || slots[running].error != PSA_SUCCESS ||
-        !slots[running].impl.Primary || slots[other].impl.Primary) {
-        return "slot_state";
+    if (slot.state == PSA_FWU_FAILED || slot.state == PSA_FWU_UPDATED) {
+        return psa_fwu_clean(inactive);
     }
-    siv_fwu_version(text, slots[running].version);
-    if (strcmp(text, SIV_VERSION)) {
-        return "running_version";
-    }
-    target->inactive = Vendor_Image_Slot_1 + other;
-    target->running = slots[running].version;
-    uint32_t slot_size = siv_fwu_slot_size(target->inactive);
-    if (slot_size <= SIV_SLOT_METADATA || c->plaintext_len > slot_size - SIV_SLOT_METADATA) {
-        return "manifest_size";
-    }
-    if (siv_fwu_older(version, target->running)) {
-        return "downgrade";
-    }
-    if (version.major != target->running.major) {
-        return "otp_major";
-    }
-    return NULL;
+    return slot.state == PSA_FWU_READY ? PSA_SUCCESS : PSA_ERROR_BAD_STATE;
 }
 
 static int siv_fwu_start(void *state, const uint8_t *manifest, size_t n)
 {
-    const siv_fwu_target *target = state;
-    psa_fwu_component_info_t slot;
-    if (!siv_fwu_writable(target->inactive, &slot)) {
-        return SIV_ERROR;
+    siv_fwu_target *target = state;
+    uint32_t begin = siv_app_time_us();
+    psa_status_t rc = siv_fwu_prepare_slot(target->inactive);
+    if (rc == PSA_SUCCESS) {
+        rc = psa_fwu_start(target->inactive, manifest, n);
     }
-    if (slot.state == PSA_FWU_WRITING || slot.state == PSA_FWU_CANDIDATE) {
-        if (psa_fwu_cancel(target->inactive) != PSA_SUCCESS || !siv_fwu_query(target->inactive, &slot)) {
-            return SIV_ERROR;
-        }
-    }
-    if (slot.state == PSA_FWU_FAILED || slot.state == PSA_FWU_UPDATED) {
-        if (psa_fwu_clean(target->inactive) != PSA_SUCCESS) {
-            return SIV_ERROR;
-        }
-    } else if (slot.state != PSA_FWU_READY) {
-        return SIV_ERROR;
-    }
-    siv_app_print("SIV DATA writing_slot=%lu\r\n", (unsigned long)target->inactive);
-    return psa_fwu_start(target->inactive, manifest, n) == PSA_SUCCESS ? SIV_OK : SIV_ERROR;
+    target->start_us = siv_app_time_us() - begin;
+    target->flash_us += target->start_us;
+    return rc != PSA_SUCCESS;
 }
 
 static int siv_fwu_write(void *state, size_t offset, const uint8_t *data, size_t n)
 {
-    const siv_fwu_target *target = state;
-    return psa_fwu_write(target->inactive, offset, data, n) == PSA_SUCCESS ? SIV_OK : SIV_ERROR;
+    siv_fwu_target *target = state;
+    uint32_t begin = siv_app_time_us();
+    psa_status_t rc = psa_fwu_write(target->inactive, offset, data, n);
+    target->flash_us += siv_app_time_us() - begin;
+    return rc != PSA_SUCCESS;
 }
 
 static int siv_fwu_finish(void *state)
 {
-    const siv_fwu_target *target = state;
-    return psa_fwu_finish(target->inactive) == PSA_SUCCESS ? SIV_OK : SIV_ERROR;
+    siv_fwu_target *target = state;
+    uint32_t begin = siv_app_time_us();
+    psa_status_t rc = psa_fwu_finish(target->inactive);
+    target->flash_us += siv_app_time_us() - begin;
+    return rc != PSA_SUCCESS;
 }
 
 static int siv_fwu_stage(void *state)
 {
-    (void)state;
-    if (psa_fwu_install() != PSA_SUCCESS_REBOOT) {
+    siv_fwu_target *target = state;
+    uint32_t begin = siv_app_time_us();
+    psa_status_t rc = psa_fwu_install();
+    target->flash_us += siv_app_time_us() - begin;
+    if (rc != PSA_SUCCESS_REBOOT) {
         return SIV_ERROR;
     }
     siv_fwu_reboot_pending = 1;
@@ -144,20 +167,23 @@ static int siv_fwu_stage(void *state)
 
 static int siv_fwu_cancel(void *state)
 {
-    const siv_fwu_target *target = state;
+    siv_fwu_target *target = state;
     psa_fwu_component_info_t slot;
     if (!siv_fwu_writable(target->inactive, &slot)) {
         return SIV_ERROR;
     }
     if (slot.state == PSA_FWU_WRITING || slot.state == PSA_FWU_CANDIDATE) {
-        return psa_fwu_cancel(target->inactive) == PSA_SUCCESS ? SIV_OK : SIV_ERROR;
+        uint32_t begin = siv_app_time_us();
+        psa_status_t rc = psa_fwu_cancel(target->inactive);
+        target->flash_us += siv_app_time_us() - begin;
+        return rc != PSA_SUCCESS;
     }
-    return slot.state == PSA_FWU_READY || slot.state == PSA_FWU_FAILED ? SIV_OK : SIV_ERROR;
+    return slot.state != PSA_FWU_READY && slot.state != PSA_FWU_FAILED;
 }
 
 static int siv_fwu_clean(void *state)
 {
-    const siv_fwu_target *target = state;
+    siv_fwu_target *target = state;
     psa_fwu_component_info_t slot;
     if (!siv_fwu_writable(target->inactive, &slot)) {
         return SIV_ERROR;
@@ -165,18 +191,34 @@ static int siv_fwu_clean(void *state)
     if (slot.state == PSA_FWU_READY) {
         return SIV_OK;
     }
-    return psa_fwu_clean(target->inactive) == PSA_SUCCESS ? SIV_OK : SIV_ERROR;
+    uint32_t begin = siv_app_time_us();
+    psa_status_t rc = psa_fwu_clean(target->inactive);
+    target->flash_us += siv_app_time_us() - begin;
+    return rc != PSA_SUCCESS;
 }
 
-const char *siv_app_fwu(const char *command, const siv_container *container)
+siv_fwu siv_app_updater(siv_fwu_target *target)
 {
-    if (!strcmp(command, "INSTALL")) {
-        siv_fwu_target target;
-        siv_fwu fwu = {&target, sizeof(siv_fwu_manifest), siv_fwu_validate, siv_fwu_start, siv_fwu_write,
-                       siv_fwu_finish, siv_fwu_stage, siv_fwu_cancel, siv_fwu_clean};
-        return siv_install(container, siv_hsm_backend(), siv_demo_key, siv_app_work, SIV_WORK_CHUNK,
-                           (uint8_t *)&siv_fwu_manifest, &fwu);
+    return (siv_fwu){target, TI_FWU_MANIFEST_SIZE, siv_fwu_preflight, siv_fwu_validate,
+                     siv_fwu_start, siv_fwu_write, siv_fwu_finish, siv_fwu_stage, siv_fwu_cancel, siv_fwu_clean};
+}
+
+static const char *siv_fwu_accept_reason(const psa_fwu_component_info_t slots[2])
+{
+    unsigned running;
+    const char *reason = siv_fwu_running(slots, &running);
+    if (reason) {
+        return reason;
     }
+    const psa_fwu_component_info_t *trial = &slots[running];
+    const psa_fwu_component_info_t *primary = &slots[running ^ 1u];
+    int valid_trial = trial->state == PSA_FWU_TRIAL && !trial->impl.Primary &&
+                      primary->impl.Primary && primary->state == PSA_FWU_UPDATED && primary->error == PSA_SUCCESS;
+    return siv_update_accept_guard(valid_trial, siv_fwu_reboot_pending, trial->version.major, primary->version.major);
+}
+
+const char *siv_app_fwu(const char *command)
+{
     if (!strcmp(command, "INFO")) {
         siv_app_print("SIV DATA slot1=%08lx bytes1=%lu slot2=%08lx bytes2=%lu\r\n",
                       (unsigned long)vendor_image_physical_slot_1_address,
@@ -189,9 +231,8 @@ const char *siv_app_fwu(const char *command, const siv_container *container)
         strcmp(command, "ACCEPT") && strcmp(command, "REJECT")) {
         return "command";
     }
-    psa_fwu_init();
     psa_fwu_component_info_t slots[2];
-    if (!siv_fwu_query(Vendor_Image_Slot_1, &slots[0]) || !siv_fwu_query(Vendor_Image_Slot_2, &slots[1])) {
+    if (!siv_fwu_read_slots(slots)) {
         return "slot_query";
     }
     if (!strcmp(command, "STATUS")) {
@@ -205,6 +246,8 @@ const char *siv_app_fwu(const char *command, const siv_container *container)
                           (unsigned)slots[i].impl.Primary, (unsigned)slots[i].impl.running_status,
                           version, (long)slots[i].error);
         }
+        const char *reason = siv_fwu_accept_reason(slots);
+        siv_app_print("SIV DATA accept=%s reason=%s\r\n", reason ? "no" : "yes", reason ? reason : "ready");
         return NULL;
     }
     if (!strcmp(command, "REBOOT")) {
@@ -214,25 +257,26 @@ const char *siv_app_fwu(const char *command, const siv_container *container)
         (void)psa_fwu_request_reboot();
         return "reboot";
     }
-    if (slots[0].impl.running_status == slots[1].impl.running_status) {
-        return "running_slot";
-    }
-    unsigned running = slots[0].impl.running_status ? 0u : 1u;
-    char version[32];
-    siv_fwu_version(version, slots[running].version);
-    if (strcmp(version, SIV_VERSION) || slots[running].error != PSA_SUCCESS) {
-        return "running_version";
-    }
-    if (siv_fwu_reboot_pending || slots[running].state != PSA_FWU_TRIAL || slots[running].impl.Primary) {
-        return "no_trial";
-    }
     if (!strcmp(command, "ACCEPT")) {
-        /* Stock accept schedules COMMIT_AND_PROTECT in opaque BL2. The
-         * no-fuse demo cannot prove that request safe on this board. */
-        return "otp_policy";
-    }
-    if (psa_fwu_reject(PSA_ERROR_NOT_PERMITTED) != PSA_SUCCESS_REBOOT) {
-        return "trial_state";
+        const char *reason = siv_fwu_accept_reason(slots);
+        if (reason) {
+            return reason;
+        }
+        if (psa_fwu_accept() != PSA_SUCCESS_REBOOT) {
+            return "trial_state";
+        }
+    } else {
+        unsigned running;
+        const char *reason = siv_fwu_running(slots, &running);
+        if (reason) {
+            return reason;
+        }
+        if (siv_fwu_reboot_pending || slots[running].state != PSA_FWU_TRIAL || slots[running].impl.Primary) {
+            return "no_trial";
+        }
+        if (psa_fwu_reject(PSA_ERROR_NOT_PERMITTED) != PSA_SUCCESS_REBOOT) {
+            return "trial_state";
+        }
     }
     siv_fwu_reboot_pending = 1;
     return NULL;

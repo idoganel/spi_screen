@@ -1,22 +1,34 @@
 #include "siv_app.h"
 #include "siv_hsm.h"
-#include "siv_install.h"
+#include "siv_link.h"
 #include "ti_drivers_config.h"
 
 #include <FreeRTOS.h>
 #include <task.h>
+#include <ti/devices/cc35xx/inc/hw_memmap.h>
+#include <ti/devices/cc35xx/inc/hw_systim.h>
+#include <ti/devices/cc35xx/inc/hw_types.h>
 #include <ti/drivers/Board.h>
 #include <ti/drivers/UART2.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-uint8_t siv_app_staged[SIV_CONTAINER_MAX] __attribute__((section(".siv_psram"), aligned(32)));
-uint8_t siv_app_work[SIV_WORK_CHUNK] __attribute__((section(".internalRAM.siv_work"), aligned(4)));
+uint8_t siv_app_work[SIV_WORK_CHUNK] __attribute__((section(".internalRAM.siv_update"), aligned(4)));
+static uint8_t siv_app_frame[SIV_FRAME_BYTES] __attribute__((section(".internalRAM.siv_update"), aligned(4)));
 uint8_t siv_app_output[SIV_WORK_CHUNK] __attribute__((section(".internalRAM.siv_work"), aligned(4)));
 
 static UART2_Handle siv_app_uart;
-static size_t siv_app_size;
+static siv_link siv_app_terminal;
+static const char *siv_app_terminal_error;
+
+uint32_t siv_app_time_us(void)
+{
+    /* Unlike the RTOS tick, the hardware counter runs through masked erases. */
+    return HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U);
+}
 
 void siv_app_print(const char *fmt, ...)
 {
@@ -44,71 +56,154 @@ static int siv_app_read(void *p, size_t len, TickType_t timeout)
     return UART2_readTimeout(siv_app_uart, p, len, &received, timeout) == UART2_STATUS_SUCCESS && received == len;
 }
 
-static uint32_t siv_app_crc(uint32_t crc, const uint8_t *data, size_t len)
+/* A lost byte leaves the rest of a retransmitted frame on the line. The link
+ * is stop-and-wait, so silence marks the next frame boundary. */
+static void siv_app_resync(void)
 {
-    crc = ~crc;
-    for (size_t i = 0; i < len; ++i) {
-        crc ^= data[i];
-        for (unsigned bit = 0; bit < 8; ++bit) {
-            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
-        }
+    uint8_t byte;
+    for (unsigned i = 0; i < 4 * SIV_FRAME_BYTES && siv_app_read(&byte, 1, pdMS_TO_TICKS(50)); ++i) {
     }
-    return ~crc;
 }
 
-static const char *siv_app_load(const char *line)
+static void siv_app_result(const char *verb, const char *reason)
 {
-    enum { CHUNK = 1024, HEADER = 8, TRAILER = 4 };
-    unsigned long size, expected_crc;
-    char extra;
-    size_t offset = 0;
-    uint32_t sequence = 0, crc = 0;
-    const TickType_t timeout = pdMS_TO_TICKS(15000);
-    siv_app_size = 0;
-    if (sscanf(line, "%lu %lx %c", &size, &expected_crc, &extra) != 2 || size < 32 || size > SIV_CONTAINER_MAX) {
+    if (reason) {
+        siv_app_print("SIV %s FAIL reason=%s\r\n", verb, reason);
+    } else {
+        siv_app_print("SIV %s OK\r\n", verb);
+    }
+}
+
+static const char *siv_app_update(const char *line)
+{
+    int install = !strncmp(line, "INSTALL ", 8);
+    if (!install && strncmp(line, "VERIFY ", 7)) {
+        return "arguments";
+    }
+    line += install ? 8 : 7;
+    char *end;
+    errno = 0;
+    uint64_t size = strtoull(line, &end, 10);
+    if (*line < '0' || *line > '9' || errno || *end != ' ' || size <= SIV_HEADER_BYTES + SIV_BLOCK) {
         return "size";
     }
-    siv_app_print("SIV LOAD READY\r\n");
-    for (;;) {
-        const uint8_t *header = siv_app_work;
-        const uint8_t *payload = siv_app_work + HEADER;
-        size_t count = size - offset;
-        if (count > CHUNK) {
-            count = CHUNK;
-        }
-        if (!siv_app_read(siv_app_work, HEADER + CHUNK + TRAILER, timeout)) {
-            return "timeout";
-        }
-        uint32_t seq = siv_container_get32(header + 2);
-        size_t len = (size_t)header[6] | (size_t)header[7] << 8;
-        /* Fixed wire length lets a frame with corrupt header bytes be
-         * rejected and retried without losing the next frame boundary. */
-        uint32_t frame_crc = siv_app_crc(0, header, HEADER + CHUNK);
-        if (header[0] != 'S' || header[1] != 'V' || frame_crc != siv_container_get32(payload + CHUNK)) {
-            siv_app_print("SIV LOAD ACK %lu 1\r\n", (unsigned long)sequence);
-        } else if (seq != sequence) {
-            siv_app_print("SIV LOAD ACK %lu 2\r\n", (unsigned long)sequence);
-        } else if (len != count) {
-            siv_app_print("SIV LOAD ACK %lu 1\r\n", (unsigned long)sequence);
-        } else if (len) {
-            memcpy(siv_app_staged + offset, payload, len);
-            crc = siv_app_crc(crc, payload, len);
-            offset += len;
-            siv_app_print("SIV LOAD ACK %lu 0\r\n", (unsigned long)sequence++);
-        } else {
-            if (crc != expected_crc) {
-                return "crc";
-            }
-            siv_app_size = size;
-            return NULL;
-        }
+    const char *crc_text = end + 1;
+    if (strlen(crc_text) != 8 || strspn(crc_text, "0123456789abcdefABCDEF") != 8) {
+        return "crc";
     }
+    uint32_t expected_crc = (uint32_t)strtoul(crc_text, NULL, 16);
+    if (siv_hsm_error()) {
+        return siv_hsm_error();
+    }
+    const TickType_t short_wait = pdMS_TO_TICKS(15000);
+    const TickType_t boundary_wait = pdMS_TO_TICKS(185000);
+    TickType_t wait = short_wait;
+    siv_update update = {0};
+    siv_link link = {0};
+    siv_fwu_target target = {0};
+    siv_fwu fwu = siv_app_updater(&target);
+    uint8_t tag[SIV_BLOCK];
+    size_t collected = 0;
+    uint64_t uart_us = 0, crypto_us = 0;
+    uint32_t bytes = 0, slowest = 0;
+    const char *reason;
+    siv_app_terminal = (siv_link){0};
+    siv_app_print("SIV UPDATE READY\r\n");
+    for (;;) {
+        uint32_t begin = siv_app_time_us();
+        int got_frame = siv_app_read(siv_app_frame, 1, wait);
+        /* Shorter than the sender's frame timeout, so a short frame is
+         * reported before it is sent again. */
+        int complete = got_frame && siv_app_read(siv_app_frame + 1, SIV_FRAME_BYTES - 1, pdMS_TO_TICKS(500));
+        uart_us += siv_app_time_us() - begin;
+        if (!got_frame) {
+            UART2_rxDisable(siv_app_uart);
+            reason = siv_update_abort(&update, "timeout");
+            UART2_rxEnable(siv_app_uart);
+            UART2_flushRx(siv_app_uart);
+            break;
+        }
+        size_t chunk = siv_container_chunk(&update.container, update.next);
+        size_t len = !link.next ? SIV_HEADER_BYTES : chunk ? SIV_BLOCK + chunk - collected : 0;
+        int boundary = len <= SIV_FRAME_PAYLOAD;
+        if (!boundary) {
+            len = SIV_FRAME_PAYLOAD;
+        }
+        int status = complete ? siv_link_check(&link, siv_app_frame, len) : SIV_LINK_RETRY;
+        if (status != SIV_LINK_NEW) {
+            if (status == SIV_LINK_RETRY) {
+                siv_app_resync();
+            }
+            siv_app_print("SIV UPDATE ACK %lu %d\r\n", (unsigned long)link.next, status);
+            if (boundary) {
+                wait = boundary_wait;
+            }
+            continue;
+        }
+        const uint8_t *payload = siv_app_frame + SIV_FRAME_PREFIX;
+        reason = NULL;
+        if (!link.next) {
+            UART2_rxDisable(siv_app_uart);
+            if (siv_link_crc(payload, len) != expected_crc) {
+                reason = "header_crc";
+            } else {
+                reason = siv_update_begin(&update, payload, len, size, siv_hsm_backend(), siv_demo_key,
+                                          siv_app_work, sizeof(siv_app_work), install ? &fwu : NULL);
+            }
+            UART2_rxEnable(siv_app_uart);
+        } else if (len) {
+            size_t skip = 0;
+            if (!collected) {
+                memcpy(tag, payload, sizeof(tag));
+                skip = sizeof(tag);
+                collected = skip;
+            }
+            memcpy(siv_app_work + collected - SIV_BLOCK, payload + skip, len - skip);
+            collected += len - skip;
+            if (boundary) {
+                UART2_rxDisable(siv_app_uart);
+                begin = siv_app_time_us();
+                uint64_t flash_before = target.flash_us;
+                reason = siv_update_chunk(&update, update.next, tag, siv_app_work, chunk);
+                uint32_t elapsed = siv_app_time_us() - begin;
+                crypto_us += elapsed - (target.flash_us - flash_before);
+                if (elapsed > slowest) {
+                    slowest = elapsed;
+                }
+                UART2_rxEnable(siv_app_uart);
+                collected = 0;
+                if (!reason) {
+                    bytes += chunk;
+                }
+            }
+        } else {
+            UART2_rxDisable(siv_app_uart);
+            reason = siv_update_finish(&update);
+            UART2_rxEnable(siv_app_uart);
+            siv_link_acknowledge(&link, siv_app_frame);
+            siv_app_terminal = link;
+            siv_app_terminal_error = reason;
+            break;
+        }
+        if (reason) {
+            break;
+        }
+        siv_link_acknowledge(&link, siv_app_frame);
+        wait = boundary ? boundary_wait : short_wait;
+        siv_app_print("SIV UPDATE ACK %lu 0\r\n", (unsigned long)(link.next - 1));
+    }
+    siv_app_print("SIV DATA update chunks=%lu bytes=%lu uart_ms=%lu crypto_ms=%lu flash_ms=%lu "
+                  "slowest_ms=%lu start_ms=%lu\r\n", (unsigned long)update.next, (unsigned long)bytes,
+                  (unsigned long)(uart_us / 1000), (unsigned long)(crypto_us / 1000),
+                  (unsigned long)(target.flash_us / 1000), (unsigned long)(slowest / 1000),
+                  (unsigned long)(target.start_us / 1000));
+    return reason;
 }
 
 static const char *siv_app_command(const char *verb, const char *args)
 {
-    if (!strcmp(verb, "LOAD")) {
-        return siv_app_load(args);
+    if (!strcmp(verb, "UPDATE")) {
+        return siv_app_update(args);
     }
     if (*args) {
         return "arguments";
@@ -116,29 +211,12 @@ static const char *siv_app_command(const char *verb, const char *args)
     if (!strcmp(verb, "INFO")) {
         siv_app_print("SIV DATA version=%s build=%s hsm=%s\r\n", SIV_VERSION, SIV_BUILD_ID,
                       siv_hsm_error() ? siv_hsm_error() : "ready");
-        siv_app_print("SIV DATA staged=%p ram=PSRAM bytes=%lu work=%p out=%p ram=DMEM chunk=%u\r\n",
-                      (void *)siv_app_staged, (unsigned long)sizeof(siv_app_staged),
-                      (void *)siv_app_work, (void *)siv_app_output, SIV_WORK_CHUNK);
+        siv_app_print("SIV DATA update_work=%p frame=%p ram=DMEM chunk_max=%u\r\n",
+                      (void *)siv_app_work, (void *)siv_app_frame, SIV_WORK_CHUNK);
         const void *input, *output;
         siv_hsm_addresses(&input, &output);
         siv_app_print("SIV DATA hsm_in=%p hsm_out=%p ram=DMEM\r\n", (void *)input, (void *)output);
-        return siv_app_fwu("INFO", NULL);
-    }
-    if (!strcmp(verb, "VERIFY") || !strcmp(verb, "INSTALL")) {
-        siv_container c;
-        if (siv_hsm_error()) {
-            return siv_hsm_error();
-        }
-        if (!siv_app_size) {
-            return "no_container";
-        }
-        if (siv_container_parse(&c, siv_app_staged, siv_app_size)) {
-            return "container";
-        }
-        if (!strcmp(verb, "VERIFY")) {
-            return siv_install(&c, siv_hsm_backend(), siv_demo_key, siv_app_work, SIV_WORK_CHUNK, NULL, NULL);
-        }
-        return siv_app_fwu(verb, &c);
+        return siv_app_fwu("INFO");
     }
     if (!strcmp(verb, "KAT")) {
         return siv_app_kat();
@@ -146,7 +224,7 @@ static const char *siv_app_command(const char *verb, const char *args)
     if (!strcmp(verb, "BENCH")) {
         return siv_app_bench();
     }
-    return siv_app_fwu(verb, NULL);
+    return siv_app_fwu(verb);
 }
 
 static void siv_app_task(void *arg)
@@ -181,10 +259,22 @@ static void siv_app_task(void *arg)
             invalid = 0;
             continue;
         }
-        if (byte == '\r') {
+        if (!invalid && used == 1 && line[0] == 'S' && byte == 'V') {
+            /* A lost terminal result can be recovered by replaying the
+             * final zero-length frame after the update has returned. */
+            siv_app_frame[0] = 'S';
+            siv_app_frame[1] = 'V';
+            if (siv_app_read(siv_app_frame + 2, SIV_FRAME_BYTES - 2, pdMS_TO_TICKS(15000)) &&
+                siv_link_check(&siv_app_terminal, siv_app_frame, 0) == SIV_LINK_DUPLICATE) {
+                siv_app_result("UPDATE", siv_app_terminal_error);
+            } else {
+                UART2_flushRx(siv_app_uart);
+                siv_app_result("UPDATE", "no_transfer");
+            }
+            used = 0;
+        } else if (byte == '\r') {
             continue;
-        }
-        if (byte == '\n') {
+        } else if (byte == '\n') {
             if (!used && !invalid) {
                 continue;
             }
@@ -201,7 +291,7 @@ static void siv_app_task(void *arg)
                 }
                 /* UART2 keeps RX DMA active even without a read. Disarm it
                  * before any command that can enter a masked flash erase. */
-                int receiving = !strcmp(verb, "LOAD");
+                int receiving = !strcmp(verb, "UPDATE");
                 if (!receiving) {
                     UART2_rxDisable(siv_app_uart);
                 }
@@ -209,11 +299,7 @@ static void siv_app_task(void *arg)
                 if (!receiving) {
                     UART2_rxEnable(siv_app_uart);
                 }
-                if (reason) {
-                    siv_app_print("SIV %s FAIL reason=%s\r\n", *verb ? verb : "COMMAND", reason);
-                } else {
-                    siv_app_print("SIV %s OK\r\n", verb);
-                }
+                siv_app_result(*verb ? verb : "COMMAND", reason);
             }
             used = 0;
             invalid = 0;

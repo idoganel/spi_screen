@@ -35,7 +35,7 @@ Rules:
 | 13 | Linker | Toolbox `FLASH_SIZE` | Fixed app-slot size in our linker file | in use |
 | 14 | SysConfig | network_terminal settings | Appended at build time by `configure-wifi.ps1` | in use |
 | 15 | SPI0 NOR | `SPIWFF3DMA_flushFifos` resets SPI0 for all instances | Shared task guard for LCD open/close and flash CS windows, read retry | X1 built, board pending |
-| 16 | Standalone SIV OTA | PSA FWU scope and CMAC segmented state | Vendor-only FWU adapter, block commit, fix CMAC asset cleanup | SIV1 built, board pending |
+| 16 | Standalone SIV OTA | PSA FWU scope and CMAC segmented state | Vendor-only FWU adapter, guarded vendor-only commit, fix CMAC asset cleanup | SIV2 built, board pending |
 
 ## 1. Explicit RX buffer instead of the SDK's DTCM scratch
 
@@ -416,23 +416,34 @@ FIFO are still unverified on screen; the board's own counters showed no errors.
 - **FWU component scope.** SDK 10.20.00.39 `psa_fwu.c:1182` opens and
   reconciles all slot types on init, including flash state writes from the
   helpers at lines 358, 372, and 542. `firmware/siv_demo/prepare_build.py`
-  adapts the standalone copy to query and write only the two vendor image
-  slots. It rejects primary/active targets for scalar mutation and keeps
-  primary bookkeeping in RAM. During trial, it recognizes the previous
-  vendor image even if its state word is erased. It checks for successful
-  XMEM opens and stops validation reboot if its trailer write fails. Build
+  adapts the standalone copy to the two vendor image slots. Initialization
+  only reads flash. Scalar image mutations require an inactive, non-primary
+  slot. During a trial, the adapter recognizes the previous primary from
+  its valid manifest and an erased or already committed trailer. After
+  commit, the adapter exposes the old primary as inactive FAILED, so
+  clean and start work in either physical slot. Reconciliation on ordinary
+  boot recognizes the selected valid image with a persisted commit marker.
+  The adapter checks XMEM opens and propagates trailer write failures. A
+  partially started slot can be erased if cancel fails. Build
   the SDK FWU and OTFDE source directly, replacing OSI memory aliases with
   libc equivalents. No Wi-Fi archives are needed. On upgrade, check SDK
-  component filtering, initial and trial states, both directions of the
-  logical slot swap, and XMEM offset calculations before removing the adapter.
+  component filtering, initial/trial/committed states, both directions of
+  the logical slot swap, XMEM offset calculations and returned errors.
 - **FWU accept.** `psa_fwu_accept` sets `OTA_COMMIT_AND_PROTECT_BIT`
   (`psa_fwu.c:1273–1295`). `psa_fwu_request_reboot` forwards that request to
   BL2 via scratchpad (`psa_fwu.c:1154–1177`). The SDK OTP guide
-  `getting_started/otp_fuses.rst.txt:211–220` describes fuse programming on
-  commit. The app does not call accept and the standalone reboot adapter
-  rejects both commit modes before setting the scratchpad. Validate/trial
-  reboot and rejection use the SDK flow. On upgrade, verify the documented
-  behavior against BL2 and the no-fuse requirement before enabling accept.
+  `getting_started/otp_fuses.rst.txt:211–220` describes fuse programming when
+  the major increases. The app requires an explicit ACCEPT while a vendor
+  trial is running, a recognized previous primary of the same major, and no
+  pending reboot. The generated reboot adapter forwards only vendor
+  validate or commit-and-protect, with BL2, WSOC and vendor BL3 fields
+  zero. It persists the TRIAL and RESET_COMMIT trailer bits together only
+  when requesting the stock commit reboot. REJECT is kept in RAM until the
+  stock reset rolls the trial back. Build and flash audits check generated
+  ActionReq rollback flags and the prebuilt Toolbox fuse-update policy.
+  On upgrade, retrace scratchpad fields, commit trailer interpretation,
+  and both directions of slot reuse, then repeat the board's read-only
+  before/after fuse comparison. See [the SIV2 slot trace](siv-ota.md#slot-trace-from-the-generated-source).
 - **CMAC segmented cleanup.** SDK `AESCMACXXF3.c:1266,1452–1465,2107–2156`
   clears the segmented marker after an update and skips asset cleanup when
   the operation type is segmented, even on cancellation. The generated

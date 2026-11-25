@@ -431,3 +431,10 @@ display, wifi/app and platform by object name prefix.
 | input | asset_player.obj (.asset_psram_hdr) in .asset_psram_hdr [load/run] | 64 | assets |
 
 <!-- END GENERATED MEMORY MAP -->
+
+## Standalone SIV2 demo
+
+The standalone SIV2 builds have their own flash layout and map audit.
+Their 17,420-byte update buffer section is in DMEM, and PSRAM holds the
+16,384-byte benchmark source. The measured comparison against SIV1, slot
+headroom and audited addresses are in [SIV OTA memory and scale](siv-ota.md#memory-and-scale).

@@ -1,110 +1,192 @@
-"""Package a Toolbox-signed vendor image as an RFC 5297 SIV1 container."""
+"""Stream Toolbox-signed images in the chunked RFC 5297 SIV2 format."""
 
 import argparse
+import os
 import re
+import shutil
 import struct
 import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
-MAX_SIZE = 2 * 1024 * 1024
-MAX_HEADER = 4096
-MAX_CONTAINER_AD = 125
-PRODUCT = b'cc35-siv-demo'
-FIXED = struct.Struct('<4sHHII')
+PRODUCT = b'cc35-siv-demo'.ljust(16, b'\0')
+HEADER = struct.Struct('<4sHHIIIBBHII16s16s')
 BLOCK = 16
+CHUNK_SIZES = (4096, 8192, 16384)
+UINT32_MAX = (1 << 32) - 1
 # PUBLIC DEMO KEY, NOT SECRET. RFC 5297 A.1.
 DEMO_KEY = bytes.fromhex('fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff')
 
 
-def read_bounded(path):
-    with path.open('rb') as handle:
-        data = handle.read(MAX_SIZE + 1)
-    if len(data) > MAX_SIZE:
-        raise ValueError('input exceeds SIV1 size limit')
+@dataclass(frozen=True)
+class Container:
+    header: bytes
+    size: int
+    chunk: int
+    count: int
+    version: tuple
+    file_id: bytes
+
+    def length(self, index):
+        if not 0 <= index < self.count:
+            raise ValueError('chunk index outside container')
+        return min(self.chunk, self.size - index * self.chunk)
+
+    def offset(self, index):
+        return HEADER.size + index * (self.chunk + BLOCK)
+
+    def ad(self, index):
+        return [self.header, struct.pack('<IB3x', index, index == self.count - 1)]
+
+
+def read_exact(handle, size):
+    data = handle.read(size)
+    if len(data) != size:
+        raise ValueError('unexpected end of file')
     return data
+
+
+def parse(header, length):
+    if len(header) != HEADER.size:
+        raise ValueError('invalid SIV2 header size')
+    magic, hdr, flags, size, chunk, count, major, minor, revision, build, reserved, file_id, product = HEADER.unpack(header)
+    if (magic != b'SIV2' or hdr != HEADER.size or flags or not size or chunk not in CHUNK_SIZES or
+            count != 1 + (size - 1) // chunk or reserved or product != PRODUCT or
+            length != HEADER.size + BLOCK * count + size):
+        raise ValueError('invalid SIV2 header or file size')
+    return Container(header, size, chunk, count, (major, minor, revision, build), file_id)
+
+
+def read_container(handle):
+    return parse(read_exact(handle, HEADER.size), os.fstat(handle.fileno()).st_size)
+
+
+def make_header(size, chunk, version, file_id):
+    if not 0 < size <= UINT32_MAX or chunk not in CHUNK_SIZES or len(file_id) != BLOCK:
+        raise ValueError('invalid SIV2 size, chunk size or file ID')
+    return HEADER.pack(b'SIV2', HEADER.size, 0, size, chunk, 1 + (size - 1) // chunk,
+                       *version, 0, file_id, PRODUCT)
 
 
 def validate_version(version):
     parts = version.split('.')
-    if len(parts) != 4 or any(not re.fullmatch(r'0|[1-9][0-9]{0,9}', part)
-                             or int(part) > limit
-                             for part, limit in zip(parts, (255, 255, 65535, 4294967295))):
+    if len(parts) != 4 or any(not re.fullmatch(r'0|[1-9][0-9]{0,9}', part) or int(part) > limit
+                             for part, limit in zip(parts, (255, 255, 65535, UINT32_MAX))):
         raise ValueError('image version must be major.minor.revision.build')
-    return version.encode('ascii')
-
-
-def make_header(size, ad):
-    header_size = FIXED.size + 4 * len(ad) + sum(map(len, ad))
-    if (len(ad) > MAX_CONTAINER_AD or header_size > MAX_HEADER or
-            not 0 <= size <= MAX_SIZE - header_size - BLOCK):
-        raise ValueError('invalid SIV1 size or AD count')
-    return (FIXED.pack(b'SIV1', header_size, 0, size, len(ad))
-            + b''.join(struct.pack('<I', len(item)) for item in ad) + b''.join(ad))
-
-
-def parse(data):
-    if not FIXED.size + BLOCK <= len(data) <= MAX_SIZE:
-        raise ValueError('invalid SIV1 size')
-    magic, header_size, flags, size, count = FIXED.unpack_from(data)
-    if (magic != b'SIV1' or flags or not FIXED.size <= header_size <= MAX_HEADER or
-            header_size > len(data) - BLOCK or size != len(data) - header_size - BLOCK or
-            count > MAX_CONTAINER_AD or count > (header_size - FIXED.size) // 4):
-        raise ValueError('invalid SIV1 header')
-    pos = FIXED.size + 4 * count
-    ad = [data[:header_size]]
-    for i in range(count):
-        length, = struct.unpack_from('<I', data, FIXED.size + 4 * i)
-        if length > header_size - pos:
-            raise ValueError('invalid SIV1 AD length')
-        ad.append(data[pos:pos + length])
-        pos += length
-    if pos != header_size:
-        raise ValueError('trailing SIV1 header bytes')
-    return ad, data[header_size:]
+    return tuple(map(int, parts))
 
 
 def manifest_version(data):
     if len(data) < 48 or data[16:20] != b'\xc2G\x0ci' or data[44:48] != b'\xc2G\x0ci':
         raise ValueError('expected a Toolbox signed vendor image or explicit --version')
-    return '.'.join(map(str, struct.unpack_from('<BBHI', data, 36)))
+    return struct.unpack_from('<BBHI', data, 36)
 
 
-def seal(key, data, ad):
+@contextmanager
+def atomic_output(path):
+    with tempfile.NamedTemporaryFile(mode='wb', dir=path.parent, delete=False) as handle:
+        temp = Path(handle.name)
+        try:
+            yield handle
+            handle.close()
+            # Windows scanners can hold a just-written file open briefly.
+            for attempt in range(20):
+                try:
+                    temp.replace(path)
+                    break
+                except PermissionError:
+                    if attempt == 19:
+                        raise
+                    time.sleep(0.05)
+        finally:
+            handle.close()
+            temp.unlink(missing_ok=True)
+
+
+def encrypt(source, target, key, chunk, version=None, file_id=None):
     from cryptography.hazmat.primitives.ciphers.aead import AESSIV
-    header = make_header(len(data), ad)
-    return header + AESSIV(key).encrypt(data, [header, *ad])
+
+    cipher = AESSIV(key)
+    with atomic_output(target) as out, source.open('rb') as inp:
+        size = os.fstat(inp.fileno()).st_size
+        if version is None:
+            version = manifest_version(inp.read(48))
+            inp.seek(0)
+        header = make_header(size, chunk, version, os.urandom(BLOCK) if file_id is None else file_id)
+        out.write(header)
+        container = parse(header, HEADER.size + size + BLOCK * (1 + (size - 1) // chunk))
+        for index in range(container.count):
+            out.write(cipher.encrypt(read_exact(inp, container.length(index)), container.ad(index)))
+        if inp.read(1):
+            raise ValueError('input grew during encryption')
+        return out.tell()
 
 
-def unseal(key, data):
+def decrypt(source, target, key):
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESSIV
-    ad, ciphertext = parse(data)
-    try:
-        return AESSIV(key).decrypt(ciphertext, ad)
-    except InvalidTag as exc:
-        raise ValueError('SIV authentication failed') from exc
+
+    cipher = AESSIV(key)
+    with atomic_output(target) as out, source.open('rb') as inp:
+        container = read_container(inp)
+        for index in range(container.count):
+            sealed = read_exact(inp, BLOCK + container.length(index))
+            try:
+                out.write(cipher.decrypt(sealed, container.ad(index)))
+            except InvalidTag as exc:
+                raise ValueError(f'SIV authentication failed at chunk {index}') from exc
+        if inp.read(1):
+            raise ValueError('input grew during decryption')
+        return out.tell()
 
 
-def corrupt(data, field, truncate):
-    ad, sealed = parse(data)
-    header_size = len(ad[0])
-    if field:
-        indexes = {'header': 6, 'v': header_size, 'c': header_size + BLOCK}
-        if field == 'ad':
-            index = FIXED.size + 4 * (len(ad) - 1)
-            if index == header_size:
-                raise ValueError('there are no AD bytes to flip')
-        else:
-            index = indexes[field]
-        if field == 'c' and len(sealed) == BLOCK:
-            raise ValueError('there are no ciphertext bytes to flip')
-        data = bytearray(data)
-        data[index] ^= 1
-    if truncate:
-        if truncate < 0 or truncate > len(data):
-            raise ValueError('invalid truncation size')
-        data = data[:-truncate]
-    return data
+def corrupt(source, target, *, flip=None, index=0, swap=None, duplicate=None, drop_last=False,
+            truncate=None, append=None, splice=None):
+    with atomic_output(target) as out, source.open('rb') as inp:
+        container = read_container(inp)
+        if flip in ('v', 'c') or splice:
+            container.length(index)
+        if duplicate is not None:
+            container.length(duplicate)
+        if swap:
+            for item in swap:
+                container.length(item)
+            if swap[0] == swap[1]:
+                raise ValueError('swap requires two different chunks')
+        header = bytearray(container.header)
+        if flip == 'header':
+            header[32] ^= 1
+        out.write(header)
+        for i in range(container.count - int(drop_last)):
+            src = i
+            if swap and i in swap:
+                src = swap[1] if i == swap[0] else swap[0]
+            inp.seek(container.offset(src))
+            data = bytearray(read_exact(inp, BLOCK + container.length(src)))
+            if i == index and flip in ('v', 'c'):
+                data[0 if flip == 'v' else BLOCK] ^= 1
+            if i == index and splice:
+                with splice.open('rb') as other:
+                    second = read_container(other)
+                    if second.length(i) != container.length(i):
+                        raise ValueError('splice requires equal chunk lengths')
+                    other.seek(second.offset(i))
+                    data = read_exact(other, BLOCK + second.length(i))
+            out.write(data)
+            if i == duplicate:
+                out.write(data)
+        if truncate is not None:
+            if not 0 < truncate <= out.tell():
+                raise ValueError('invalid truncation size')
+            out.seek(-truncate, os.SEEK_END)
+            out.truncate()
+        if append:
+            with append.open('rb') as extra:
+                shutil.copyfileobj(extra, out, length=CHUNK_SIZES[-1])
+        return out.tell()
 
 
 def read_key(args):
@@ -113,6 +195,8 @@ def read_key(args):
     if args.key_file:
         with args.key_file.open('rb') as handle:
             raw = handle.read(129)
+            if handle.read(1):
+                raise ValueError('key file is too large')
         if len(raw) == 32:
             return raw
         try:
@@ -129,36 +213,51 @@ def read_key(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    info = commands.add_parser('info')
-    info.add_argument('input', type=Path)
-    for name in ('encrypt', 'decrypt'):
+    commands.add_parser('info').add_argument('input', type=Path)
+    for name in ('encrypt', 'decrypt', 'corrupt'):
         cmd = commands.add_parser(name)
         cmd.add_argument('input', type=Path)
         cmd.add_argument('output', type=Path)
-        keys = cmd.add_mutually_exclusive_group(required=True)
-        keys.add_argument('--demo-key', action='store_true')
-        keys.add_argument('--key-hex')
-        keys.add_argument('--key-file', type=Path)
+        if name in ('encrypt', 'decrypt'):
+            keys = cmd.add_mutually_exclusive_group(required=True)
+            keys.add_argument('--demo-key', action='store_true')
+            keys.add_argument('--key-hex')
+            keys.add_argument('--key-file', type=Path)
         if name == 'encrypt':
-            cmd.add_argument('--version', help='AD version, defaults to the signed manifest version')
-            cmd.add_argument('--flip', choices=('header', 'ad', 'v', 'c'))
-            cmd.add_argument('--truncate', type=int, default=0, metavar='BYTES')
+            cmd.add_argument('--version', help='defaults to the signed manifest version')
+            cmd.add_argument('--chunk', type=int, choices=CHUNK_SIZES, default=CHUNK_SIZES[-1])
+            cmd.add_argument('--file-id', help='32 hex digits, random by default')
+        if name == 'corrupt':
+            cmd.add_argument('--index', type=int, default=0, help='zero-based index for flip or splice')
+            mutations = cmd.add_mutually_exclusive_group(required=True)
+            mutations.add_argument('--flip', choices=('header', 'v', 'c'))
+            mutations.add_argument('--swap', type=int, nargs=2)
+            mutations.add_argument('--duplicate', type=int)
+            mutations.add_argument('--drop-last', action='store_true')
+            mutations.add_argument('--truncate', type=int, metavar='BYTES')
+            mutations.add_argument('--append', type=Path, metavar='FILE')
+            mutations.add_argument('--splice', type=Path, metavar='CONTAINER')
     args = parser.parse_args()
-    data = read_bounded(args.input)
     if args.command == 'info':
-        ad, sealed = parse(data)
-        print(f'SIV1 plaintext_bytes={len(sealed) - BLOCK} header_bytes={len(ad[0])} ad_count={len(ad) - 1}')
-        for i, entry in enumerate(ad[1:]):
-            print(f'ad[{i}]={entry!r}')
+        with args.input.open('rb') as handle:
+            c = read_container(handle)
+        version = '.'.join(map(str, c.version))
+        print(f'SIV2 plaintext_bytes={c.size} chunk_bytes={c.chunk} chunks={c.count} '
+              f'version={version} file_id={c.file_id.hex()}')
         return
-    key = read_key(args)
     if args.command == 'encrypt':
-        version = validate_version(args.version or manifest_version(data))
-        data = corrupt(seal(key, data, [PRODUCT, version]), args.flip, args.truncate)
+        if args.file_id is not None and not re.fullmatch(r'[0-9a-fA-F]{32}', args.file_id):
+            raise ValueError('file ID must be 32 hexadecimal digits')
+        n = encrypt(args.input, args.output, read_key(args), args.chunk,
+                    validate_version(args.version) if args.version is not None else None,
+                    bytes.fromhex(args.file_id) if args.file_id is not None else None)
+    elif args.command == 'decrypt':
+        n = decrypt(args.input, args.output, read_key(args))
     else:
-        data = unseal(key, data)
-    args.output.write_bytes(data)
-    print(f'SIV {args.command} OK bytes={len(data)}')
+        n = corrupt(args.input, args.output, flip=args.flip, index=args.index, swap=args.swap,
+                    duplicate=args.duplicate, drop_last=args.drop_last, truncate=args.truncate,
+                    append=args.append, splice=args.splice)
+    print(f'SIV {args.command} OK bytes={n}')
 
 
 if __name__ == '__main__':

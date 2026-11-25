@@ -1,66 +1,101 @@
-# Standalone AES-SIV OTA trial
+# Standalone AES-SIV OTA
 
-The demo runs on board #2X with the IS25WJ032F 4 MiB flash and 8 MiB stacked PSRAM. The M33 application uses FreeRTOS, XDS110 UART, HSM AES-CMAC and AES-CTR, and TI PSA FWU. The normal SPI Screen image has a different flash map. Follow the [board handoff](tasks/SIV1-board-handoff.md) before programming.
+The demo runs on board #2X with IS25WJ032F 4 MiB flash and 8 MiB stacked PSRAM. It uses the XDS110 UART, HSM AES-CMAC and AES-CTR, and TI PSA FWU. The normal SPI Screen firmware uses a different flash map. Follow the [SIV2 board handoff](tasks/SIV2-board-handoff.md) before programming.
 
-## Algorithm and container
+## SIV2 container
 
-RFC 5297 `AEAD_AES_SIV_CMAC_256` uses two AES-128 keys. The first 16 bytes of the 32-byte key compute S2V with CMAC. The second 16 bytes run CTR with bits 31 and 63 cleared in the S2V result, counting from the right. The sealed bytes are `V || C`. The streaming implementation keeps up to 31 final plaintext bytes for `xorend`. It emits unverified plaintext on each update and compares the recomputed tag in constant time at finalization.
+RFC 5297 `AEAD_AES_SIV_CMAC_256` splits the 32-byte key into two AES-128 keys. The first computes S2V using CMAC. The second runs CTR using the S2V tag with bits 31 and 63 cleared, counting from the right. Each chunk is `V(16) || C`. The plaintext is the byte-for-byte signed Toolbox `primary_vendor_image.sign.bin`.
 
-The container is little-endian. All lengths count bytes.
+All fields are little-endian. The file contains the fixed 64-byte header below followed by the declared number of chunks. Each chunk holds `N` plaintext bytes except the last, which holds 1 through `N`. The complete file length is exactly `64 + 16 * count + plaintext_bytes`. Software uses 64-bit arithmetic for that total and accepts the full nonzero `u32` plaintext length in the format. Install additionally checks the actual destination slot capacity.
 
-| Offset | Contents |
+| Offset | Field |
 |---:|---|
-| 0 | `SIV1` magic, 4 bytes |
-| 4 | Header byte count, `u16`, up to 4,096 |
-| 6 | Flags, `u16`, zero |
-| 8 | Plaintext byte count, `u32` |
-| 12 | AD string count, `u32`, up to 125 |
-| 16 | One `u32` length per AD string, then those strings in order |
-| Header end | 16-byte `V`, then exactly the declared byte count of `C` |
+| 0 | Four magic bytes `SIV2` |
+| 4 | `u16` header length, 64 |
+| 6 | `u16` flags, zero |
+| 8 | `u32` plaintext bytes, nonzero |
+| 12 | `u32` chunk size `N`, 4,096, 8,192 or 16,384 |
+| 16 | `u32` chunk count, exactly `ceil(plaintext_bytes / N)` |
+| 20 | Version as `u8` major, `u8` minor, `u16` revision, `u32` build |
+| 28 | `u32` reserved, zero |
+| 32 | 16-byte random file ID |
+| 48 | 16-byte ASCII product `cc35-siv-demo`, NUL padded |
 
-The entire header is AD string zero. The default following strings are `cc35-siv-demo` and the signed image's canonical `major.minor.revision.build`. The parser rejects bounds violations and extra bytes, with a 2 MiB ceiling on the complete container. The file layout and AD interpretation are in `core/siv_container.*` and `tools/siv_pack.py`. The encrypted input is the byte-for-byte Toolbox `primary_vendor_image.sign.bin`.
+Each message has two associated data strings in order. AD0 is all 64 wire header bytes. AD1 is the zero-based `u32` index, a byte set to 1 only on the final chunk, and three zero bytes. An otherwise valid chunk moved or copied into another position fails its tag. The size, count, chunk size and final marker bind the end. Truncation and extension fail the declared size or prevent completion at the exact final record. A changed header or chunk size changes AD0 for every record. A fresh random file ID binds chunks to a particular encryption even when the product, version and plaintext match a prior file. The packer allows explicit file IDs for reproducible fixtures.
 
-## Update flow
+Authenticating a prefix proves only that prefix. Finish and install require the last tag and the exact end of the transfer. A replay of a complete authenticated container still authenticates. The install policy rejects older versions and any cross-major update. BL2 still verifies the ECDSA vendor signature. The public RFC demo key is for reproducibility. Anyone with it can decrypt or generate SIV containers, so production key provisioning and protected key handling remain open.
+
+## Update and UART
 
 ```mermaid
 flowchart LR
-    A[UART CRC frames] --> B[Staged ciphertext in PSRAM]
-    B --> C[Pass 1, authenticate in DMEM]
-    C --> D[Check AD, GPE size and slot]
-    D --> E[Pass 2, decrypt and write inactive vendor slot]
-    E --> F{Tag valid}
-    F -->|Yes| G[Finish and stage for BL2 trial]
-    F -->|No| H[Cancel and clean inactive slot]
+    A[Header frame] --> B[Parse and preflight]
+    B --> C[Collect one sealed chunk in DMEM]
+    C --> D[Disable UART RX and authenticate]
+    D -->|Verify| E[Wipe]
+    D -->|Install| F[Chunk zero checks manifest and starts FWU]
+    F --> G[Write authenticated data to the inactive slot]
+    G --> E
+    E --> H[Enable UART RX then ACK]
+    H -->|Next chunk| C
+    H -->|All chunks and EOF| I[Finish and stage for trial]
+    D -->|Failure| J[Wipe and cancel and clean after start]
 ```
 
-PSRAM allows the first pass to verify the whole container before entering PSA FWU. The app wipes the plaintext staging buffer. It retains the verified manifest for the second pass and checks the second-pass manifest against it. Flash is accessed with UART RX disabled, including DMA, because XMEM erase masks interrupts. `LOAD` uses 1,036-byte frames with magic `SV`, a little-endian `u32` sequence and `u16` length, a 1,024-byte payload field padded with zeros, and a `u32` CRC32 of the first 1,032 bytes. Each data frame is acknowledged. A zero-length frame at the next sequence ends the upload and checks the whole-container CRC. Stop-and-wait keeps the UART idle during install. A partial frame timeout requires a new `LOAD`.
+`SIV UPDATE VERIFY <bytes> <header-crc32>` makes zero FWU calls. `SIV UPDATE INSTALL <bytes> <header-crc32>` checks product, slot capacity, running version and major before collecting chunk zero. FWU initialization only reads slot metadata. After the first tag verifies, the app validates the full manifest in chunk zero, including its version against the authenticated header. Only then can the engine prepare and start the inactive slot, pass the manifest to PSA, and write the remainder of chunk zero. The private in-place buffer can contain provisional plaintext during SIV recomputation. Only the verified bytes go to FWU and the buffer is wiped after use. Failure, timeout, and abort latch the session and invoke cancel and clean after a start attempt. A new header starts a new session.
 
-A product without PSRAM could stream into the inactive slot with unverified plaintext in flash until the last tag check. It would need to defer finish/install, cancel and clean on failure, and design its power-loss recovery and threat model around that write-before-authentication window.
+The UART uses fixed 1,036-byte frames with magic `SV`, `u32` sequence, `u16` payload length, 1,024 bytes of zero-padded payload, and `u32` CRC32 of the preceding 1,032 bytes. The 64-byte header occupies frame zero on its own and must match the CRC in the ASCII command. The sender resets the payload boundary at the start of every sealed chunk and sends a zero-length EOF frame after the last chunk. `ACK k 0` acknowledges frame `k`. Status 1 requests retry at the expected sequence, 2 indicates a sequence mismatch, and 3 reports a duplicate of the immediately preceding frame. With status 3 the reported sequence is the next one expected.
 
-The running version and authenticated manifest version gate downgrade and cross-major updates. BL2 still checks the vendor signature during trial. SIV authenticates possession of a symmetric key. The public RFC demo key provides a reproducible test, with no confidentiality or sender authentication against anyone who knows it. In production, the ECDSA boot signature remains required and AD should bind the intended product and version. The demo blocks `ACCEPT` with `reason=otp_policy` while in trial. TI's SDK sends `OTA_COMMIT_AND_PROTECT` to BL2, and TI documents that committing a trial image can burn the vendor rollback fuse. A reset without acceptance returns to the prior image. `REJECT` followed by `REBOOT` exercises that rollback explicitly.
+The sender has only one frame outstanding. The device reads the entire boundary frame before disabling RX and DMA, then processes the chunk with the wire idle. It re-enables RX before acknowledging the frame. Erase masks interrupts internally, so ordering the ACK after RX enable is what keeps a conforming sender from losing bytes. A transport CRC error leaves the sequence and chunk offset unchanged. If an ACK disappears, the sender retransmits the exact frame at its deadline. The receiver matches the prior sequence and frame CRC, re-ACKs, and skips collection, HSM setup, and FWU. This also applies to the last frame of a chunk, where replay would otherwise repeat the same SIV CTR operation. The console caches the EOF result for replay after it returns to line-command mode. It repeats the verdict without staging a second time.
 
-## Hardware and memory
+The sender allows 1 second per ordinary frame and 180 seconds at a header, chunk, or EOF boundary. On #2X the SDK allows up to 200 ms per erase-sector WIP wait. At 273 sectors the WIP budget is 54.6 seconds per full pass, including headroom in the sender deadline for a second pass on cleanup and the page writes. The next RX idle window is 185 seconds after a boundary to retain duplicate detection through a sender retry. Ordinary idle timeout is 15 seconds. A frame that is still incomplete after 500 ms, or fails its CRC, is discarded: the receiver reads until the line has been silent for 50 ms and requests a retry, so a lost byte cannot leave later frames misaligned. After abandonment the receiver cancels and cleans, flushes RX, and returns to the console. Start a new transfer after the failure. Sources are `XMEMWFF3.c:1321–1331,1354–1401` and `FlashWFF3.c:219–259` in the SDK.
 
-On CC35xx `HSMXXF3_boot` expects the platform to have brought up the HSM firmware when its clocks are enabled. It initializes the mailbox and submits a system-information query. The M33 app links the HSM mailbox/driver libraries and uses the standard TI boot artifacts produced by Toolbox. It does not upload HSM firmware, provision a HUK, or enable secure protected storage. A reported initialization failure prints `SIV HSM FAIL reason=hsm_init`. Null handles print `reason=aesctr_open` or `reason=aescmac_open`. The SDK may wait for a mailbox reply inside initialization. A banner followed by silence needs board/boot chain diagnosis.
+`SIV DATA update` reports completed chunks and plaintext bytes, time spent receiving or waiting for frames, non-FWU chunk processing time dominated by crypto, FWU time including cleanup, slowest chunk processing, and start time including erase if needed. The hardware microsecond counter continues through interrupt masking. `SIV BENCH` retains the 48 primitive and streaming measurements and adds six SIV2 rows covering both backends at 4, 8 and 16 KiB. Each SIV2 measurement includes both AES keys and both associated data strings. Test data preparation is outside the timed section.
 
-The HSM cannot read PSRAM or XIP flash. The app copies data into word-aligned DMEM and uses zero-byte SysConfig input, output, and auxiliary bounce buffers. The HSM wrapper supplies its own 16 KiB input and output arrays for addresses that require copying, including constants in flash and unaligned buffers. Driver objects, task stack, key arrays and I/O all reside in DMEM. The demo chooses DMEM for every hardware-facing buffer, the linker audit verifies placement, and DTCM is unused. Neither app staging nor benchmark PSRAM uses page zero.
+## Commit, slot state and fuses
 
-The generated OTA flash map assigns the vendor slots at physical `0x1dd000` and `0x2ee000`, each `0x111000` (1,118,208 bytes). PSA maps signed-file offset 20 to slot offset 4,096, giving 1,114,132 bytes of budget. The linker uses the Toolbox size for this layout and the build audit checks it against both physical slots. Chip-limit #4 applies when a vendor-specific store shifts the normal slot. This demo reserves no such store. `build/siv/<version>/memory.json` reports signed size, headroom, linked memory use, and buffer placement.
+`SIV ACCEPT` requires a running vendor TRIAL and a recognized previous primary of the same major. `SIV STATUS` reports accept eligibility and the reason when blocked. Accept schedules the stock TI request in RAM. `SIV REBOOT` writes the trial trailer, sets only the vendor scratchpad field, and resets. The same-major check on both install and accept follows TI's description of incrementing the major to program a rollback fuse. TI calls the request `OTA_COMMIT_AND_PROTECT`. Opaque BL2 executes it. The first board commit requires before/after comparison of all reported fuse values as specified in the handoff.
 
-| Version | Signed image | Slot headroom | Linked flash, including reserved 8 KiB | DMEM | CRAM | DTCM | PSRAM |
+Source references for the policy and execution path:
+
+- `firmware/siv_demo/app/siv_fwu.c:54–79,206–218,260–267` applies the size, version and trial checks. `firmware/siv_demo/core/siv_update.c` implements the same-major accept guard.
+- `firmware/siv_demo/siv_demo.syscfg:24–33` keeps the example-key activation, all rollback flags false, fuse instruction update false and protected storage off. `firmware/siv_demo/audit_build.py:24–53` checks generated ActionReq and Toolbox settings. Toolbox 4.3.23 omits `rollback_protection` in its prebuilt settings. The example-key path defaults off, and the audit requires an absent fuse-update container and rejects explicit enabled settings. The flash script rechecks this policy.
+- SDK `source/ti/utils/FWU/psa_fwu.c:1273–1310` sets the request in RAM. In generated `build/siv/1.0.0.0/sdk/psa_fwu.c:1256–1293` it can be set only for the running vendor trial. At `:1102–1157` the guard refuses any BL2, WSOC or BL3 request, writes the stock trial and RESET_COMMIT bits while rebooting the trial, assigns only `scratchpad.FIELD.VENDOR_IMAGE`, and calls `Power_reset`. No other component receives a commit.
+- TI `docs/wifi_ble_uppermac/html/_sources/getting_started/otp_fuses.rst.txt:211–220` describes the major-version counter. TI `docs/wifi_ble_uppermac/html/_sources/cc35xx/ota.rst.txt:213–223,274–286` describes accept, reset, and the old slot reading FAILED. The app performs no HUK provisioning or protected storage operation.
+
+### Slot trace from the generated source
+
+Below, A and B are physical vendor slots 1 and 2. `psa_fwu.c` refers to the generated version. On a slot-2 boot the SDK uses the alternate XMEM mapping to swap logical windows while retaining the physical bases. The report picks the running component at `:452–470`, the XMEM handle at `:472–492`, and maps the alternate vendor windows at `:768–774`. Initialization sets the read-only reconciliation guard at `:1162–1204`. The write helper at `:383–401` suppresses primary and running slot writes, with the explicit trial commit trailer exception.
+
+| Event | A | B | Source path through the adapter |
+|---|---|---|---|
+| Initial boot of 1.0.0.0 | Running primary, UPDATED | Inactive FAILED if erased, or READY after a successful clean | An erased primary trailer is reconstructed in RAM at `:598–625`. Loaded-slot state is derived at `:699–722`. |
+| Trial of 1.1.0.0 | Previous primary, UPDATED in RAM | Running TRIAL | Successful VALIDATE makes the running image TRIAL at `:637–648`. A valid old image with an erased or previously committed trailer stays primary at `:707–716`. |
+| ACCEPT and REBOOT | Old primary becomes inactive FAILED | Running primary, UPDATED | Commit trailer and vendor scratchpad at `:1129–1157`. The commit response makes B UPDATED at `:649–670`. A later ordinary boot recognizes B's valid image and commit trailer at `:598–610`, even if B's flash state still reads TRIAL. With no running trial, A is inactive and FAILED at `:699–722`. |
+| ACCEPT followed by external reset without REBOOT | Running primary, UPDATED | Inactive FAILED | ACCEPT changed only process RAM at `:1256–1293`. There is no commit marker or scratchpad write. BL2 rolls back and the loaded trial, with or without a persisted TRIAL state, is reconciled as FAILED at `:699–722`. |
+| Second update, 1.2.0.0, after B committed | Clean to READY, then WRITING, STAGED and TRIAL. Becomes primary UPDATED after commit | B remains primary through A's trial, becomes inactive FAILED on commit | App checks the old A slot is neither running nor primary and calls clean. `:404–415,1025–1052` allow the inactive FAILED slot to be erased and moved to READY. `:805–843` permit start from READY. B's retained commit marker lets the adapter identify B during the next trial. |
+| Third update, same major, e.g. 1.3.0.0 | Remains primary through B's trial, then becomes inactive FAILED | Clean to READY, then update, trial and commit into B | Same checks with physical roles reversed. Neither the previous primary's RAM bookkeeping nor its persisted trailer prevents clean when the boot report places the newer committed primary in the other slot. |
+
+## Memory and scale
+
+HSM and DMA-facing memory is in DMEM. The HSM wrapper supplies aligned input and output bounce arrays for PSRAM, flash, unaligned or in-place inputs. The SysConfig HSM bounce sizes are zero. HSM firmware is already started by the TI boot chain when its clocks are enabled. The SDK app-side init queries it through the mailbox. A failed init or null AES handle prints `SIV HSM FAIL reason=hsm_init`, `aesctr_open` or `aescmac_open`.
+
+The Toolbox OTA map places the two physical vendor slots at `0x1dd000` and `0x2ee000`, each 1,118,208 bytes. PSA maps signed file offset 20 to slot offset 4,096, giving a 1,114,132-byte signed-file budget. `build/siv/<version>/memory.json` audits both slot sizes and the linker regions.
+
+| Build | Signed image | Slot headroom | Linked flash including 8 KiB reservation | DMEM | CRAM | DTCM | PSRAM |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `1.0.0.0` | 82,492 B | 1,031,640 B | 84,260 B | 140,710 B | 2,264 B | 0 B | 2,113,536 B |
-| `1.1.0.0` | 82,492 B | 1,031,640 B | 84,260 B | 140,710 B | 2,264 B | 0 B | 2,113,536 B |
+| SIV1 baseline 1.0.0.0 | 82,492 B | 1,031,640 B | 84,260 B | 140,710 B | 2,264 B | 0 B | 2,113,536 B |
+| SIV2 1.0.0.0, 1.1.0.0, 1.2.0.0 | 78,988 B | 1,035,144 B | 80,756 B | 141,704 B | 2,264 B | 0 B | 16,384 B |
+| SIV2 delta | −3,536 B | +3,536 B | −3,536 B | +994 B | 0 B | 0 B | −2,097,152 B |
 
-Both maps place the 32,904-byte HSM workspace at `0x280175d4` and the 49,152-byte app and benchmark workspace at `0x28000db0`. PSRAM holds the 2 MiB upload buffer at `0x60001000` and a separate 16 KiB benchmark source at `0x60201000`.
+The map places the 17,420-byte update section at `0x2801b660` in DMEM, covering one 16,384-byte chunk and one 1,036-byte frame. The tag, header, counters and update state are small fixed stack objects in DMEM. The reusable HSM workspace is 32,904 bytes at `0x2800b5d8`. The only PSRAM allocation is the 16,384-byte benchmark source at `0x60001000`. The audit checks both placement and its owning object.
 
-| Result | Offline evidence | Board #2X |
+For a 16 MB target the Toolbox-generated map determines the approximately 6.7 MB per vendor slot. The file format, UART and HSM workspaces, and PSA metadata bytes per slot stay constant. Raising slot capacity changes the available image length and worst-case erase latency. At 115,200 baud, 8N1, the 16 KiB setting uses seventeen 1,036-byte frames per full chunk. Including the ACK line, expect about 95 seconds per decimal MB on the wire before host scheduling, crypto, and flash. A 6.7 MB transfer is roughly 11 minutes of wire time. A larger-slot UART build must lengthen the boundary deadlines from the new erase budget. A faster transport needs equivalent backpressure or independently bounded buffering through masked flash operations, ordered authenticated records, and a repeatable acknowledgement after lost replies.
+
+| Check | Offline | Board #2X |
 |---|---|---|
-| SIV vectors, stream splits, container and PSA failure injection | Host tests | board pending |
-| Signed image fit and DMEM/PSRAM placement | Build map and signed-image audit | board pending |
-| CMAC, CTR and SIV at 256–16,384 byte chunks from DMEM and PSRAM | 48 bench configurations, 256 KiB each | board pending |
-| UART retry, staged verification, install, trial rejection and fault recovery | Fake sender and PSA tests | board pending |
-
-`BENCH` processes sixteen 16-KiB messages per configuration. `busy_ms` is the elapsed FreeRTOS time in the sole runnable polling task, including any interrupt time. PSRAM timings include the CPU copy. `KAT` includes Appendix A.1/A.2, independent AD reference vectors, cross-backend round trips, interleaved operations, tampering, and restart after abort.
-
-Open items are the external file layout and AD contract, production key provisioning, HSM key storage, transport, and TI confirmation of a fuse-safe permanent OTA commit path.
+| RFC vectors, chunk binding, fault injection and redo | Host tests | board pending |
+| Constant buffer over a 6.7 MB image | Host software engine and fake FWU byte comparison | board pending |
+| All three chunk sizes on signed 1.1.0.0 | File round trips | board pending |
+| HSM timing, UART/flash timing and retransmission | Build map and fake transport | board pending |
+| Commit, fuse comparison and successive slot reuse | Generated source trace | board pending |

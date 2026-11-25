@@ -1,6 +1,5 @@
 #include "siv_app.h"
 #include "siv_hsm.h"
-#include "siv_install.h"
 #include "siv_soft.h"
 #include "siv_vectors.h"
 
@@ -46,21 +45,29 @@ static int siv_kat_tamper(const siv_backend *b)
 {
     uint8_t image[128] = {0};
     const size_t n = 47;
-    const size_t header = siv_container_header(image, sizeof(image), n, "1.0.0.0");
+    const size_t header = SIV_HEADER_BYTES;
     const size_t total = header + SIV_BLOCK + n;
-    siv_container c;
-    if (!header || siv_container_parse(&c, image, total) ||
-        siv_encrypt(b, siv_demo_key, c.ad, c.ad_len, c.ad_count, image + header + SIV_BLOCK,
+    uint8_t file_id[SIV_BLOCK] = {0}, position[8];
+    siv_container_ad(position, 0, 1);
+    const uint8_t *ad[] = {image, position};
+    const size_t lens[] = {header, sizeof(position)};
+    if (siv_container_header(image, (uint32_t)n, 4096, (siv_version){1, 0, 0, 0}, file_id) ||
+        siv_encrypt(b, siv_demo_key, ad, lens, 2, image + header + SIV_BLOCK,
                     image + header + SIV_BLOCK, n, image + header)) {
         return SIV_ERROR;
     }
-    if (siv_container_parse(&c, image, total - 1)) {
-        const size_t offsets[] = {6, header - 1, header, header + SIV_BLOCK};
+    siv_container c;
+    if (siv_container_parse(&c, image, header, total - 1)) {
+        const size_t offsets[] = {6, 32, header, header + SIV_BLOCK};
         for (size_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
             image[offsets[i]] ^= 1;
-            int malformed = siv_container_parse(&c, image, total);
-            const char *why = malformed ? "container" :
-                siv_install(&c, b, siv_demo_key, siv_app_work, SIV_WORK_CHUNK, NULL, NULL);
+            siv_update update = {0};
+            const char *why = siv_update_begin(&update, image, header, total, b, siv_demo_key,
+                                               siv_app_work, SIV_WORK_CHUNK, NULL);
+            if (!why) {
+                memcpy(siv_app_work, image + header + SIV_BLOCK, n);
+                why = siv_update_chunk(&update, 0, image + header, siv_app_work, n);
+            }
             image[offsets[i]] ^= 1;
             if (!why || strcmp(why, i == 0 ? "container" : "tag")) {
                 return SIV_ERROR;

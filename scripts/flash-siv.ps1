@@ -32,14 +32,8 @@ try {
             throw "Expected an artifact from scripts/build-siv.ps1: $path"
         }
     }
-    $action = Get-Content -LiteralPath (Join-Path $build 'syscfg/action_request_extra.txt')
-    $safe = @('activation_type=sdk_example_key', 'fuse_programming_instruction_update=false',
-              'flash_factory_reset=false', 'protected_storage=false', 'tbl_image_rollback_enabled=false',
-              'wsoc_image_rollback_enabled=false', 'vendor_image_rollback_enabled=false',
-              'vendor_bl3_rollback_enabled=false')
-    foreach ($entry in $safe) {
-        if ($entry -cnotin $action) { throw "Unsafe ActionReq setting: $entry is missing" }
-    }
+    & python -B (Join-Path $repo 'firmware/siv_demo/audit_build.py') $build $Version --policy-only
+    if ($LASTEXITCODE) { throw 'Unsafe generated programming policy.' }
     $subcommand = if ($Debug) { 'programming_and_debug' } else { 'programming' }
     $arguments = @('programmer', '-i', 'XDS110', '-param1', $Serial, $subcommand, '--tool_settings', $settings)
     if ($Debug) {

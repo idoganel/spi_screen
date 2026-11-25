@@ -40,6 +40,7 @@ SECTIONS
     .ramVecs : > CRAM, type = NOLOAD, ALIGN(512)
     .TI.ramfunc : {} load=FLASH, run=CRAM, table(BINIT)
     .internalRAM.siv_hsm : {} > DRAM, ALIGN(4)
+    .internalRAM.siv_update : {} > DRAM, ALIGN(4)
     .internalRAM.siv_work : {} > DRAM, ALIGN(4)
     .internalRAM : {} > DRAM, ALIGN(4)
     .internalRAM.bss : { *(.internalRAM.bss*) *(.bss.AESCTRXXF3_objects) *(.bss.AESCMACXXF3_objects) } > DRAM, ALIGN(4)

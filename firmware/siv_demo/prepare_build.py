@@ -15,29 +15,64 @@ def fwu(source):
     source = replace(source, '#include "osi_kernel.h"\n#include "PowerWFF3.h"',
                      '#include <string.h>\n#include "PowerWFF3.h"\n'
                      '#define os_memcpy memcpy\n#define os_memset memset\n#define os_memcmp memcmp\n'
-                     'typedef uint8_t uint8;\ntypedef uint32_t uint32;')
+                     'typedef uint8_t uint8;\ntypedef uint32_t uint32;\n'
+                     'static bool siv_fwu_reconciling;')
     source = replace(source, 'for (component = 0; component < MAX_COMPONENT_ID; component+=2 )',
                      'for (component = Vendor_Image_Slot_1; component <= Vendor_Image_Slot_1; component+=2 )')
     vendor = 'component == Vendor_Image_Slot_1 || component == Vendor_Image_Slot_2'
     for kind in ('multiple_state', 'state'):
         arg = 'states' if kind == 'multiple_state' else 'state'
         signature = f'psa_status_t write_component_{kind}_in_flash(psa_fwu_component_t component, uint8_t {arg})\n{{'
+        active = (' && state != COMPONENT_FLOW_STATE_RESET_COMMIT' if kind == 'state' else '')
         source = replace(source, signature, signature + f'\n    if (!({vendor}))\n'
                          '        return PSA_ERROR_NOT_PERMITTED;\n'
-                         '    if (IS_COMPONENT_ID_PRIMARY(component))\n'
-                         '        return PSA_SUCCESS; /* Keep primary bookkeeping in RAM. */')
-    # The prior active image can still have an erased state word because this
-    # demo keeps primary metadata in RAM. Do not mistake it for a candidate.
-    old = '        gImageStore[component].ComponentInfo.impl.GPE_state = GPE_STAGED;\n        state ='
-    source = replace(source, old,
-                     '        if (readReportStatus != READ_STATUS_NO_OTA)\n'
-                     '        {\n'
-                     '            if (flow_check(component ^ 1, PSA_FWU_TRIAL))\n'
-                     '                gImageStore[component].ComponentInfo.state = PSA_FWU_UPDATED;\n'
-                     '            else\n'
-                     '                update_ComponentInfo(component, PSA_FWU_FAILED, PSA_SUCCESS);\n'
-                     '            return;\n'
-                     '        }\n' + old)
+                         '    if (siv_fwu_reconciling || IS_COMPONENT_ID_PRIMARY(component) ||\n'
+                         f'        (IS_COMPONENT_ID_ACTIVE(component){active}))\n'
+                         '        return PSA_SUCCESS; /* Reconcile and reject a trial in RAM. */')
+    # Keep the stock trailer at commit time. Until then, even TRIAL is RAM-only.
+    source = replace(source, '    uint32_t flow_state = (0xFFFFFFFF & ~(1 << state));',
+                     '    uint32_t flow_state = (0xFFFFFFFF & ~(1 << state));\n'
+                     '    if (state == COMPONENT_FLOW_STATE_RESET_COMMIT)\n'
+                     '        flow_state &= ~(1u << PSA_FWU_TRIAL);')
+    # A later ordinary boot can still read TRIAL, since primary bookkeeping
+    # skips writing UPDATED. Use both the boot report and the commit marker.
+    source = replace(source, '        if (readStateRetVal == COMPONENT_READ_STATUS_EMPTY)\n        {',
+                     '        if (readStateRetVal == COMPONENT_READ_STATUS_OK &&\n'
+                     '            reset_state == COMPONENT_FLOW_STATE_RESET_COMMIT &&\n'
+                     '            magic_exists == MAGIC_EXISTS && info->error == PSA_SUCCESS &&\n'
+                     '            (flash_state == PSA_FWU_TRIAL || flash_state == PSA_FWU_UPDATED))\n'
+                     '            update_ComponentInfo(component, PSA_FWU_UPDATED, PSA_SUCCESS);\n'
+                     '        if (readStateRetVal == COMPONENT_READ_STATUS_EMPTY)\n        {')
+    # The active boot-report entry was already read. Only a valid trial can
+    # confer primary status on the other slot. On commit/normal boot, that
+    # same old image (including one with an erased trailer) is cleanable.
+    start = source.index('void update_component_loaded_state(psa_fwu_component_t component, uint32_t readReportStatus)\n{')
+    end = source.index('\n}', start) + 2
+    source = source[:start] + '''void update_component_loaded_state(psa_fwu_component_t component, uint32_t readReportStatus)
+{
+    psa_fwu_component_info_t *info = &gImageStore[component].ComponentInfo;
+    int8_t flash_state, reset_state;
+    uint8_t magic = Magic_validation_and_coping_version(component);
+    uint32_t read = read_component_state_from_flash(component, &flash_state, &reset_state);
+    info->impl.running_status = LOADED;
+    info->impl.Primary = NOT_PRIMARY;
+    if (readReportStatus == READ_STATUS_SUCCESS && flow_check(component ^ 1, PSA_FWU_TRIAL) &&
+        magic == MAGIC_EXISTS &&
+        (read == COMPONENT_READ_STATUS_EMPTY ||
+         (read == COMPONENT_READ_STATUS_OK &&
+          (flash_state == PSA_FWU_UPDATED ||
+           (flash_state == PSA_FWU_TRIAL && reset_state == COMPONENT_FLOW_STATE_RESET_COMMIT)))))
+    {
+        info->impl.Primary = PRIMARY;
+        update_ComponentInfo(component, PSA_FWU_UPDATED, PSA_SUCCESS);
+    }
+    else
+    {
+        update_ComponentInfo(component,
+            read == COMPONENT_READ_STATUS_OK && flash_state == PSA_FWU_READY && magic == MAGIC_MISSING ?
+            PSA_FWU_READY : PSA_FWU_FAILED, PSA_SUCCESS);
+    }
+}''' + source[end:]
     # A freshly booted application can be in TRIAL with the other slot still
     # designated primary. Changing component state via the scalar PSA API
     # is only supported on an inactive, non-primary vendor slot.
@@ -50,11 +85,27 @@ def fwu(source):
     if source.count(scan) != 5:
         raise ValueError('SDK changed, recheck all FWU component scans')
     source = source.replace(scan, 'component = Vendor_Image_Slot_1; component <= Vendor_Image_Slot_2;')
+    source = replace(source, '( componentID < MAX_COMPONENT_ID )',
+                     '( (componentID) == Vendor_Image_Slot_1 || (componentID) == Vendor_Image_Slot_2 )')
+    source = replace(source, '        UPDATE_COMPONENT_INFO_AND_RETURN_ERROR(state ,PSA_ERROR_DOES_NOT_EXIST)',
+                     '        return PSA_ERROR_DOES_NOT_EXIST;')
+    scalar_call = 'validation_check(component, gImageStore[component].ComponentInfo.state)'
+    if source.count(scalar_call) != 3:
+        raise ValueError('SDK changed, recheck scalar FWU validation')
+    source = source.replace(scalar_call, 'validation_check(component, PSA_FWU_READY)')
+    source = replace(source, '        UPDATE_COMPONENT_INFO_AND_RETURN_ERROR(PSA_FWU_READY ,retVal)\n'
+                     '    }\n\n    /* Check that this function is called after',
+                     '        return retVal;\n    }\n\n    /* Check that this function is called after')
     # This local is unused in the installed SDK. Do not carry an indeterminate
     # reset-state value out of its flash reader when no reset bit is set.
     source = replace(source, '    uint8_t magic_exists = MAGIC_MISSING;\n\n    if (!isInitialized)',
                      '    if (!isInitialized)')
     source = replace(source, '    uint32_t flow_state;\n', '    uint32_t flow_state;\n    *reset_state = 0;\n')
+    source = replace(source, '        isInitialized = (bool)true;',
+                     '        isInitialized = (bool)true;\n        siv_fwu_reconciling = true;')
+    source = replace(source, '            update_component_loaded_state(loaded_component, readReportStatus);\n        }',
+                     '            update_component_loaded_state(loaded_component, readReportStatus);\n        }\n'
+                     '        siv_fwu_reconciling = false;')
     source = replace(source, '            Create_component_XMEMHandle(loaded_component, readStatus);',
                      '            Create_component_XMEMHandle(loaded_component, readStatus);\n'
                      '            if (!gImageStore[active_component].XMEMhandle ||\n'
@@ -66,12 +117,59 @@ def fwu(source):
                      '    os_memcpy(info, &(gImageStore[component].ComponentInfo),')
     source = replace(source, '    PSA_FWU_SCRATCHPAD_FOR_TYPES  scratchpad = {0};',
                      '    PSA_FWU_SCRATCHPAD_FOR_TYPES  scratchpad = {0};\n'
-                     '    if (Request_type[Vendor_Image] & (OTA_COMMIT_BIT | OTA_COMMIT_AND_PROTECT_BIT))\n'
+                     '    if (Request_type[BL2] || Request_type[WSOC_OR_RFTool] || Request_type[Vendor_BL3] ||\n'
+                     '        (Request_type[Vendor_Image] && Request_type[Vendor_Image] != OTA_VALIDATE_BIT &&\n'
+                     '         Request_type[Vendor_Image] != OTA_COMMIT_AND_PROTECT_BIT))\n'
                      '        return PSA_ERROR_NOT_PERMITTED;')
+    for field, kind in (('BL2', 'BL2'), ('WSOC_OR_RFTOOL', 'WSOC_OR_RFTool'), ('VENDOR_BL3', 'Vendor_BL3')):
+        source = replace(source, f'    scratchpad.FIELD.{field} = Request_type[{kind}];\n', '')
     source = replace(source, '                write_component_state_in_flash(component, COMPONENT_FLOW_STATE_RESET_VALIDATE);',
+                     '                if (IS_COMPONENT_ID_ACTIVE(component) || !flow_check(component, PSA_FWU_STAGED))\n'
+                     '                    continue;\n'
                      '                psa_status_t rc = write_component_state_in_flash(component, COMPONENT_FLOW_STATE_RESET_VALIDATE);\n'
                      '                if (rc != PSA_SUCCESS)\n'
                      '                    return rc;')
+    source = replace(source, '                write_component_state_in_flash(component, COMPONENT_FLOW_STATE_RESET_COMMIT);',
+                     '                if (!IS_COMPONENT_ID_ACTIVE(component) || !flow_check(component, PSA_FWU_TRIAL))\n'
+                     '                    continue;\n'
+                     '                psa_status_t rc = write_component_state_in_flash(component, COMPONENT_FLOW_STATE_RESET_COMMIT);\n'
+                     '                if (rc != PSA_SUCCESS)\n'
+                     '                    return rc;')
+    source = replace(source, '            if (flow_check(component, PSA_FWU_TRIAL))\n            {\n                Request_type',
+                     '            if (IS_COMPONENT_ID_ACTIVE(component) && flow_check(component, PSA_FWU_TRIAL))\n'
+                     '            {\n                Request_type')
+    # Check SDK trailer writes before returning success. In particular, a
+    # partial start must remain cleanable, and a failed stage cannot reboot.
+    source = replace(source, 'void         update_ComponentInfo(', 'psa_status_t update_ComponentInfo(')
+    source = replace(source, 'void update_ComponentInfo(', 'psa_status_t update_ComponentInfo(')
+    source = replace(source, 'update_ComponentInfo(component, state, error); \\\n'
+                     '                                                                    return error;',
+                     'return update_ComponentInfo(component, state, error);')
+    source = replace(source, '        gImageStore[component].ComponentInfo.state = state;\n'
+                     '        write_component_state_in_flash(component, state);',
+                     '        error = write_component_state_in_flash(component, state);\n'
+                     '        if (error != PSA_SUCCESS)\n'
+                     '        {\n'
+                     '            gImageStore[component].ComponentInfo.error = error;\n'
+                     '            return error;\n'
+                     '        }\n'
+                     '        gImageStore[component].ComponentInfo.state = state;')
+    source = replace(source, '        update_ComponentGPEState(component, state);\n    }\n    return;',
+                     '        update_ComponentGPEState(component, state);\n    }\n    return error;')
+    source = replace(source, '    write_component_state_in_flash(component, PSA_FWU_WRITING);\n    for (Index',
+                     '    gImageStore[component].ComponentInfo.state = PSA_FWU_WRITING;\n'
+                     '    retVal = update_ComponentInfo(component, PSA_FWU_WRITING, PSA_SUCCESS);\n'
+                     '    if (retVal != PSA_SUCCESS)\n        return retVal;\n'
+                     '    for (Index')
+    source = replace(source, '                update_ComponentInfo(component, PSA_FWU_STAGED, PSA_SUCCESS);',
+                     '                psa_status_t rc = update_ComponentInfo(component, PSA_FWU_STAGED, PSA_SUCCESS);\n'
+                     '                if (rc != PSA_SUCCESS)\n                    return rc;')
+    source = replace(source, '    /* Previous state must be REJECTED or FAILED before cleaning */\n'
+                     '    if ( (!flow_check(component, PSA_FWU_UPDATED)) && \n'
+                     '         (!flow_check(component, PSA_FWU_FAILED)) )',
+                     '    /* Also erase if cancel failed after a partial write. */\n'
+                     '    if (!flow_check(component, PSA_FWU_UPDATED) && !flow_check(component, PSA_FWU_FAILED) &&\n'
+                     '        !flow_check(component, PSA_FWU_WRITING) && !flow_check(component, PSA_FWU_CANDIDATE))')
     source = replace(source, '    Power_reset();',
                      '    extern void siv_app_rebooting(void);\n    siv_app_rebooting();\n    Power_reset();')
     return source

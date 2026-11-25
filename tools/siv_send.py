@@ -1,20 +1,23 @@
-"""Upload a SIV1 file to the demo console using acknowledged CRC32 frames."""
+"""Stream SIV2 to the demo over a stop-and-wait UART link."""
 
 import argparse
+import os
 import struct
 import sys
 import time
 import zlib
 from pathlib import Path
 
-from siv_pack import MAX_SIZE, read_bounded
+from siv_pack import BLOCK, read_container, read_exact
 
-CHUNK = 1024
+PAYLOAD = 1024
 BAUD = 115200
+FRAME_TIMEOUT = 1.0
+BOUNDARY_TIMEOUT = 180.0
 
 
 def packet(sequence, data):
-    frame = struct.pack('<2sIH', b'SV', sequence, len(data)) + data.ljust(CHUNK, b'\0')
+    frame = struct.pack('<2sIH', b'SV', sequence, len(data)) + data.ljust(PAYLOAD, b'\0')
     return frame + struct.pack('<I', zlib.crc32(frame))
 
 
@@ -24,7 +27,7 @@ def write_all(port, data):
     port.flush()
 
 
-def response(port, prefixes, timeout, report=None):
+def response(port, prefixes, timeout, report):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         line = port.readline().decode('ascii', errors='replace').strip()
@@ -35,44 +38,75 @@ def response(port, prefixes, timeout, report=None):
     return None
 
 
-def command_result(port, name, timeout, report=None):
-    prefix = f'SIV {name} '
-    line = response(port, (prefix + 'OK', prefix + 'FAIL '), timeout, report)
-    if line is None:
-        raise RuntimeError(f'{name} result timed out')
-    if line != prefix + 'OK':
-        raise RuntimeError(line)
-    return line
-
-
-def upload(port, data, timeout=1.0, corrupt_chunk=None):
-    if not 32 <= len(data) <= MAX_SIZE:
-        raise ValueError('invalid upload size')
-    write_all(port, f'SIV LOAD {len(data)} {zlib.crc32(data):08x}\n'.encode('ascii'))
-    ready = response(port, ('SIV LOAD READY', 'SIV LOAD FAIL '), 3 * timeout)
-    if ready != 'SIV LOAD READY':
-        raise RuntimeError(ready or 'LOAD readiness timed out')
-    sequence = 0
-    for offset in range(0, len(data), CHUNK):
-        frame = packet(sequence, data[offset:offset + CHUNK])
-        for attempt in range(8):
-            wire = frame
-            if sequence == corrupt_chunk and attempt == 0:
-                wire = frame[:-1] + bytes([frame[-1] ^ 1])
-            write_all(port, wire)
-            line = response(port, ('SIV LOAD ACK ', 'SIV LOAD FAIL '), timeout)
+def frame_exchange(port, seq, data, timeout, report, corrupt=False, terminal=False):
+    frame = packet(seq, data)
+    for attempt in range(8):
+        wire = frame[:-1] + bytes([frame[-1] ^ 1]) if corrupt and not attempt else frame
+        write_all(port, wire)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            line = response(port, ('SIV UPDATE ACK ', 'SIV UPDATE FAIL ', 'SIV UPDATE OK'),
+                            deadline - time.monotonic(), report)
             if line is None:
-                continue
-            if line.startswith('SIV LOAD FAIL '):
-                raise RuntimeError(line)
-            ack, status = map(int, line.split()[3:])
-            if (ack == sequence and status == 0) or (ack == sequence + 1 and status == 2):
                 break
-        else:
-            raise RuntimeError(f'chunk {sequence} retry limit')
-        sequence += 1
-    write_all(port, packet(sequence, b''))
-    return command_result(port, 'LOAD', 3 * timeout)
+            if line.startswith('SIV UPDATE FAIL '):
+                raise RuntimeError(line)
+            if terminal and line == 'SIV UPDATE OK':
+                return
+            if not line.startswith('SIV UPDATE ACK '):
+                continue
+            fields = line.split()
+            if len(fields) != 5 or not fields[3].isdecimal() or not fields[4].isdecimal():
+                continue
+            ack, status = map(int, fields[3:])
+            if not terminal and ((ack, status) == (seq, 0) or (ack, status) == (seq + 1, 3)):
+                return
+            if ack == seq and status in (1, 2):
+                break
+            # A late duplicate ACK for the prior frame is harmless.
+    raise RuntimeError(f'frame {seq} retry limit')
+
+
+def command(handle, container, mode):
+    return f'SIV UPDATE {mode} {os.fstat(handle.fileno()).st_size} {zlib.crc32(container.header):08x}'
+
+
+def validate_options(container, corrupt_chunk, stop_after):
+    if corrupt_chunk is not None and not 0 <= corrupt_chunk < container.count:
+        raise ValueError('--corrupt-chunk is a zero-based chunk index')
+    if stop_after is not None and not 1 <= stop_after <= container.count:
+        raise ValueError('--stop-after is the number of chunks to send before stopping')
+
+
+def upload(port, handle, mode, *, timeout=FRAME_TIMEOUT, boundary_timeout=BOUNDARY_TIMEOUT,
+           corrupt_chunk=None, stop_after=None, report=None):
+    container = read_container(handle)
+    validate_options(container, corrupt_chunk, stop_after)
+    write_all(port, (command(handle, container, mode) + '\n').encode('ascii'))
+    ready = response(port, ('SIV UPDATE READY', 'SIV UPDATE FAIL '), 3 * timeout, report)
+    if ready != 'SIV UPDATE READY':
+        raise RuntimeError(ready or 'UPDATE readiness timed out')
+    frame_exchange(port, 0, container.header, boundary_timeout, report)
+    sequence = 1
+    for index in range(container.count):
+        remaining = BLOCK + container.length(index)
+        first = True
+        while remaining:
+            length = min(PAYLOAD, remaining)
+            data = read_exact(handle, length)
+            remaining -= length
+            frame_exchange(port, sequence, data, timeout if remaining else boundary_timeout, report,
+                           corrupt=first and index == corrupt_chunk)
+            first = False
+            sequence += 1
+        if report:
+            report(f'SIV SEND chunk={index + 1}/{container.count} bytes={min(container.size, (index + 1) * container.chunk)}')
+        if index + 1 == stop_after:
+            return f'SIV SEND STOPPED chunks={stop_after}'
+    if handle.read(1):
+        raise ValueError('input grew during transfer')
+    frame_exchange(port, sequence, b'', boundary_timeout, report, terminal=True)
+    return 'SIV UPDATE OK'
 
 
 def main():
@@ -80,26 +114,29 @@ def main():
     parser.add_argument('container', type=Path)
     parser.add_argument('--port')
     parser.add_argument('--dry-run', action='store_true')
-    parser.add_argument('--verify', action='store_true')
-    parser.add_argument('--install', action='store_true')
-    parser.add_argument('--corrupt-chunk', type=int)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument('--verify', dest='mode', action='store_const', const='VERIFY')
+    modes.add_argument('--install', dest='mode', action='store_const', const='INSTALL')
+    parser.add_argument('--corrupt-chunk', type=int, help='corrupt the first frame CRC once (zero-based chunk index)')
+    parser.add_argument('--stop-after', type=int, metavar='CHUNKS', help='disconnect after this many chunks')
     args = parser.parse_args()
-    data = read_bounded(args.container)
-    if not 32 <= len(data) <= MAX_SIZE:
-        raise ValueError('invalid upload size')
-    if args.dry_run:
-        print(f'SIV LOAD {len(data)} {zlib.crc32(data):08x}')
-        print(f'baud={BAUD} chunks={(len(data) + CHUNK - 1) // CHUNK} verify={args.verify} install={args.install}')
-        return
-    if not args.port:
+    if not args.dry_run and not args.port:
         parser.error('--port is required unless --dry-run is given')
-    import serial
-    with serial.Serial(args.port, BAUD, timeout=0.1, write_timeout=3) as port:
-        print(upload(port, data, corrupt_chunk=args.corrupt_chunk))
-        for enabled, name, timeout in ((args.verify, 'VERIFY', 120), (args.install, 'INSTALL', 180)):
-            if enabled:
-                write_all(port, f'SIV {name}\n'.encode('ascii'))
-                print(command_result(port, name, timeout, lambda line: print(line, flush=True)))
+    with args.container.open('rb') as handle:
+        c = read_container(handle)
+        validate_options(c, args.corrupt_chunk, args.stop_after)
+        if args.dry_run:
+            print(command(handle, c, args.mode))
+            full, tail = divmod(c.size - 1, c.chunk)
+            full_frames = (c.chunk + BLOCK + PAYLOAD - 1) // PAYLOAD
+            frames = 2 + full * full_frames + (tail + 1 + BLOCK + PAYLOAD - 1) // PAYLOAD
+            print(f'baud={BAUD} chunks={c.count} chunk_bytes={c.chunk} frames={frames}')
+            return
+        import serial
+        handle.seek(0)
+        with serial.Serial(args.port, BAUD, timeout=0.1, write_timeout=3) as port:
+            print(upload(port, handle, args.mode, corrupt_chunk=args.corrupt_chunk,
+                         stop_after=args.stop_after, report=lambda line: print(line, flush=True)))
 
 
 if __name__ == '__main__':

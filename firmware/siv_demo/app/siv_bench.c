@@ -58,6 +58,37 @@ static int siv_bench_run(const siv_backend *b, siv_bench_mode mode, const uint8_
     return SIV_OK;
 }
 
+static int siv_bench_chunks(const siv_backend *b, const siv_backend *soft, uint32_t chunk)
+{
+    uint8_t header[SIV_HEADER_BYTES], file_id[SIV_BLOCK] = {0}, tag[SIV_BLOCK], position[8];
+    uint32_t count = SIV_BENCH_BYTES / chunk;
+    if (siv_container_header(header, SIV_BENCH_BYTES, chunk, (siv_version){1, 0, 0, 0}, file_id)) {
+        return SIV_ERROR;
+    }
+    const uint8_t *ad[] = {header, position};
+    const size_t lens[] = {sizeof(header), sizeof(position)};
+    uint32_t us = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        siv_container_ad(position, i, count);
+        if (siv_encrypt(soft, siv_demo_key, ad, lens, 2, siv_bench_dmem, siv_app_work, chunk, tag)) {
+            return SIV_ERROR;
+        }
+        uint32_t begin = siv_app_time_us();
+        if (siv_update_open(b, siv_demo_key, header, i, count, tag, siv_app_work, chunk)) {
+            return SIV_ERROR;
+        }
+        us += siv_app_time_us() - begin;
+        if (memcmp(siv_app_work, siv_bench_dmem, chunk)) {
+            return SIV_ERROR;
+        }
+        siv_wipe(siv_app_work, chunk);
+    }
+    siv_app_print("SIV DATA backend=%s mode=siv2 src=dmem chunk=%lu chunks=%lu us_per_chunk=%lu\r\n",
+                  b == soft ? "software" : "hsm", (unsigned long)chunk, (unsigned long)count,
+                  (unsigned long)(us / count));
+    return SIV_OK;
+}
+
 const char *siv_app_bench(void)
 {
     static const size_t chunks[] = {256, 1024, 4096, 16384};
@@ -68,11 +99,18 @@ const char *siv_app_bench(void)
     if (siv_hsm_error()) {
         return siv_hsm_error();
     }
+    for (size_t i = 0; i < sizeof(siv_bench_dmem); ++i) {
+        siv_bench_dmem[i] = (uint8_t)(i ^ (i >> 7));
+    }
+    for (unsigned impl = 0; impl < 2; ++impl) {
+        for (uint32_t chunk = 4096; chunk <= SIV_WORK_CHUNK; chunk *= 2) {
+            if (siv_bench_chunks(backends[impl], &soft, chunk)) {
+                return "bench_chunk_crypto";
+            }
+        }
+    }
     for (unsigned mode = SIV_BENCH_CMAC; mode <= SIV_BENCH_SIV; ++mode) {
         uint8_t tag[SIV_BLOCK] = {0};
-        for (size_t i = 0; i < sizeof(siv_bench_dmem); ++i) {
-            siv_bench_dmem[i] = (uint8_t)(i ^ (i >> 7));
-        }
         if (mode == SIV_BENCH_SIV && siv_encrypt(&soft, siv_demo_key, NULL, NULL, 0, siv_bench_dmem,
                                                 siv_bench_dmem, sizeof(siv_bench_dmem), tag)) {
             return "bench_prepare";
