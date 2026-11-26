@@ -156,4 +156,21 @@ Board #2X, XDS110 `LS4205DO`, console COM17. Two separate causes behind day 1's 
 | Install of a container with chunk 1 `C` flipped | `SIV UPDATE FAIL reason=tag` after 1 chunk (`start_ms=6844`); cancel+clean left slot 5 `READY` |
 | Good install again | PASS, `start_ms=0` (slot already clean), slot 5 `STAGED`; `SIV REJECT` → `no_trial` (reject applies to trials only) |
 
-Not done: `SIV ACCEPT` with the fuse comparison, reset-button rollback, power loss during install, host interruption, the remaining negative cases. Board left on 0.1.0.0 with 0.2.0.0 staged (no reboot requested).
+### Accept, both slots, fuses, negative cases
+
+| Check | Result |
+|---|---|
+| `get_fuse_data` before accept (`build/siv/fuses-before-accept.txt`) | all 22 rollback lines 0 |
+| Fuse read resets the board while 0.2.0.0 is `STAGED` | slot 5 becomes `FAILED` (staged image dropped, as TI documents) |
+| Reinstall 0.2.0.0, `SIV REBOOT`, `SIV ACCEPT`, `SIV REBOOT` | `SIV BOOT version=0.2.0.0`; slot 5 `UPDATED` primary running, slot 4 `FAILED` |
+| `get_fuse_data` after accept | **all 231 table lines identical** to the baseline |
+| Reset (by the fuse read) | 0.2.0.0 still primary |
+| 0.3.0.0 into old slot 4: install (`start_ms=6895`), trial, accept, reboot | slot 4 `UPDATED` primary running 0.3.0.0, slot 5 `FAILED`; fuse tables identical again (`fuses-after-accept-2.txt`) |
+| `--verify --corrupt-chunk 0` (0.4.0.0) | recovered, `SIV UPDATE OK` |
+| bad-first, bad-header, reordered (install) | `reason=tag`, `chunks=0 start_ms=0`, nothing staged |
+| bad-later, spliced (chunk 1 from a second encryption) | `reason=tag` after 1 chunk, cancel+clean, slot 5 `READY` |
+| truncated, no-final, duplicate, extended | host parser refuses (`invalid SIV2 header or file size`) |
+| header version 0.4.0.1 / cross-major 1.0.0.0 / older 0.2.0.0 | `ad_version` / `otp_major` / `downgrade`, before start |
+| `--stop-after 1` | board `reason=timeout` at 191.7 s (`uart_ms=186639`), slot 5 `READY`, 0.3.0.0 primary, no reboot pending |
+
+Not done (need the owner at the board): reset button during a trial, power cycle of the committed image, power loss during install. Board left on 0.3.0.0 (slot 4 primary), SIV flash map; the product image needs `full_flash_erase` (no `--enable_ota`) before `scripts/flash.ps1`.
