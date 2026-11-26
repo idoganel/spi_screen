@@ -532,3 +532,25 @@ no code depends on it.
   version at link time, as #7 and #8 replace other SDK calls.
 - **Upgrade check:** whether a new SDK implements `os_get_random` with the HSM.
 - **Where:** nowhere in our code.
+
+## 19. Toolbox programming leaves stale slots when the flash layout changes (board-confirmed)
+
+- **SDK behaviour:** Toolbox `programming` writes only the images in `tool_settings.json` (primary TBL, WSOC, vendor image, boot sector). It doesn't erase the slot-2 regions an OTA layout declares. The non-OTA product layout puts the **primary WSOC at `0x068FFC`**. The OTA layout (TI's default, `memory.ota = true`) declares the **secondary BL2 (TBL) slot at `0x068FFC`**, the secondary WSOC at `0x140FFC` and vendor slot 2 at `0x2EEFFC` (decoded from both `boot_sector_image.bin` files, 2026-11-27).
+- **Effect:** after the product image, a plainly flashed OTA image never reaches `main` (DTCM breadcrumbs untouched, while the same breadcrumbs survive a debug restart after a working run). Presumably the boot chain takes the old WSOC container at `0x068FFC` for a second BL2. A debug start (`programming_and_debug`) loads TI's debug image instead and runs the app, which hid the problem on board day 1.
+- **We do:** `simplelink-wifi-toolbox.exe programmer -i XDS110 -param1 LS4205DO full_flash_erase --flash_type IS25WJ032F --enable_ota --activation_type sdk_example_key --psram_type STACKED_PSRAM_AP_8M` once, before the first flash after a layout change (product ↔ SIV demo, in either direction). After that, 0.0.3.0, 0.1.0.0 and 0.2.0.0 boot plainly. The erase touches no fuses; all rollback counters still read 0.
+- **Upgrade check:** whether a later Toolbox erases undeclared slots on `programming`, or warns about a layout change.
+- **Where:** `docs/tasks/SIV2-board-handoff.md` step 1; results in `docs/board-day1-results.md` (day 2).
+
+## 20. BL2 refuses vendor images with major version ≠ 0 (rollback off, fuses 0)
+
+- **SDK behaviour:** with `vendor_image_rollback_enabled = false` and all rollback fuses at 0, an image with version 1.0.0.0 doesn't boot, even on freshly erased flash, and its `-Debug` flash is never acknowledged. 0.x.y.z images built from the same source boot. TI says the vendor image major version drives the vendor rollback fuse (`otp_fuses.rst.txt`, "Fuses For Rollback Protection"). Why major 1 is refused with rollback off isn't documented. The generated `flash_disc_param_ext_mem.json` holds `main_code_region_vendor_image_major = 0` (meaning unknown).
+- **We do:** the SIV demo stays at major 0 (0.1.0.0 → 0.2.0.0 …). `get_fuse_data` after the 1.0.0.0 attempt still shows every rollback counter at 0 (`build/siv/fuses-after-1.0.0.0.txt`).
+- **Cost:** a product major-version bump needs TI's answer first. The SIV same-major accept test is unaffected.
+- **Upgrade check:** ask TI what BL2 compares the major against when rollback protection is off.
+
+## 21. UART2 timeouts are ClockP ticks of 1 µs, not RTOS ticks
+
+- **SDK behaviour:** `UART2_readTimeout()` takes ClockP ticks. On this SDK `ClockP_getSystemTickPeriod()` returns 1 (µs) while the FreeRTOS tick is 1 ms. Measured on the board: `vTaskDelay(1000)` took 999 ms, and a `UART2_readTimeout(..., 1000)` returned `UART2_STATUS_ETIMEOUT` after 1.02 ms.
+- **Effect:** the SIV demo passed `pdMS_TO_TICKS()` values, so every UART wait was 1,000× too short (15 s first-frame wait = 15 ms). `SIV UPDATE` failed on frame 0 with `reason=timeout`.
+- **We do:** `siv_app_read()` takes milliseconds and converts them with `ClockP_getSystemTickPeriod()` (`firmware/siv_demo/app/siv_app.c`). The product console uses non-blocking reads and isn't affected. Any new blocking UART2 or SemaphoreP timeout must use ClockP ticks.
+- **Upgrade check:** `ClockP_getSystemTickPeriod()` after an SDK update.

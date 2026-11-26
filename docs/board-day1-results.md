@@ -114,3 +114,46 @@ After the pack uploads and the `wifi-upload` perfrun scenario, the owner reporte
 ## Not done
 
 `ASSET SAVE` of the uploaded pack, `INPUT NAV SHORT` / `INPUT FUNC LONG`, isolated long-press check, boot-to-first-frame time, comparison with `spi_sim --scene app`, loading the demo asset pack, a successful probe session.
+
+## Day 2 (2026-11-27, owner's home PC, COM17): SIV demo boots and updates
+
+Board #2X, XDS110 `LS4205DO`, console COM17. Two separate causes behind day 1's two effects, then the first SIV board run.
+
+### Cause 1: stale flash after a layout change (software-limitations #19)
+
+| Step | Result |
+|---|---|
+| 0.0.2.0, demo code with the product's non-OTA layout (`SIV_DEBUG_NO_OTA=1`), plain flash | PASS: `SIV ECHO`, `SIV INFO version=0.0.2.0 hsm=ready` |
+| 0.0.3.0, OTA layout + DTCM/PSRAM breadcrumbs and CRAM fault handlers (`SIV_DEBUG_CFLAGS=-DSIV_DEBUG_TRACE`), plain flash | silent; Toolbox `debug` (no reprogram) + `tools/ccs_peek.py`: DTCM `0x2000FE00` random, no magic. `main` never ran. |
+| Control: same image started by debug, runs to stage 7, debug restart, peek | DTCM `53495644 00000002 00000007 00000000 ...`, PSRAM copy identical: breadcrumbs survive a debug restart |
+| Boot sectors decoded | non-OTA: WSOC primary `0x068FFC`; OTA: BL2 slot 2 `0x068FFC`, WSOC `0x0CEFFC`/`0x140FFC`, vendor slot 2 `0x2EEFFC` |
+| `full_flash_erase --enable_ota`, then plain flash of the unchanged 0.0.3.0 | PASS: answers `SIV ECHO`/`SIV INFO` |
+
+### Cause 2: major version 1 (software-limitations #20)
+
+| Step | Result |
+|---|---|
+| 1.0.0.0 plain flash over 0.0.3.0 | silent |
+| `full_flash_erase`, 1.0.0.0 plain flash | silent |
+| `get_fuse_data` after that (`build/siv/fuses-after-1.0.0.0.txt`) | every rollback counter 0 (vendor_image 1/2, WSOC, TI BL, vendor SBL), same as the day 1 baseline |
+| 0.1.0.0 plain flash | PASS |
+
+### Third bug: UART timeouts 1,000× too short (software-limitations #21, fixed)
+
+`SIV UPDATE VERIFY` failed on frame 0: `read_status=-13 received=0 uart_ms=14`. `SIV TICK` (debug build): `delay_ticks=1000 delay_us=999065 read_status=-13 read_us=1017 tick_us=1`. Fixed in `siv_app_read()`.
+
+### SIV2 on the board (images 0.1.0.0 → 0.2.0.0, fix included)
+
+| Check | Result |
+|---|---|
+| `SIV STATUS` after flash | slot 4 `UPDATED` running 0.1.0.0, slot 5 `FAILED` (normal on erased flash), `accept=no reason=no_trial` |
+| `SIV KAT` | PASS `kat=rfc_a1,rfc_a2,ad_cases,round_trip,tamper,interleave,abort backends=hsm,software` |
+| `SIV BENCH` siv2 rows (`us_per_chunk`, decrypt+verify incl. both key loads) | HSM 4 KiB 3,509, 8 KiB 4,210, 16 KiB 5,616 (≈2.9 MB/s); software 48,177 / 95,168 / 189,149. 54 DATA lines, `SIV BENCH OK` (full log `build/siv-board-bench.txt`) |
+| `siv_send.py --verify` (79,228 B container, 5 × 16 KiB) | PASS `chunks=5 bytes=79084 uart_ms=7655 crypto_ms=32 flash_ms=0 slowest_ms=6 start_ms=0` (≈97 s/MB on the wire) |
+| `siv_send.py --install` | PASS `uart_ms=7660 crypto_ms=32 flash_ms=6957 slowest_ms=6895 start_ms=6870`; slot 5 `STAGED` |
+| `SIV REBOOT` | `SIV BOOT version=0.2.0.0`; slot 5 `TRIAL` running, slot 4 primary 0.1.0.0, `accept=yes reason=ready` |
+| `SIV REJECT`, `SIV REBOOT` | `SIV BOOT version=0.1.0.0`; slot 4 running, slot 5 `FAILED` |
+| Install of a container with chunk 1 `C` flipped | `SIV UPDATE FAIL reason=tag` after 1 chunk (`start_ms=6844`); cancel+clean left slot 5 `READY` |
+| Good install again | PASS, `start_ms=0` (slot already clean), slot 5 `STAGED`; `SIV REJECT` → `no_trial` (reject applies to trials only) |
+
+Not done: `SIV ACCEPT` with the fuse comparison, reset-button rollback, power loss during install, host interruption, the remaining negative cases. Board left on 0.1.0.0 with 0.2.0.0 staged (no reboot requested).

@@ -28,7 +28,7 @@ CFLAGS := $(ARCH) -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX -DCC35XX \
     -I"$(SDK_SRC)/third_party/freertos/include" \
     -I"$(SDK_SRC)/third_party/freertos/portable/GCC/ARM_CM33_NTZ/non_secure" \
     $(foreach dir,$(OTA_INCLUDES),-I"$(SDK_SRC)/$(dir)") \
-    $(addprefix @,$(wildcard $(CFG)/*.opt))
+    $(addprefix @,$(wildcard $(CFG)/*.opt)) $(SIV_DEBUG_CFLAGS)
 SOURCES := $(wildcard $(SIV_DIR)/app/*.c $(SIV_DIR)/core/*.c $(SIV_DIR)/*.c $(CFG)/*.c) \
     $(BUILD_DIR)/sdk/psa_fwu.c $(BUILD_DIR)/sdk/AESCMACXXF3.c $(SDK_SRC)/$(WIFI)/plat/otfde_driver.c
 OBJECTS := $(addprefix $(BUILD_DIR)/,$(notdir $(SOURCES:.c=.obj)))

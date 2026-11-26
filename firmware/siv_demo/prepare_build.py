@@ -1,5 +1,6 @@
 """Prepare versioned SysConfig and two narrowly adapted SDK sources."""
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -238,8 +239,12 @@ def main():
     if not re.fullmatch(r'(0|[1-9][0-9]{0,9})(\.(0|[1-9][0-9]{0,9})){3}', version) or any(
             int(n) > limit for n, limit in zip(version.split('.'), (255, 255, 65535, 4294967295))):
         raise ValueError('Invalid image version')
-    (build / 'siv_demo.syscfg').write_text(
-        replace((firmware / 'siv_demo.syscfg').read_text(), '@SIV_VERSION@', version), encoding='utf-8')
+    syscfg = replace((firmware / 'siv_demo.syscfg').read_text(), '@SIV_VERSION@', version)
+    if os.environ.get('SIV_DEBUG_NO_OTA') == '1':
+        # Boot bisect only: the product's flash map, so FWU slot 2 does not exist.
+        syscfg = replace(syscfg, 'memory.ota = true;',
+                         'memory.ota = false;\nmemory.vendor_specific_max_size_kb = 1280;')
+    (build / 'siv_demo.syscfg').write_text(syscfg, encoding='utf-8')
     (build / 'sdk').mkdir(exist_ok=True)
     for path, adapt in (('ti/utils/FWU/psa_fwu.c', fwu),
                         ('ti/drivers/aescmac/AESCMACXXF3.c', cmac)):

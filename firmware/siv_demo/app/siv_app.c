@@ -1,4 +1,5 @@
 #include "siv_app.h"
+#include "siv_debug.h"
 #include "siv_hsm.h"
 #include "siv_link.h"
 #include "ti_drivers_config.h"
@@ -9,6 +10,8 @@
 #include <ti/devices/cc35xx/inc/hw_systim.h>
 #include <ti/devices/cc35xx/inc/hw_types.h>
 #include <ti/drivers/Board.h>
+#include <ti/drivers/dpl/ClockP.h>
+#include <ti/drivers/Power.h>
 #include <ti/drivers/UART2.h>
 #include <errno.h>
 #include <stdarg.h>
@@ -50,10 +53,28 @@ void siv_app_rebooting(void)
     vTaskDelay(pdMS_TO_TICKS(30) + 1);
 }
 
-static int siv_app_read(void *p, size_t len, TickType_t timeout)
+#ifdef SIV_DEBUG_TRACE
+static int_fast16_t siv_app_read_status;
+static size_t siv_app_read_received;
+#endif
+
+#define SIV_APP_FOREVER UINT32_MAX
+
+/* UART2 timeouts are ClockP ticks, which are 1 us on this SDK, not RTOS ticks
+ * (measured: a 1000-tick read timed out after 1.02 ms). */
+static int siv_app_read(void *p, size_t len, uint32_t timeout_ms)
 {
-    size_t received;
-    return UART2_readTimeout(siv_app_uart, p, len, &received, timeout) == UART2_STATUS_SUCCESS && received == len;
+    size_t received = 0;
+    uint32_t ticks = timeout_ms == SIV_APP_FOREVER ? UART2_WAIT_FOREVER :
+                     (uint32_t)((uint64_t)timeout_ms * 1000u / ClockP_getSystemTickPeriod());
+    int_fast16_t status = UART2_readTimeout(siv_app_uart, p, len, &received, ticks);
+#ifdef SIV_DEBUG_TRACE
+    if (status != UART2_STATUS_SUCCESS || received != len) {
+        siv_app_read_status = status;
+        siv_app_read_received = received;
+    }
+#endif
+    return status == UART2_STATUS_SUCCESS && received == len;
 }
 
 /* A lost byte leaves the rest of a retransmitted frame on the line. The link
@@ -61,7 +82,7 @@ static int siv_app_read(void *p, size_t len, TickType_t timeout)
 static void siv_app_resync(void)
 {
     uint8_t byte;
-    for (unsigned i = 0; i < 4 * SIV_FRAME_BYTES && siv_app_read(&byte, 1, pdMS_TO_TICKS(50)); ++i) {
+    for (unsigned i = 0; i < 4 * SIV_FRAME_BYTES && siv_app_read(&byte, 1, 50); ++i) {
     }
 }
 
@@ -95,9 +116,9 @@ static const char *siv_app_update(const char *line)
     if (siv_hsm_error()) {
         return siv_hsm_error();
     }
-    const TickType_t short_wait = pdMS_TO_TICKS(15000);
-    const TickType_t boundary_wait = pdMS_TO_TICKS(185000);
-    TickType_t wait = short_wait;
+    const uint32_t short_wait = 15000;
+    const uint32_t boundary_wait = 185000;
+    uint32_t wait = short_wait;
     siv_update update = {0};
     siv_link link = {0};
     siv_fwu_target target = {0};
@@ -114,9 +135,13 @@ static const char *siv_app_update(const char *line)
         int got_frame = siv_app_read(siv_app_frame, 1, wait);
         /* Shorter than the sender's frame timeout, so a short frame is
          * reported before it is sent again. */
-        int complete = got_frame && siv_app_read(siv_app_frame + 1, SIV_FRAME_BYTES - 1, pdMS_TO_TICKS(500));
+        int complete = got_frame && siv_app_read(siv_app_frame + 1, SIV_FRAME_BYTES - 1, 500);
         uart_us += siv_app_time_us() - begin;
         if (!got_frame) {
+#ifdef SIV_DEBUG_TRACE
+            siv_app_print("SIV DATA read_status=%d received=%u\r\n", (int)siv_app_read_status,
+                          (unsigned)siv_app_read_received);
+#endif
             UART2_rxDisable(siv_app_uart);
             reason = siv_update_abort(&update, "timeout");
             UART2_rxEnable(siv_app_uart);
@@ -208,6 +233,24 @@ static const char *siv_app_command(const char *verb, const char *args)
         siv_app_print("SIV DATA echo=%s\r\n", args);
         return NULL;
     }
+#ifdef SIV_DEBUG_TRACE
+    if (!strcmp(verb, "TICK")) {
+        /* Compares the RTOS tick with the hardware microsecond counter. */
+        uint32_t t0 = siv_app_time_us();
+        TickType_t k0 = xTaskGetTickCount();
+        vTaskDelay(1000);
+        uint32_t t1 = siv_app_time_us();
+        TickType_t k1 = xTaskGetTickCount();
+        size_t received = 0;
+        uint8_t byte;
+        int_fast16_t status = UART2_readTimeout(siv_app_uart, &byte, 1, &received, 1000);
+        uint32_t t2 = siv_app_time_us();
+        siv_app_print("SIV DATA delay_ticks=%lu delay_us=%lu read_status=%d read_us=%lu tick_us=%lu\r\n",
+                      (unsigned long)(k1 - k0), (unsigned long)(t1 - t0), (int)status,
+                      (unsigned long)(t2 - t1), (unsigned long)ClockP_getSystemTickPeriod());
+        return NULL;
+    }
+#endif
     if (!strcmp(verb, "UPDATE")) {
         return siv_app_update(args);
     }
@@ -236,17 +279,22 @@ static const char *siv_app_command(const char *verb, const char *args)
 static void siv_app_task(void *arg)
 {
     (void)arg;
+    siv_debug_stage(3);
     UART2_Params uart;
     UART2_Params_init(&uart);
     uart.baudRate = 115200;
     uart.readReturnMode = UART2_ReadReturnMode_FULL;
     siv_app_uart = UART2_open(CONFIG_UART_CONSOLE, &uart);
     if (!siv_app_uart) {
+        siv_debug_stage(9);
         vTaskDelete(NULL);
         return;
     }
+    siv_debug_stage(4);
     siv_app_print("SIV BOOT version=%s build=%s\r\n", SIV_VERSION, SIV_BUILD_ID);
+    siv_debug_stage(5);
     const char *hsm_error = siv_hsm_open();
+    siv_debug_stage(6);
     if (hsm_error) {
         siv_app_print("SIV HSM FAIL reason=%s\r\n", hsm_error);
     } else {
@@ -255,9 +303,10 @@ static void siv_app_task(void *arg)
     char line[96];
     size_t used = 0;
     int invalid = 0;
+    siv_debug_stage(7);
     for (;;) {
         uint8_t byte;
-        if (!siv_app_read(&byte, 1, used || invalid ? pdMS_TO_TICKS(5000) : portMAX_DELAY)) {
+        if (!siv_app_read(&byte, 1, used || invalid ? 5000 : SIV_APP_FOREVER)) {
             if (used || invalid) {
                 siv_app_print("SIV COMMAND FAIL reason=timeout\r\n");
             }
@@ -270,7 +319,7 @@ static void siv_app_task(void *arg)
              * final zero-length frame after the update has returned. */
             siv_app_frame[0] = 'S';
             siv_app_frame[1] = 'V';
-            if (siv_app_read(siv_app_frame + 2, SIV_FRAME_BYTES - 2, pdMS_TO_TICKS(15000)) &&
+            if (siv_app_read(siv_app_frame + 2, SIV_FRAME_BYTES - 2, 15000) &&
                 siv_link_check(&siv_app_terminal, siv_app_frame, 0) == SIV_LINK_DUPLICATE) {
                 siv_app_result("UPDATE", siv_app_terminal_error);
             } else {
@@ -319,7 +368,13 @@ static void siv_app_task(void *arg)
 
 int main(void)
 {
+    siv_debug_begin();
     Board_init();
+    siv_debug_stage(2);
+#ifdef SIV_DEBUG_NO_SLEEP
+    /* Boot bisect only: the product leaves the sleep policy off, the demo does not. */
+    Power_disablePolicy();
+#endif
     if (xTaskCreate(siv_app_task, "siv", 3072, NULL, 1, NULL) == pdPASS) {
         vTaskStartScheduler();
     }

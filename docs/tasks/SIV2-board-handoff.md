@@ -1,5 +1,7 @@
 # SIV2 board handoff
 
+> **Board findings 2026-11-27 (read first):** run `full_flash_erase --enable_ota` once after the product image (software-limitations #19), and use **major version 0** (for example 0.1.0.0 → 0.2.0.0 → 0.3.0.0 instead of 1.0.0.0 → 1.1.0.0 → 1.2.0.0): BL2 doesn't boot major 1 (#20). Results so far: `docs/board-day1-results.md`, Day 2.
+
 Use the already activated example-key board #2X, XDS110 serial `LS4205DO`, and application UART `COM17` at 115200 baud. Close the terminal before each Python serial command or Toolbox operation. The packer needs Python `cryptography` with `AESSIV`. The sender and console require `pyserial`.
 
 **Flashing the demo replaces the normal flash map and erases the asset pack and saved Wi-Fi settings.** Keep the normal signed build and a copy of the pack available before starting.
