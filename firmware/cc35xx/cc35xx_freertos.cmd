@@ -38,15 +38,26 @@
 MEMORY
 {
     FLASH_INT_VEC (RWX) : origin = 0x14000000, length = 0x2400
+#ifdef CC35_OTA_LITE_VENDOR_KIB
+    /* Mem_cfg leaves FLASH_SIZE at the default OTA size when TI slots shrink.
+     * Its app payload size in mem_cfg_extra.txt excludes two GPE sectors. */
+    FLASH (RX) : origin = 0x14002400, length = CC35_OTA_LITE_VENDOR_KIB * 1024 + 0x2000 - 0x2400
+#else
     /* Toolbox 4.3.23 FLASH_SIZE ignores vendor-specific storage (doom #8).
      * Fixed physical app slot 0x245000..0x400000, including 8 KiB prefix. */
     FLASH (RX) : origin = 0x14002400, length = 0x1bb000 - 0x2400
+#endif
     CRAM (RWX) : origin = 0, length = 0x8000
     TCM_DRAM_NON_SECURE (RW) : origin = 0x20000000, length = 0xffff
     CONNECTIVITY_SHARED_MEM (RW) : origin = 0x28000000, length = 0x100
     BOOT_REPORT_SHARED_MEM (RW) : origin = 0x28000100, length = 0xcb0
+#ifdef CC35_OTA_LITE_VENDOR_KIB
+    DRAM (RWX) : origin = 0x28000db0, length = 0x80000 - 0xdb0 - 128
+    LITE_PROFILE_HANDOFF (RW) : origin = 0x2807ff80, length = 128
+#else
     DRAM (RWX) : origin = 0x28000db0, length = 0x80000 - 0xdb0 - 32
     ASSET_HANDOFF (RW) : origin = 0x2807ffe0, length = 32
+#endif
     PSRAM (RW) : origin = 0x60000000, length = build_linker_toolbox_PSRAM_SIZE
     LOG_DATA (R) : origin = 0x90000000, length = 0x40000
     LOG_PTR (R) : origin = 0x94000008, length = 0x40000
@@ -57,6 +68,9 @@ st7789_dmem_begin = start(DRAM);
 st7789_dmem_end = end(DRAM);
 sys_psram_begin = start(PSRAM);
 sys_psram_end = end(PSRAM);
+#ifdef CC35_OTA_LITE_VENDOR_KIB
+sys_psram_reserved = 0;
+#else
 /* All PSRAM is reserved: scratch, retained header/pack, X2's streaming ring and the
  * optional heap. */
 #if CC35_XFLASH
@@ -68,6 +82,7 @@ sys_psram_ring_reserved = 0;
 sys_psram_reserved = sys_psram_scratch_size + sys_psram_header_size + sys_psram_pack_size + sys_psram_ring_reserved + sys_psram_heap_size;
 #else
 sys_psram_reserved = sys_psram_scratch_size + sys_psram_header_size + sys_psram_pack_size + sys_psram_ring_reserved;
+#endif
 #endif
 /* Ordered groups below export actual extents for the runtime MEM command. */
 SECTIONS
@@ -86,7 +101,9 @@ SECTIONS
     .const : > FLASH PALIGN(4)
     .constdata : > FLASH PALIGN(4)
     .rodata : > FLASH PALIGN(4)
+#ifndef CC35_OTA_LITE_VENDOR_KIB
     .asset_flash : {} > FLASH PALIGN(32)
+#endif
     .binit : > FLASH PALIGN(4)
     .cinit : > FLASH PALIGN(4)
     .pinit : > FLASH PALIGN(4)
@@ -96,13 +113,23 @@ SECTIONS
     .connectivity_shared_status_section : {} > CONNECTIVITY_SHARED_MEM, type = NOINIT
     .ramVecs : > CRAM, type = NOLOAD, ALIGN(512)
     .TI.ramfunc : {} load=FLASH, run=CRAM, table(BINIT)
+#ifdef CC35_OTA_LITE_VENDOR_KIB
+    .lite_profile_request : {} > LITE_PROFILE_HANDOFF, type = NOINIT, ALIGN(32)
+#else
     .asset_save_request : {} > ASSET_HANDOFF, type = NOINIT, ALIGN(32)
+#endif
 #if CC35_WIFI
+#ifdef CC35_OTA_LITE_VENDOR_KIB
+    .lite_rtos_heap : { *(.bss.ucHeap) } > DRAM, ALIGN(32)
+#else
     .externalRAM.rtos_heap : { *(.bss.ucHeap) } > 0x607b0000, ALIGN(32), RUN_SIZE(sys_psram_heap_size)
+#endif
     .wifi_ram : {
         wifi*.obj(.bss* .data* .COMMON*)
         web.obj(.bss* .data*)
+#ifndef CC35_OTA_LITE_VENDOR_KIB
         asset_service.obj(.bss* .data*)
+#endif
         -l"third_party/lwip/lib/ticlang/lwip.a"(.bss* .data* .COMMON*)
         -l"ti/net/wifi_stack/lib/ticlang/wifi_stack.a"(.bss* .data* .COMMON*)
         -l"ti/drivers/net/wifi/wifi_host_driver/lib/ticlang/wifi_host_driver.a"(.bss* .data* .COMMON*)
@@ -143,6 +170,7 @@ SECTIONS
      * are NOINIT: no load image, no zero-init or copy record, nothing in the C
      * runtime touches them (tools/fw_audit.py checks the map). The 64-byte header
      * comes first, the pack follows it. */
+#ifndef CC35_OTA_LITE_VENDOR_KIB
     .psram_boot_scratch : { . += 4096; } > 0x60000000, type = NOLOAD, RUN_SIZE(sys_psram_scratch_size)
     .asset_psram_hdr : {} > 0x60001000, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_header_size)
     .asset_psram : {} > 0x60001040, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_pack_size)
@@ -155,6 +183,7 @@ SECTIONS
     .asset_ring : {} > 0x606b0000, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_ring_size)
 #else
     .asset_ring : {} > 0x60700000, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_ring_size)
+#endif
 #endif
 #endif
     .externalRAM : > PSRAM

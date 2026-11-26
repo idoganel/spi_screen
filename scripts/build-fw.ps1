@@ -15,7 +15,30 @@ $saved_tmp = $env:TMP
 
 Push-Location $repo_root
 try {
-    foreach ($directory in @($build_root, $fw_build)) {
+    # Also accept the documented single string of whitespace-separated assignments.
+    $MakeVariables = @($MakeVariables | ForEach-Object { $_ -split '\s+' } | Where-Object { $_ })
+    $settings = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    foreach ($variable in $MakeVariables) {
+        if ($variable -cnotmatch '^([A-Za-z_][A-Za-z0-9_]*)=([^\r\n]+)$') {
+            throw "Expected a make variable NAME=value: $variable"
+        }
+        $settings[$Matches[1]] = $Matches[2]
+    }
+    $lite_flag = if ($settings.ContainsKey('CC35_OTA_LITE')) { $settings['CC35_OTA_LITE'] } else { $env:CC35_OTA_LITE }
+    $lite = $lite_flag -ceq '1'
+    $build_parents = @($build_root)
+    if ($lite) {
+        $version = if ($settings.ContainsKey('VERSION')) { $settings['VERSION'] } elseif ($env:VERSION) { $env:VERSION } else { '0.1.0.0' }
+        $variant = if ($settings.ContainsKey('OTA_LITE_VARIANT')) { $settings['OTA_LITE_VARIANT'] } elseif ($env:OTA_LITE_VARIANT) { $env:OTA_LITE_VARIANT } else { 'A' }
+        if ($version -cnotmatch '^0(?:\.(?:0|[1-9][0-9]{0,9})){3}$' -or $variant -cnotin @('A', 'B')) {
+            throw 'Invalid OTA lite version or variant.'
+        }
+        $lite_root = Join-Path $build_root 'ota-lite'
+        $version_root = Join-Path $lite_root $version
+        $build_parents += @($lite_root, $version_root)
+        $fw_build = Join-Path $version_root $variant
+    }
+    foreach ($directory in ($build_parents + @($fw_build, (Join-Path $fw_build 'temp')))) {
         if (Test-Path -LiteralPath $directory) {
             $item = Get-Item -LiteralPath $directory -Force
             if (-not $item.PSIsContainer -or $item.LinkType) {
@@ -39,13 +62,6 @@ try {
             Where-Object { $_ -match '^GMAKE\s+\?=\s+(.+)$' }
         $make = ($default -replace '^GMAKE\s+\?=\s+', '').Trim()
     }
-    # Also accept the documented single string of whitespace-separated assignments.
-    $MakeVariables = @($MakeVariables | ForEach-Object { $_ -split '\s+' } | Where-Object { $_ })
-    foreach ($variable in $MakeVariables) {
-        if ($variable -notmatch '^[A-Za-z_][A-Za-z0-9_]*=[^\r\n]+$') {
-            throw "Expected a make variable NAME=value: $variable"
-        }
-    }
     # GMAKE=... given as a make variable also selects the make executable.
     $gmake_override = @($MakeVariables | Where-Object { $_ -match '^GMAKE=' } | Select-Object -First 1)
     if ($gmake_override) { $make = $gmake_override[0].Substring(6) }
@@ -54,7 +70,7 @@ try {
     # P2 reserves persistent flash in both variants. Keep the short built-in
     # fallback; larger packs arrive over Wi-Fi/UART into PSRAM.
     $default_pack = 'assets-short.bin'
-    if (-not $pack_override -and -not $env:ASSET_PACK) {
+    if (-not $lite -and -not $pack_override -and -not $env:ASSET_PACK) {
         if (-not (Test-Path -LiteralPath (Join-Path $build_root $default_pack))) {
             $candidates = @('build/host/Release/assetpack.exe', 'build/host/Debug/assetpack.exe', 'build/host-mingw/assetpack.exe')
             if ($AssetPack) { $candidates = @($AssetPack) }
@@ -98,7 +114,11 @@ try {
         $map[$memory_start..($memory_end - 1)] | ForEach-Object { Write-Host $_ }
     }
     if ($own_warnings -ne 0) { throw 'Warnings in project firmware sources.' }
-    & python -B tools/fw_audit.py
+    if ($lite) {
+        & python -B tools/ota_lite_audit.py $fw_build $version $variant
+    } else {
+        & python -B tools/fw_audit.py
+    }
     if ($LASTEXITCODE -ne 0) { throw 'Firmware placement audit failed.' }
     $exit_code = 0
 }

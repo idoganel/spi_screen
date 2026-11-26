@@ -3,9 +3,11 @@
  * without blocking the lwIP core or the SDK event/transport tasks. */
 #include "web.h"
 #include "wifi.h"
+#if !CC35_OTA_LITE
 #include "asset_service.h"
 #include "asset_http.h"
 #include "asset_runtime.h"
+#endif
 #include "bringup.h"
 #if defined(SPI_TARGET_CC35)
 #include "sys_stats.h"
@@ -19,13 +21,19 @@
 #include <string.h>
 #include <errno.h>
 
+#if CC35_OTA_LITE
+static char web_response[640];
+#else
 static char web_response[ASSET_SERVICE_JSON + 1024U];
+#endif
 #if defined(_MSC_VER)
 static uint8_t web_input[1460];
 #else
 static uint8_t web_input[1460] __attribute__((section(".internalRAM.bss.web"), aligned(32)));
 #endif
+#if !CC35_OTA_LITE
 static char web_last[256] = "null";
+#endif
 static TaskHandle_t web_worker;
 static uint32_t web_ms(void) { return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS; }
 static int web_write(int socket, const void *data, size_t size)
@@ -58,6 +66,36 @@ static void web_error(int socket, int code, const char *reason)
     char json[192];
     snprintf(json, sizeof(json), "{\"ok\":false,\"reason\":\"%s\"}", reason); web_reply(socket, code, json);
 }
+#if CC35_OTA_LITE
+static void web_client(int socket)
+{
+    static const char request_10[] = "GET /status HTTP/1.0\r\n";
+    static const char request_11[] = "GET /status HTTP/1.1\r\n";
+    size_t used = 0;
+    uint32_t start = web_ms();
+    while (used < sizeof(web_input) - 1 && web_ms() - start < 10000) {
+        int count = lwip_recv(socket, web_input + used, sizeof(web_input) - used - 1, 0);
+        if (count <= 0) { break; }
+        used += (size_t)count;
+        web_input[used] = '\0';
+        char *end = strstr((char *)web_input, "\r\n\r\n");
+        if (!end) { continue; }
+        if (end + 4 != (char *)web_input + used ||
+            (strncmp((char *)web_input, request_10, sizeof(request_10) - 1) &&
+             strncmp((char *)web_input, request_11, sizeof(request_11) - 1))) {
+            web_error(socket, 400, "expected GET /status"); return;
+        }
+        static const char prefix[] = "{\"version\":\"" CC35_IMAGE_VERSION "\",\"wifi\":";
+        memcpy(web_response, prefix, sizeof(prefix) - 1);
+        size_t n = wifi_json(web_response + sizeof(prefix) - 1, sizeof(web_response) - sizeof(prefix));
+        if (!n) { web_error(socket, 500, "wifi snapshot"); return; }
+        memcpy(web_response + sizeof(prefix) - 1 + n, "}", 2);
+        web_reply(socket, 200, web_response);
+        return;
+    }
+    web_error(socket, 400, "incomplete request headers");
+}
+#else
 static void web_status(int socket)
 {
     size_t used = 0, n;
@@ -135,6 +173,7 @@ static void web_client(int socket)
         web_reply(socket, 200, web_last);
     }
 }
+#endif
 static void web_task(void *arg)
 {
     (void)arg;

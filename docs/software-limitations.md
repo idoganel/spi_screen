@@ -345,14 +345,23 @@ FIFO are still unverified on screen; the board's own counters showed no errors.
   `cc35xx_freertos.cmd`. `tools/fw_audit.py` checks the result against the
   generated flash map.
 - **Why:** chip-limits #4.
+- **O1b OTA variant:** shrinking BL2/WSOC updates the physical C map, Toolbox
+  discovery data and `mem_cfg_extra.txt`, while `FLASH_SIZE` remains
+  `0x111000`, TI's default OTA slot. The lite linker takes the generated
+  vendor app payload size plus two 4 KiB GPE sectors. The lite audit checks
+  the sector layout against the boot image and the linked window. On upgrade,
+  check whether the linker macro tracks both custom TI slot sizing and
+  vendor storage.
 
 ## 14. Build-time SysConfig additions
 
 - **We do:** `configure-wifi.ps1` appends network_terminal's RTOS settings
   (time slicing, timer task priority 9, a 320 KiB heap) and
   `CryptoKeyKeyStore_PSA` to a copy of `spi_screen.syscfg` under `build/`.
-  `stage-toolbox.ps1` runs a private copy of the Toolbox so the installation
-  is never written to. The UART2 RX ring is raised from 256 B to 8 KiB.
+  O1b appends OTA slot sizing, a major-zero vendor version and a 288 KiB
+  RTOS heap for the lite build. Both product and lite signing now call the
+  installed Toolbox with `--temp_dir` and redirect native scratch into the
+  worktree. The UART2 RX ring is raised from 256 B to 8 KiB.
 - **Upgrade check:** the module and option names in the new SysConfig
   metadata.
 
@@ -554,3 +563,18 @@ no code depends on it.
 - **Effect:** the SIV demo passed `pdMS_TO_TICKS()` values, so every UART wait was 1,000× too short (15 s first-frame wait = 15 ms). `SIV UPDATE` failed on frame 0 with `reason=timeout`.
 - **We do:** `siv_app_read()` takes milliseconds and converts them with `ClockP_getSystemTickPeriod()` (`firmware/siv_demo/app/siv_app.c`). The product console uses non-blocking reads and isn't affected. Any new blocking UART2 or SemaphoreP timeout must use ClockP ticks.
 - **Upgrade check:** `ClockP_getSystemTickPeriod()` after an SDK update.
+
+## 22. Lite Wi-Fi profile writes during boot
+
+- **SDK behaviour:** the product's `wifi_files.c` presents absent profile
+  records to the SDK and discards profile writes. The flash driver masks
+  interrupts for sector erase, which can stall the radio and I2S service.
+- **We do:** O1b uses two vendor-specific sectors for a single console-managed
+  profile. `WIFI SAVE` and `WIFI FORGET` stage a 124-byte CRC-checked request
+  in retained DMEM. `ota_lite_profile.c` consumes it at reboot and calls
+  `XMEMWFF3_erase/write/read` before Wi-Fi can start. The newer valid record
+  wins and a save leaves the previously valid sector available if interrupted.
+- **Cost:** save and forget reboot the app. The profile stores the passphrase
+  with a CRC and uses the bench-only example-key configuration.
+- **Upgrade check:** confirm XMEM address conversion and erase timing, then
+  check whether TI offers a profile backend with interrupt-friendly erases.

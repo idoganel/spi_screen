@@ -1,5 +1,77 @@
 # Memory map
 
+## O1b lite OTA on 4 MiB
+
+Physical ranges from `ti_flash_map_config.c` and Toolbox discovery data.
+Sizes include the sector-rounded GPE envelope. The default comparison is
+TI's 4 MiB **OTA** configuration, as generated for the SIV demo.
+
+| Region | Default OTA start | Bytes | Lite start | Bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Boot sector | `0x000000` | 8,192 | `0x000000` | 8,192 |
+| BL2 1 | `0x002000` | 417,792 | `0x002000` | 172,032 |
+| BL2 2 | `0x068000` | 417,792 | `0x02c000` | 172,032 |
+| WSOC 1 | `0x0ce000` | 466,944 | `0x056000` | 270,336 |
+| WSOC 2 | `0x140000` | 466,944 | `0x098000` | 270,336 |
+| Storage manifest sector | `0x1b2000` | 4,096 | `0x0da000` | 4,096 |
+| Vendor-specific storage | `0x1b3000` | 0 | `0x0db000` | 8,192 |
+| NVOCMP NVS | `0x1b3000` | 131,072 | `0x0dd000` | 131,072 |
+| Key storage | `0x1d3000` | 40,960 | `0x0fd000` | 40,960 |
+| Vendor image 1 | `0x1dd000` | 1,118,208 | `0x107000` | 1,556,480 |
+| Vendor BL3 1 | `0x2ee000` | 0 | `0x283000` | 0 |
+| Vendor image 2 | `0x2ee000` | 1,118,208 | `0x283000` | 1,556,480 |
+| Vendor BL3 2 | `0x3ff000` | 0 | `0x3ff000` | 0 |
+| Unallocated final sector | `0x3ff000` | 4,096 | `0x3ff000` | 4,096 |
+
+The 160 KiB BL2 payload setting clears the 140,904 B Toolbox image by
+22,936 B. The 256 KiB WSOC setting clears the 175,616 B image by 86,528 B.
+Both fit the Toolbox metadata ranges (BL2 24–400 KiB, WSOC 256–450 KiB).
+OTA mirrors both settings into slot 2. The vendor payload computes to
+1,512 KiB (minimum 0). The 128 KiB NVS, 40 KiB key storage and 8 KiB vendor
+storage satisfy the nonnegative and 4 MiB bounds, the key storage
+4 KiB multiple rule and the total capacity check. The GPE boundaries are
+4 KiB aligned. Signed-file capacity is 1,552,404 B per lite slot, up 438,272 B
+from 1,114,132 B. PSA places file offset 20 at physical slot offset 4,096.
+
+The Toolbox `flash_disc_param_ext_mem`, `flash_disc_param_otfde` and
+`flash_disc_param_xspi` inputs feed the aggregate generated
+`toolbox/flash_discovery_configuration.json`. Physical windows 0, 1 and 2
+are the primary vendor, boot/storage and alternate vendor ranges. The
+logical windows are `0x14000000`, `0xa0000000` and `0xa4000000`.
+The two copies of the six container pointers in `boot_sector_image.bin`
+are the table's slot bases plus `0xffc`. In BL2, WSOC and vendor order they
+are `0x002ffc/0x068ffc`, `0x0ceffc/0x140ffc`, `0x1ddffc/0x2eeffc`
+for default OTA and `0x002ffc/0x02cffc`, `0x056ffc/0x098ffc`,
+`0x107ffc/0x283ffc` for lite. Toolbox reports an aggregate NVS region
+covering the storage manifest, vendor storage, NVOCMP and keys.
+It starts at `0x1b2000` and spans `0x2b000` by default. Lite moves it to
+`0x0da000` and spans `0x2d000`. The generated C map names each subrange.
+
+`ti_build_linker.cmd.toolbox` still reports `FLASH_SIZE=0x111000` for
+both configurations. For lite, the linker uses `vendor_app_slot1_size`
+from `mem_cfg_extra.txt` plus 8 KiB of GPE overhead. Its window is
+`0x17c000`, matching the C map and boot sector. SysConfig and Toolbox
+accepted 160/256 KiB and produced signed bundles.
+
+Lite uses vendor-specific storage for two 4 KiB Wi-Fi profile records,
+with flash writes before radio start. It drops the product's 1,280 KiB
+asset store and leaves the NVOCMP and key reservations unused. The RTOS
+heap is 288 KiB in DMEM and the 124 B reset handoff occupies
+`0x2807ff80..0x2807fffb`. The 8 MiB PSRAM device stays configured with
+zero linked allocations. See the [board handoff](tasks/O1b-board-handoff.md).
+
+| Build | Signed image | DMEM used / free | DTCM used / free | CRAM used | Signed headroom | After 30 KiB SIV reserve |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A, 0.1.0.0 | 1,198,736 | 464,245 / 56,411 | 17,153 / 48,382 | 2,160 | 353,668 | 322,948 |
+| B, 0.2.0.0 | 1,312,844 | 488,333 / 32,323 | 17,697 / 47,838 | 14,024 | 239,560 | 208,840 |
+
+All values are bytes. DMEM numbers describe the ordinary `DRAM` linker
+region, with the 124 B profile handoff reported separately. The product
+build before and after O1b signed to 1,737,344 B. The 553 compile entries,
+11,290 defined ELF symbol entries, generated SysConfig input and all 17
+generated outputs matched. The map body from `MEMORY CONFIGURATION`
+matched byte for byte.
+
 ## I2S1 opt-in with Wi-Fi linked
 
 The before/after default builds at `697e8b2` matched from `MEMORY CONFIGURATION`

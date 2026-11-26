@@ -1,4 +1,5 @@
-param([ValidateSet(0, 1)][int]$Wifi = 1, [ValidateSet(0, 1)][int]$HsmI2s = 0)
+param([ValidateSet(0, 1)][int]$Wifi = 1, [ValidateSet(0, 1)][int]$HsmI2s = 0,
+      [string]$LiteBuild, [string]$Version)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $text = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'spi_screen.syscfg') -Raw
@@ -33,4 +34,22 @@ hsm.useFlashWithCrypto = false;
 '@
     }
 }
-$text | Set-Content -LiteralPath (Join-Path $root 'build/fw/spi_screen.syscfg') -Encoding ASCII
+$output = 'build/fw'
+if ($LiteBuild) {
+    if ($LiteBuild -notmatch '^build/ota-lite/0\.\d+\.\d+\.\d+/[AB]$' -or
+        $LiteBuild.Split('/')[2] -cne $Version -or $Wifi -ne 1) {
+        throw 'Invalid lite build path, version or Wi-Fi selection.'
+    }
+    $output = $LiteBuild
+    $text += @"
+
+// Two TI GPEs of each type, plus two sectors for the lite Wi-Fi profile.
+memory.ota = true;
+memory.ti_btl2_slot1_size_kb = 160;
+memory.wsoc_code_slot1_size_kb = 256;
+memory.vendor_specific_max_size_kb = 8;
+action.primary_vendor_image_version = "$Version";
+rtos.heapSize = 294912;
+"@
+}
+$text | Set-Content -LiteralPath (Join-Path $root "$output/spi_screen.syscfg") -Encoding ASCII

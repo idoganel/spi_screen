@@ -10,7 +10,51 @@ FW_DIR := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 REPO_DIR := .
 include $(FW_DIR)/paths.mk
 override BUILD_DIR := build/fw
+CC35_OTA_LITE ?= 0
+ifneq ($(words $(CC35_OTA_LITE)),1)
+$(error CC35_OTA_LITE must be 0 or 1)
+endif
+ifeq ($(filter 0 1,$(CC35_OTA_LITE)),)
+$(error CC35_OTA_LITE must be 0 or 1)
+endif
+ifeq ($(CC35_OTA_LITE),1)
+VERSION ?= 0.1.0.0
+OTA_LITE_VARIANT ?= A
+ifneq ($(words $(OTA_LITE_VARIANT)),1)
+$(error OTA_LITE_VARIANT must be A or B)
+endif
+ifeq ($(filter A B,$(OTA_LITE_VARIANT)),)
+$(error OTA_LITE_VARIANT must be A or B)
+endif
+ifneq ($(words $(VERSION)),1)
+$(error VERSION must be 0.minor.revision.build with TI component widths)
+endif
+ifneq ($(shell python -B "$(FW_DIR)/ota_lite/version.py" "$(VERSION)"),$(VERSION))
+$(error VERSION must be 0.minor.revision.build with TI component widths)
+endif
+override BUILD_DIR := build/ota-lite/$(VERSION)/$(OTA_LITE_VARIANT)
+override CC35_XFLASH := 0
+override LV_PROF := 0
+override LV_TRACE := 0
+ifneq ($(filter 1,$(CC35_HSM_I2S_TEST) $(CC35_FLASH_RADIO_TEST) $(CC35_DMA_TRACE)),)
+$(error OTA lite excludes HSM/I2S, flash-radio and DMA trace test builds)
+endif
+OTA_LITE_CFG := -LiteBuild "$(BUILD_DIR)" -Version "$(VERSION)"
+OTA_LITE_DEFINE := -DCC35_OTA_LITE=1 -DCC35_IMAGE_VERSION=\"$(VERSION)\"
+OTA_LITE_KEEP := main_app bringup idle st7789 st7789_diag st7789_dma_diag st7789_math st7789_swap \
+    stdio_cc35 prof sys_metrics audio_i2s wifi wifi_files wifi_port wifi_hif wifi_xmem web wifi_join \
+    osi_dpl hif
+OTA_LITE_SOURCES = $(filter $(addprefix %/,$(addsuffix .c,$(OTA_LITE_KEEP))),$(SOURCES)) \
+    $(wildcard $(BUILD_DIR)/syscfg/*.c) $(wildcard $(FW_DIR)/ota_lite/*.c) \
+    $(if $(filter B,$(OTA_LITE_VARIANT)),$(LVGL_SOURCES)) \
+    $(foreach dir,$(EXTRA_SOURCE_DIRS),$(wildcard $(dir)/*.c))
+OTA_LITE_LVGL := $(filter B,$(OTA_LITE_VARIANT))
+-include $(BUILD_DIR)/syscfg/mem_cfg_extra.txt
+OTA_LITE_LINK = -Wl,--define=CC35_OTA_LITE_VENDOR_KIB=$(vendor_app_slot1_size)
+endif
 TOOLBOX_RUNTIME := $(BUILD_DIR)/toolbox-runtime
+# Use the installed executable and keep its logs/extraction under the build.
+TOOLBOX_CMD ?= $(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)/simplelink-wifi-toolbox.exe --temp_dir $(BUILD_DIR)/temp
 CC := "$(TICLANG_ARMCOMPILER)/bin/tiarmclang.exe"
 # F1 deliberately supports only the proven board #2X image configuration.
 override CC35_HAVE_PSRAM := 1
@@ -106,12 +150,13 @@ ifeq ($(filter $(LV_PROF),0 1),)
 $(error LV_PROF must be 0 or 1)
 endif
 CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
+    $(OTA_LITE_DEFINE) $(if $(OTA_LITE_LVGL),-DCC35_OTA_LITE_LVGL=1 -I"$(FW_DIR)/ota_lite") \
     -DCC35_XFLASH=$(CC35_XFLASH) \
     -DCC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK) \
     -DCC35_DMA_TRACE=$(CC35_DMA_TRACE) -DCC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) -DCC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) \
     -include "$(REPO_DIR)/platform/cc35xx/idle.h" \
     -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
-    -DSPI_TARGET_CC35=1 -DCC35_WIFI=$(CC35_WIFI) -DCC35_INPUT_BTN_EVENTS=$(CC35_INPUT_BTN_EVENTS) -DLV_PROF=$(LV_PROF) -DLV_TRACE=$(LV_TRACE) -I"$(REPO_DIR)/common" -I"$(REPO_DIR)" -DLV_CONF_PATH=\"config/lv_conf.h\" \
+    -DSPI_TARGET_CC35=1 -DCC35_WIFI=$(CC35_WIFI) -DCC35_INPUT_BTN_EVENTS=$(CC35_INPUT_BTN_EVENTS) -DLV_PROF=$(LV_PROF) -DLV_TRACE=$(LV_TRACE) -I"$(REPO_DIR)/common" -I"$(REPO_DIR)" -DLV_CONF_PATH=\"$(if $(OTA_LITE_LVGL),firmware/cc35xx/ota_lite/lv_conf_lite.h,config/lv_conf.h)\" \
     -DLVGL_FAST_MEM=$(LVGL_FAST_MEM) -DLVPORT_DEFAULT_MODE=\"$(LVPORT_DEFAULT_MODE)\" \
     -I"$(REPO_DIR)/third_party/lvgl" -I"$(REPO_DIR)/ui" -I"$(REPO_DIR)/assets" \
     -DCC35_BUILD_ID=\"$(GIT_SHA)\" -DCC35_HAVE_PSRAM=1 \
@@ -167,7 +212,9 @@ WIFI_LIBS := third_party/lwip/lib/ticlang/lwip.a third_party/hostap/lib/ticlang/
 WIFI_LINK_FLAGS := -Wl,--reread_libs $(foreach lib,$(WIFI_LIBS),-Wl,-l"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/$(lib)")
 endif
 object_name = $(if $(findstring /third_party/lvgl/,$(1)),lvgl_$(subst /,_,$(patsubst $(REPO_DIR)/third_party/lvgl/src/%,%,$(1:.c=.obj))),$(notdir $(1:.c=.obj)))
-OBJECTS := $(foreach source,$(SOURCES),$(BUILD_DIR)/$(call object_name,$(source))) $(BUILD_DIR)/asset_blob.obj
+BUILD_SOURCES := $(if $(OTA_LITE_DEFINE),$(OTA_LITE_SOURCES),$(SOURCES))
+BUILD_LVGL := $(if $(OTA_LITE_DEFINE),$(OTA_LITE_LVGL),1)
+OBJECTS := $(foreach source,$(BUILD_SOURCES),$(BUILD_DIR)/$(call object_name,$(source))) $(if $(OTA_LITE_DEFINE),,$(BUILD_DIR)/asset_blob.obj)
 
 .PHONY: all configure compile images FORCE
 all: configure
@@ -177,13 +224,13 @@ configure:
 	@echo CC35_XFLASH=$(CC35_XFLASH)
 	@echo CC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK)
 	@echo CC35_DMA_TRACE=$(CC35_DMA_TRACE) CC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) CC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) CC35_WIFI=$(CC35_WIFI)
-	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)"
-	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/configure-wifi.ps1" -Wifi $(CC35_WIFI) -HsmI2s $(CC35_HSM_I2S_TEST)
+	$(if $(OTA_LITE_DEFINE),,powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)")
+	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/configure-wifi.ps1" -Wifi $(CC35_WIFI) -HsmI2s $(CC35_HSM_I2S_TEST) $(OTA_LITE_CFG)
 	$(SYSCFG_CMD) --output "$(BUILD_DIR)/syscfg" "$(BUILD_DIR)/spi_screen.syscfg"
 ifeq ($(CC35_HSM_I2S_TEST),1)
 	python -B "$(FW_DIR)/prepare-hsm-i2s.py" "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/ti/drivers" "$(BUILD_DIR)/hsm_i2s_sdk"
 endif
-	python -B "$(REPO_DIR)/tools/lvgl_sources.py"
+	$(if $(BUILD_LVGL),python -B "$(REPO_DIR)/tools/lvgl_sources.py" $(if $(OTA_LITE_LVGL),"$(BUILD_DIR)"))
 
 $(BUILD_DIR)/asset_blob.obj: FORCE
 	python -B "$(REPO_DIR)/tools/embed_assets.py" "$(ASSET_PACK)" "$(BUILD_DIR)/asset_blob.s"
@@ -193,14 +240,14 @@ $(BUILD_DIR)/$(call object_name,$(1)): $(1) FORCE
 	@echo Compiling $(notdir $(1))
 	@$(CC) $(CFLAGS) $(if $(filter HSMXXF3.c hsm_i2s_test.c ti_drivers_config.c,$(notdir $(1))),$(HSM_I2S_SDK_CFLAGS),) $(if $(findstring /third_party/lvgl/,$(1)),-w $(LVGL_OPT),) $(if $(filter hif.c,$(notdir $(1))),-Wno-unknown-pragmas -DXMEMWFF3_read=wifi_xmem_read -DXMEMWFF3_write=wifi_xmem_write -DHIFRead=wifi_hif_read -DHIFWrite=wifi_hif_write,) $(if $(filter ti_drivers_config.c,$(notdir $(1))),-fno-common,) -c "$$<" -o "$$@"
 endef
-$(foreach source,$(SOURCES),$(eval $(call C_RULE,$(source))))
+$(foreach source,$(BUILD_SOURCES),$(eval $(call C_RULE,$(source))))
 compile: $(OBJECTS)
-	$(CC) -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 -Wl,-u,_c_int00 $(filter-out $(BUILD_DIR)/lvgl_%,$(OBJECTS)) "$(BUILD_DIR)/lvgl_link.cmd" \
+	$(CC) -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 -Wl,-u,_c_int00 $(filter-out $(BUILD_DIR)/lvgl_%,$(OBJECTS)) $(if $(BUILD_LVGL),"$(BUILD_DIR)/lvgl_link.cmd") \
         -L"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" -L"$(BUILD_DIR)/syscfg" \
-        $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) -Wl,--define=CC35_XFLASH=$(CC35_XFLASH) -Wl,--define=CC35_DMA_TRACE=$(CC35_DMA_TRACE) -Wl,--define=CC35_HSM_I2S_TEST=$(CC35_HSM_I2S_TEST) "$(FW_DIR)/cc35xx_freertos.cmd" \
+        $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) -Wl,--define=CC35_XFLASH=$(CC35_XFLASH) -Wl,--define=CC35_DMA_TRACE=$(CC35_DMA_TRACE) -Wl,--define=CC35_HSM_I2S_TEST=$(CC35_HSM_I2S_TEST) $(OTA_LITE_LINK) "$(FW_DIR)/cc35xx_freertos.cmd" \
         -Wl,-m,"$(BUILD_DIR)/spi_screen.map" -Wl,--rom_model -Wl,--warn_sections \
         -L"$(TICLANG_ARMCOMPILER)/lib" -llibc.a -o "$(BUILD_DIR)/spi_screen.out"
 images:
-	$(MAKE) -f "$(TOOLBOX_RUNTIME)/scripts/makefile" "$(BUILD_DIR)/toolbox/tool_settings.json" \
+	$(MAKE) -f "$(if $(OTA_LITE_DEFINE),$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR),$(TOOLBOX_RUNTIME))/scripts/makefile" "$(BUILD_DIR)/toolbox/tool_settings.json" \
         SDK_DIR="$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)" SYSCONFIG_ARTIFACT="$(BUILD_DIR)/syscfg" \
-        BUILD_DIR="$(BUILD_DIR)" BUILD_ARTIFACT="$(BUILD_DIR)/spi_screen.out" TOOLBOX_DIR="$(TOOLBOX_RUNTIME)"
+        BUILD_DIR="$(BUILD_DIR)" BUILD_ARTIFACT="$(BUILD_DIR)/spi_screen.out" TOOLBOX_DIR="$(if $(OTA_LITE_DEFINE),$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR),$(TOOLBOX_RUNTIME))" TOOLBOX_CMD="$(TOOLBOX_CMD)"

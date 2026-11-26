@@ -1,12 +1,18 @@
 #include "bringup.h"
+#if CC35_OTA_LITE
+#include "../ota_lite/ota_lite.h"
+#else
 #include "asset_player.h"
+#endif
 #include "audio_i2s.h"
 #include "prof.h"
 #include "st7789.h"
+#if !CC35_OTA_LITE
 #include "lcd_console.h"
 #include "lvport.h"
 #include "fan.h"
 #include "sys_stats.h"
+#endif
 #include "wifi_join.h"
 #if CC35_XFLASH
 #include "xflash.h"
@@ -19,7 +25,9 @@
 #endif
 #if CC35_WIFI
 #include "wifi.h"
+#if !CC35_OTA_LITE
 #include "asset_service.h"
+#endif
 #endif
 #include <stdio.h>
 #include <ctype.h>
@@ -41,13 +49,19 @@ static int cc35_app_is_reset(const char *line)
 
 static void cc35_app(void *arg)
 {
-    char banner[256], line[256];
+#if !CC35_OTA_LITE
+    char banner[256];
+#endif
+    char line[256];
     size_t used = 0;
     int overflow = 0;
     uint32_t last_byte = 0;
     uint8_t byte;
     (void)arg;
     cc35_console_init();
+#if CC35_OTA_LITE
+    ota_lite_start();
+#else
     snprintf(banner, sizeof(banner),
         "\r\nSPI SCREEN build=%s %s %s board=#2X ET PSRAM=1 assets flash=IS25WJ032F UART1=115200 CC35_FLASH_RADIO_TEST=%d CC35_WIFI_BOUNCE_CPU=%d\r\n",
         CC35_BUILD_ID, __DATE__, __TIME__, CC35_FLASH_RADIO_TEST, CC35_WIFI_BOUNCE_CPU);
@@ -81,14 +95,19 @@ static void cc35_app(void *arg)
     hsm_i2s_test_help();
 #endif
     if (sys_stats_start()) { cc35_console_write("ERROR SYS start\r\n"); }
+#endif
     cc35_console_write("> ");
     for (;;) {
 #if CC35_HSM_I2S_TEST
         hsm_i2s_test_poll();
 #endif
+#if CC35_OTA_LITE
+        ota_lite_poll();
+#else
         asset_player_reset_poll();
 #if CC35_WIFI
         asset_service_poll();
+#endif
 #endif
         uint32_t now = (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS;
         if ((used || overflow) && now - last_byte >= 5000) {
@@ -104,6 +123,11 @@ static void cc35_app(void *arg)
                 if (overflow) { cc35_console_write("ERROR line too long\r\n"); }
                 /* Before the busy check: RESET must also work mid-upload. */
                 else if (cc35_app_is_reset(line)) { cc35_system_reset(); }
+#if CC35_OTA_LITE
+                else if (!ota_lite_command(line) && !wifi_command(line) && !audio_i2s_command(line)) {
+                    cc35_console_write("ERROR unknown command; HELP\r\n");
+                }
+#else
                 else if (sys_stats_command(line)) { }
                 else if (lcd_console_diagnostics(line)) { }
                 else if (fan_console_command(line)) { }
@@ -144,6 +168,7 @@ static void cc35_app(void *arg)
 #if CC35_WIFI
                 if (!asset_service_upload_pending()) { asset_service_refresh(); }
 #endif
+#endif
                 wifi_join_zero(line, sizeof(line));
                 used = 0;
                 overflow = 0;
@@ -159,7 +184,16 @@ static void cc35_app(void *arg)
                 size_t k = 0;
                 while (k < used && k < sizeof(join_prefix) - 1 &&
                        toupper((unsigned char)line[k]) == join_prefix[k]) { ++k; }
+#if CC35_OTA_LITE
+                static const char save_prefix[] = "WIFI SAVE ";
+                size_t s = 0;
+                while (s < used && s < sizeof(save_prefix) - 1 &&
+                       toupper((unsigned char)line[s]) == save_prefix[s]) { ++s; }
+                int masked = k == sizeof(join_prefix) - 1 || s == sizeof(save_prefix) - 1;
+                char echo[2] = {masked ? '*' : (char)byte, 0};
+#else
                 char echo[2] = {(used >= sizeof(join_prefix) - 1 && k == sizeof(join_prefix) - 1) ? '*' : (char)byte, 0};
+#endif
                 line[used++] = (char)byte;
                 cc35_console_write(echo);
             } else { overflow = 1; }
