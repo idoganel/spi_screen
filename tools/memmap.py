@@ -32,8 +32,10 @@ def classify(output, owner, section):
         return "bench/test-only"
     if "freertos" in text or output == ".stack":
         return "RTOS" if output != ".stack" else "runtime"
+    if any(token in text for token in ("siv_", ".internalram.bss.ota_", "ota_verify.obj")):
+        return "SIV OTA"
     if any(token in text for token in ("drivers_", "driverlib", "ti_drivers", ".common:",
-                                       "hsmxxf3.obj", "i2swff3.obj")):
+                                       "aescmacxxf3.obj", "hsmxxf3.obj", "i2swff3.obj")):
         return "SDK/driver"
     if any(token in owner.lower() for token in (
         "lwip.a", "hostap.a", "nimble.a", "wifi_stack.a", "wifi_host_driver.a",

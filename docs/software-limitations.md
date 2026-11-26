@@ -459,6 +459,12 @@ FIFO are still unverified on screen; the board's own counters showed no errors.
   (`HSMXXF3.c:1561–1616,3023–3035`).
   On upgrade, re-run A.1/A.2, one-byte streaming, interleave and abort KATs
   and inspect repeated operation asset counts before dropping the fixes.
+  The opt-in Wi-Fi verifier uses the same `cmac()` source transformation
+  through `firmware/cc35xx/prepare-siv-ota.py`, retaining SDK key-storage
+  support for Wi-Fi. The opt-in generated SysConfig adds one CMAC and one
+  CTR instance. The product linker places both instances and the SDK HSM
+  mailbox in DMEM. On upgrade, repeat the SIV2 negative cases, Wi-Fi join,
+  and verification during audio and display use.
 
 ## 17. I2S together with the HSM (optional, unverified)
 
@@ -537,7 +543,7 @@ no code depends on it.
 
 - **SDK behaviour:** Toolbox `programming` writes only the images in `tool_settings.json` (primary TBL, WSOC, vendor image, boot sector). It doesn't erase the slot-2 regions an OTA layout declares. The non-OTA product layout puts the **primary WSOC at `0x068FFC`**. The OTA layout (TI's default, `memory.ota = true`) declares the **secondary BL2 (TBL) slot at `0x068FFC`**, the secondary WSOC at `0x140FFC` and vendor slot 2 at `0x2EEFFC` (decoded from both `boot_sector_image.bin` files, 2026-11-27).
 - **Effect:** after the product image, a plainly flashed OTA image never reaches `main` (DTCM breadcrumbs untouched, while the same breadcrumbs survive a debug restart after a working run). Presumably the boot chain takes the old WSOC container at `0x068FFC` for a second BL2. A debug start (`programming_and_debug`) loads TI's debug image instead and runs the app, which hid the problem on board day 1.
-- **We do:** `simplelink-wifi-toolbox.exe programmer -i XDS110 -param1 LS4205DO full_flash_erase --flash_type IS25WJ032F --enable_ota --activation_type sdk_example_key --psram_type STACKED_PSRAM_AP_8M` once, before the first flash after a layout change (product ↔ SIV demo, in either direction). After that, 0.0.3.0, 0.1.0.0 and 0.2.0.0 boot plainly. The erase touches no fuses; all rollback counters still read 0.
+- **We do:** run `simplelink-wifi-toolbox.exe programmer -i XDS110 -param1 LS4205DO full_flash_erase --flash_type IS25WJ032F --activation_type sdk_example_key --psram_type STACKED_PSRAM_AP_8M` once before the first flash after a layout change. Add `--enable_ota` when switching to the SIV demo layout. After an erase with that flag, demo versions 0.0.3.0, 0.1.0.0 and 0.2.0.0 boot plainly. The erase touches no fuses and all rollback counters still read 0.
 - **Upgrade check:** whether a later Toolbox erases undeclared slots on `programming`, or warns about a layout change.
 - **Where:** `docs/tasks/SIV2-board-handoff.md` step 1; results in `docs/board-day1-results.md` (day 2).
 
@@ -554,3 +560,16 @@ no code depends on it.
 - **Effect:** the SIV demo passed `pdMS_TO_TICKS()` values, so every UART wait was 1,000× too short (15 s first-frame wait = 15 ms). `SIV UPDATE` failed on frame 0 with `reason=timeout`.
 - **We do:** `siv_app_read()` takes milliseconds and converts them with `ClockP_getSystemTickPeriod()` (`firmware/siv_demo/app/siv_app.c`). The product console uses non-blocking reads and isn't affected. Any new blocking UART2 or SemaphoreP timeout must use ClockP ticks.
 - **Upgrade check:** `ClockP_getSystemTickPeriod()` after an SDK update.
+
+## 22. lwIP close can reset a connection with an unread request body
+
+- **SDK behaviour:** SDK lwIP `src/core/tcp.c:352-363` can RST an
+  established connection when the application closes with unread data.
+  This can discard a response to a busy request or a rejected header
+  while the client is still sending.
+- **We do:** the opt-in HTTP adapter queues the reply and calls
+  `lwip_shutdown(SHUT_WR)` before full close, allowing the FIN to follow
+  the response through the transmit queue. The worker and the acceptor
+  use `web_close_reply()` in `platform/cc35xx/web.c`.
+- **Upgrade check:** exercise early 409/413 and mid-upload tag failures
+  with a sender that keeps writing until it sees the response.

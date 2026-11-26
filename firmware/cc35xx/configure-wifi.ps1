@@ -1,4 +1,5 @@
-param([ValidateSet(0, 1)][int]$Wifi = 1, [ValidateSet(0, 1)][int]$HsmI2s = 0)
+param([ValidateSet(0, 1)][int]$Wifi = 1, [ValidateSet(0, 1)][int]$HsmI2s = 0,
+      [ValidateSet(0, 1)][int]$SivOta = 0)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $text = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'spi_screen.syscfg') -Raw
@@ -32,5 +33,13 @@ hsm.usePsramWithCrypto = false;
 hsm.useFlashWithCrypto = false;
 '@
     }
+}
+if ($SivOta) {
+    $text += @'
+
+// Dedicated instances for verify-only SIV. Wi-Fi retains its existing PSA settings.
+scripting.addModule("/ti/drivers/AESCTR").addInstance().$name = "CONFIG_SIV_CTR";
+scripting.addModule("/ti/drivers/AESCMAC").addInstance().$name = "CONFIG_SIV_CMAC";
+'@
 }
 $text | Set-Content -LiteralPath (Join-Path $root 'build/fw/spi_screen.syscfg') -Encoding ASCII

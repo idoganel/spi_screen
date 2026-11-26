@@ -260,6 +260,11 @@ Do not treat an offline build as a hardware measurement.
   one-step sign. CTR caches a partial keystream block across short updates.
 - **Evidence:** SDK `HSMWFF3.syscfg.js:211`, `AESCMACXXF3.c:2247,2292`,
   `AESCTRXXF3.c:1524`, and the SIV map audit.
+- **O1a Wi-Fi verifier:** the product keeps its HTTP task stack in the
+  shared PSRAM heap. The SIV HSM adapter bounces DMA inputs from that stack
+  into DMEM and uses aligned DMEM for HSM output. The opt-in linker places
+  the SDK HSM mailbox and generated AES instances there as well. See the
+  [O1a memory comparison](memory-map.md#o1a-wi-fi-verification).
 - **I2S and the HSM (open question, not a known CC35xx limit):** comments in
   CC35xx-built SDK code (`AESCMACXXF3.c:1878`, `SHA2XXF3HSM.c:576,1675`,
   `SHA3XXF3HSM.c:577,1693`) cite errata SYS_211 and say I2S must not be used

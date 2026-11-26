@@ -1,6 +1,9 @@
 #include "asset_http.h"
 #include <ctype.h>
 #include <string.h>
+#if CC35_SIV_OTA
+#include "siv_ota.h"
+#endif
 
 void asset_http_init(asset_http_t *r) { memset(r, 0, sizeof(*r)); r->loops = 1; }
 static int asset_http_decimal(const char *s, uint32_t *out)
@@ -51,6 +54,15 @@ static int asset_http_parse(asset_http_t *r, uint32_t capacity)
     else if (!strcmp(line, "GET") && !strcmp(target, "/status") && !query) { r->route = ASSET_HTTP_STATUS; }
     else if (!strcmp(line, "POST") && !strcmp(target, "/save") && !query) { r->route = ASSET_HTTP_SAVE; }
     else if (!strcmp(line, "POST") && !strcmp(target, "/play") && asset_http_query(r, query)) { r->route = ASSET_HTTP_PLAY; }
+#if CC35_SIV_OTA
+    else if (!strcmp(line, "POST") && !strcmp(target, "/ota/verify")) {
+        r->route = ASSET_HTTP_OTA_VERIFY;
+        if (query) {
+            if (strncmp(query, "rate=", 5) || !siv_ota_parse_rate(query + 5, &r->rate)) { return 400; }
+            r->has_rate = 1;
+        }
+    }
+#endif
     else { return !strcmp(target, "/play") ? 400 : 404; }
     unsigned has_length = 0;
     for (line = end + 2; *line;) {
@@ -76,7 +88,15 @@ static int asset_http_parse(asset_http_t *r, uint32_t capacity)
         if (!has_length) { return 411; }
         if (r->length > capacity) { return 413; }
         if (r->length < ASSET_HEADER_SIZE) { return 400; }
-    } else if (r->length) { return 400; }
+    }
+#if CC35_SIV_OTA
+    else if (r->route == ASSET_HTTP_OTA_VERIFY) {
+        if (!has_length) { return 411; }
+        if (r->length > SIV_OTA_BODY_MAX) { return 413; }
+        if (r->length < SIV_HEADER_BYTES + SIV_BLOCK + 1) { return 400; }
+    }
+#endif
+    else if (r->length) { return 400; }
     return 0;
 }
 int asset_http_headers(asset_http_t *r, const void *data, size_t size, size_t *consumed, uint32_t capacity)

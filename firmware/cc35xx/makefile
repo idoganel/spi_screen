@@ -139,6 +139,34 @@ HSM_I2S_SDK_CFLAGS := -DENABLE_KEY_STORAGE=1 -I"$(SIMPLELINK_WIFI_SDK_INSTALL_DI
 SOURCES += $(REPO_DIR)/platform/cc35xx/hsm_i2s_test.c $(REPO_DIR)/common/hsm_i2s_core.c \
     $(BUILD_DIR)/hsm_i2s_sdk/HSMXXF3.c $(BUILD_DIR)/hsm_i2s_sdk/I2SWFF3.c
 endif
+# O1a: compile the shared verifier only for the Wi-Fi product proof of concept.
+CC35_SIV_OTA ?= 0
+ifneq ($(words $(CC35_SIV_OTA)),1)
+$(error CC35_SIV_OTA must be 0 or 1)
+endif
+ifeq ($(filter 0 1,$(CC35_SIV_OTA)),)
+$(error CC35_SIV_OTA must be 0 or 1)
+endif
+ifeq ($(CC35_SIV_OTA),1)
+ifneq ($(CC35_WIFI),1)
+$(error CC35_SIV_OTA=1 requires CC35_WIFI=1)
+endif
+ifeq ($(CC35_HSM_I2S_TEST),1)
+$(error CC35_SIV_OTA and CC35_HSM_I2S_TEST require separate builds)
+endif
+SIV_DEMO_DIR := $(REPO_DIR)/firmware/siv_demo
+CFLAGS += -DCC35_SIV_OTA=1 -DSIV_HSM_CHUNK=4096u -I"$(SIV_DEMO_DIR)" -I"$(SIV_DEMO_DIR)/core" \
+    -I"$(REPO_DIR)/common/ota" -I"$(REPO_DIR)/platform/cc35xx/ota"
+SOURCES += $(REPO_DIR)/common/ota/siv_ota.c $(REPO_DIR)/platform/cc35xx/ota/ota_verify.c \
+    $(SIV_DEMO_DIR)/siv_hsm.c $(addprefix $(SIV_DEMO_DIR)/core/,siv.c siv_container.c siv_update.c) \
+    $(BUILD_DIR)/ota_sdk/AESCMACXXF3.c
+SIV_CFG_ARG := -SivOta 1
+SIV_PREPARE := python -B "$(FW_DIR)/prepare-siv-ota.py" "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" "$(BUILD_DIR)/ota_sdk"
+SIV_CMAC_CFLAGS := -DENABLE_KEY_STORAGE=1
+SIV_LINK_FLAGS := -Wl,--define=CC35_SIV_OTA=1
+else
+SIV_FWU_LIB := ti/utils/FWU/lib/ticlang/FWU.a
+endif
 ifeq ($(CC35_XFLASH),0)
 SOURCES := $(filter-out %/xflash.c %/xflash_core.c %/xflash_console.c %/spi0_guard.c %/asset_xflash.c %/asset_xpack.c %/asset_xstore.c %/asset_stream.c,$(SOURCES))
 endif
@@ -163,7 +191,7 @@ WIFI_LIBS := third_party/lwip/lib/ticlang/lwip.a third_party/hostap/lib/ticlang/
     third_party/nimble/lib/ticlang/nimble.a ti/net/wifi_stack/lib/ticlang/wifi_stack.a \
     ti/net/ble_interface/lib/ticlang/ble_interface.a \
     ti/drivers/net/wifi/wifi_host_driver/lib/ticlang/wifi_host_driver.a \
-    ti/drivers/net/wifi/wifi_platform/cc35xx/lib/ticlang/wifi_platform_cc35xx.a ti/utils/FWU/lib/ticlang/FWU.a
+    ti/drivers/net/wifi/wifi_platform/cc35xx/lib/ticlang/wifi_platform_cc35xx.a $(SIV_FWU_LIB)
 WIFI_LINK_FLAGS := -Wl,--reread_libs $(foreach lib,$(WIFI_LIBS),-Wl,-l"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/$(lib)")
 endif
 object_name = $(if $(findstring /third_party/lvgl/,$(1)),lvgl_$(subst /,_,$(patsubst $(REPO_DIR)/third_party/lvgl/src/%,%,$(1:.c=.obj))),$(notdir $(1:.c=.obj)))
@@ -178,8 +206,9 @@ configure:
 	@echo CC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK)
 	@echo CC35_DMA_TRACE=$(CC35_DMA_TRACE) CC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) CC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) CC35_WIFI=$(CC35_WIFI)
 	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)"
-	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/configure-wifi.ps1" -Wifi $(CC35_WIFI) -HsmI2s $(CC35_HSM_I2S_TEST)
+	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/configure-wifi.ps1" -Wifi $(CC35_WIFI) -HsmI2s $(CC35_HSM_I2S_TEST) $(SIV_CFG_ARG)
 	$(SYSCFG_CMD) --output "$(BUILD_DIR)/syscfg" "$(BUILD_DIR)/spi_screen.syscfg"
+	$(SIV_PREPARE)
 ifeq ($(CC35_HSM_I2S_TEST),1)
 	python -B "$(FW_DIR)/prepare-hsm-i2s.py" "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/ti/drivers" "$(BUILD_DIR)/hsm_i2s_sdk"
 endif
@@ -191,13 +220,13 @@ $(BUILD_DIR)/asset_blob.obj: FORCE
 define C_RULE
 $(BUILD_DIR)/$(call object_name,$(1)): $(1) FORCE
 	@echo Compiling $(notdir $(1))
-	@$(CC) $(CFLAGS) $(if $(filter HSMXXF3.c hsm_i2s_test.c ti_drivers_config.c,$(notdir $(1))),$(HSM_I2S_SDK_CFLAGS),) $(if $(findstring /third_party/lvgl/,$(1)),-w $(LVGL_OPT),) $(if $(filter hif.c,$(notdir $(1))),-Wno-unknown-pragmas -DXMEMWFF3_read=wifi_xmem_read -DXMEMWFF3_write=wifi_xmem_write -DHIFRead=wifi_hif_read -DHIFWrite=wifi_hif_write,) $(if $(filter ti_drivers_config.c,$(notdir $(1))),-fno-common,) -c "$$<" -o "$$@"
+	@$(CC) $(CFLAGS) $(if $(filter HSMXXF3.c hsm_i2s_test.c ti_drivers_config.c,$(notdir $(1))),$(HSM_I2S_SDK_CFLAGS),) $(if $(filter $(BUILD_DIR)/ota_sdk/AESCMACXXF3.c,$(1)),$(SIV_CMAC_CFLAGS),) $(if $(findstring /third_party/lvgl/,$(1)),-w $(LVGL_OPT),) $(if $(filter hif.c,$(notdir $(1))),-Wno-unknown-pragmas -DXMEMWFF3_read=wifi_xmem_read -DXMEMWFF3_write=wifi_xmem_write -DHIFRead=wifi_hif_read -DHIFWrite=wifi_hif_write,) $(if $(filter ti_drivers_config.c,$(notdir $(1))),-fno-common,) -c "$$<" -o "$$@"
 endef
 $(foreach source,$(SOURCES),$(eval $(call C_RULE,$(source))))
 compile: $(OBJECTS)
 	$(CC) -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 -Wl,-u,_c_int00 $(filter-out $(BUILD_DIR)/lvgl_%,$(OBJECTS)) "$(BUILD_DIR)/lvgl_link.cmd" \
         -L"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" -L"$(BUILD_DIR)/syscfg" \
-        $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) -Wl,--define=CC35_XFLASH=$(CC35_XFLASH) -Wl,--define=CC35_DMA_TRACE=$(CC35_DMA_TRACE) -Wl,--define=CC35_HSM_I2S_TEST=$(CC35_HSM_I2S_TEST) "$(FW_DIR)/cc35xx_freertos.cmd" \
+        $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) -Wl,--define=CC35_XFLASH=$(CC35_XFLASH) -Wl,--define=CC35_DMA_TRACE=$(CC35_DMA_TRACE) -Wl,--define=CC35_HSM_I2S_TEST=$(CC35_HSM_I2S_TEST) $(SIV_LINK_FLAGS) "$(FW_DIR)/cc35xx_freertos.cmd" \
         -Wl,-m,"$(BUILD_DIR)/spi_screen.map" -Wl,--rom_model -Wl,--warn_sections \
         -L"$(TICLANG_ARMCOMPILER)/lib" -llibc.a -o "$(BUILD_DIR)/spi_screen.out"
 images:

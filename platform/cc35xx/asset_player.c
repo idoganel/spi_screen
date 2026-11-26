@@ -1,4 +1,7 @@
 #include "asset_player.h"
+#if CC35_SIV_OTA
+#include "ota_verify.h"
+#endif
 #include "asset_runtime.h"
 #include "asset_retain.h"
 #include "asset_flash_store.h"
@@ -612,8 +615,17 @@ int asset_player_command(const char *line)
     if (asset_player_reset_queued) { cc35_console_write("ASSET ERROR reset pending\r\n"); return 1; }
     if (count < 2) { asset_player_help(); return 1; }
     for (char *p = args[1]; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
+#if CC35_SIV_OTA
+    int video = !strcmp(args[1], "PLAY");
+    if (video && !ota_verify_video_enter()) { cc35_console_write("ASSET ERROR OTA busy\r\n"); return 1; }
+#endif
     int was_paused = lvport_asset_pause();
-    if (was_paused < 0) { cc35_console_write("ASSET ERROR LVGL unavailable\r\n"); return 1; }
+    if (was_paused < 0) {
+#if CC35_SIV_OTA
+        if (video) { ota_verify_video_leave(); }
+#endif
+        cc35_console_write("ASSET ERROR LVGL unavailable\r\n"); return 1;
+    }
     int status = -1;
     uint32_t a = 0, b = 0, baud = 1000000;
     if (count == 2 && !strcmp(args[1], "LIST")) { status = asset_player_list(); }
@@ -698,6 +710,9 @@ int asset_player_command(const char *line)
         }
     }
     lvport_asset_return(was_paused);
+#if CC35_SIV_OTA
+    if (video) { ota_verify_video_leave(); }
+#endif
     cc35_console_write(status ? "ASSET ERROR invalid command/id/source/size, decode or transfer; PSRAM may be invalid; ASSET SRC flash\r\n" : "ASSET OK\r\n");
     return 1;
 }

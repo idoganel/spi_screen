@@ -1,6 +1,44 @@
-# Standalone AES-SIV OTA
+# AES-SIV OTA
 
 The demo runs on board #2X with IS25WJ032F 4 MiB flash and 8 MiB stacked PSRAM. It uses the XDS110 UART, HSM AES-CMAC and AES-CTR, and TI PSA FWU. The normal SPI Screen firmware uses a different flash map. Follow the [SIV2 board handoff](tasks/SIV2-board-handoff.md) before programming.
+
+## Wi-Fi verification in the product image
+
+`CC35_SIV_OTA=1` adds `POST /ota/verify[?rate=<KB/s>]` to the existing service
+on port 80. It requires `CC35_WIFI=1`. Use a separate build for the standalone
+`CC35_HSM_I2S_TEST=1` workload. The product keeps its single-slot flash layout. The HTTP worker
+consumes the 64-byte SIV2 header and one 4,096-byte record at a time. It checks
+the declared length against the header and verifies each complete `V || C`
+record immediately. The last record may be shorter. The largest accepted
+plaintext is 1,806,336 bytes, which gives up to 1,813,456 bytes on the wire.
+The parser rejects surplus data within the declared body and checks for bytes
+already queued behind it before reporting success. Each session wipes its
+header, tag, record workspace and socket scratch. A peer that supplies no body
+data for 10 seconds times out. A busy HTTP worker, running video, or missing
+Wi-Fi association yields HTTP 409. Active verification also excludes new video
+playback.
+
+The worker uses the existing priority-1 HTTP stack of 8 KiB. A separate
+priority-1 acceptor with a 3 KiB DMEM stack can return 409 while the worker is
+busy. `OTA STATUS` reports active state, the default cap, the last transfer,
+the linker's DMEM footprint and both stack watermarks. The HSM uses two 4 KiB
+bounce arrays, with one additional 4 KiB record buffer. See the map comparison
+for the exact budget and board handoff for the stack measurement. [Memory map](memory-map.md#o1a-wi-fi-verification)
+
+The cap applies to request body reads, in decimal KB/s. `OTA RATE 0` selects
+the boot default of uncapped. `OTA RATE 125` sets the default for subsequent
+requests. `?rate=250` overrides it for one request. A token bucket accrues credit
+from the RTC microsecond counter and sleeps on FreeRTOS ticks before reading,
+letting TCP apply backpressure. The JSON result and `OTA DATA verify` console
+record share the same numbers. `bytes` counts authenticated plaintext and
+`kb_s` is that byte count divided by elapsed time. `ms_recv` includes pacing,
+and `ms_crypto` and `slowest_chunk_us` include elapsed time inside verification.
+
+Wi-Fi verify checks the SIV2 structure and every record tag with the public
+RFC 5297 demo key. Its scope excludes TI signature checks, version policy,
+installation, and FWU or fuse operations. A valid container can be replayed,
+and anyone with the public key can generate one. See the ordered board test
+for throughput, display FPS, LCD timeouts and I2S underruns. [O1a board handoff](tasks/O1a-board-handoff.md)
 
 ## SIV2 container
 

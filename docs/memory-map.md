@@ -1,5 +1,39 @@
 # Memory map
 
+## O1a Wi-Fi verification
+
+The default before and after O1a compiled the same 553 source entries. The
+linker maps match from `MEMORY CONFIGURATION` through both global symbol
+tables, including all 5,673 named address entries. A signed reference from
+the main checkout has the same map. Signing was disabled in this worktree
+because the build scripts execute a staged Toolbox copy. The OTA signed-size
+estimate applies the reference image's 6,700 B difference between signed
+size and linked `FLASH` occupancy to the O1a map.
+
+| Bytes | Default | `CC35_SIV_OTA=1` | Delta |
+| --- | ---: | ---: | ---: |
+| Linked FLASH used | 1,730,644 | 1,738,020 | +7,376 |
+| Linked FLASH free | 74,668 | 67,292 | -7,376 |
+| Signed image | 1,737,344 | 1,744,720 estimated | +7,376 estimated |
+| Signed slot headroom | 68,992 | 61,616 estimated | -7,376 estimated |
+| DMEM used | 479,549 | 496,181 | +16,632 |
+| DMEM free | 41,203 | 24,571 | -16,632 |
+| DTCM used | 53,797 | 53,269 | -528 |
+| DTCM free | 11,738 | 12,266 | +528 |
+
+The `.ota_ram` group starts at `0x28075f08` and contains 8,328 B for the
+shared HSM backend, 4,392 B for the verifier, 3,196 B for the acceptor's
+stack and state, 192 B for AES instances, and 524 B for the relocated HSM
+mailbox. CRAM and reserved PSRAM match the default. Disassembly shows a
+360 B acceptor entry frame, a 2,160 B HTTP worker entry allocation, and a
+456 B verify entry frame before nested calls. Board stack watermarks are
+pending. See the [O1a board handoff](tasks/O1a-board-handoff.md).
+
+The estimated signed image falls 3,920 B short of the 64 KiB headroom floor.
+If a fresh signed build confirms this, the opt-in image can reclaim space
+from the 62,358 B built-in pack. A smaller fallback plus packs delivered
+over Wi-Fi would preserve the floor and leave the normal build intact.
+
 ## I2S1 opt-in with Wi-Fi linked
 
 The before/after default builds at `697e8b2` matched from `MEMORY CONFIGURATION`
@@ -211,8 +245,8 @@ Generated tables below remain the older baseline. Regenerate with
 `scripts/memmap.ps1 -Variant m1-wifi1 -Document` after a successful build; no
 replacement table has been fabricated from unlinked objects.
 
-Date: 2026-11-22
-Commit: `8819dc1` (working tree)
+Date: 2026-11-27
+Commit: `e101815` (working tree)
 
 Generated from the TI linker map by `tools/memmap.py` (ported from doom_cc35,
 classifier adapted to this project). Regenerate after a firmware build:
@@ -321,12 +355,12 @@ by TI (some shared-region names are truncated). Reserved wireless/peripheral
 and off-target LOG regions are not application RAM. The 1-byte PSRAM region
 in `=0` is a linker placeholder, not usable memory.
 
-| Region | Origin | x2-default size | x2-default used | x2-default free | x2-default % used |
+| Region | Origin | o1a-default size | o1a-default used | o1a-default free | o1a-default % used |
 | --- | --- | --- | --- | --- | --- |
-| CRAM | 0x00000000 | 32,768 | 14,072 | 18,696 | 42.94% |
+| CRAM | 0x00000000 | 32,768 | 14,504 | 18,264 | 44.26% |
 | FLASH_INT_VEC | 0x14000000 | 9,216 | 8,468 | 748 | 91.88% **HIGH** |
-| FLASH | 0x14002400 | 1,805,312 | 1,723,620 | 81,692 | 95.47% **HIGH** |
-| TCM_DRAM_NON_SECURE | 0x20000000 | 65,535 | 53,609 | 11,926 | 81.80% |
+| FLASH | 0x14002400 | 1,805,312 | 1,730,644 | 74,668 | 95.86% **HIGH** |
+| TCM_DRAM_NON_SECURE | 0x20000000 | 65,535 | 53,797 | 11,738 | 82.09% |
 | CONNECTIVITY_SHARED_M | 0x28000000 | 256 | 132 | 124 | 51.56% |
 | BOOT_REPORT_SHARED_ME | 0x28000100 | 3,248 | 0 | 3,248 | 0.00% |
 | DRAM | 0x28000db0 | 520,752 | 479,549 | 41,203 | 92.09% **HIGH** |
@@ -348,13 +382,13 @@ COPY logging sections are excluded. All parsed inputs and attributes are
 available through `--json`. Our objects are split into LVGL, UI, assets,
 display, wifi/app and platform by object name prefix.
 
-### x2-default
+### o1a-default
 
 #### CRAM
 
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
-| output (run) | `.TI.ramfunc` | 13,796 | LVGL: 11,848; SDK/driver: 1,882; display: 48; runtime: 18 |
+| output (run) | `.TI.ramfunc` | 14,228 | LVGL: 12,280; SDK/driver: 1,882; display: 48; runtime: 18 |
 | output (load/run) | `.ramVecs` | 276 | SDK/driver: 276 |
 | input | lvgl_draw_sw_blend_lv_draw_sw_blend_to_rgb565_swapped.obj (.TI.ramfunc) in .TI.ramfunc [run] | 3,130 | LVGL |
 | input | lvgl_draw_sw_blend_lv_draw_sw_blend_to_rgb565.obj (.TI.ramfunc) in .TI.ramfunc [run] | 2,808 | LVGL |
@@ -363,7 +397,7 @@ display, wifi/app and platform by object name prefix.
 | input | lvgl_misc_lv_math.obj (.TI.ramfunc) in .TI.ramfunc [run] | 460 | LVGL |
 | input | lvgl_stdlib_builtin_lv_string_builtin.obj (.TI.ramfunc) in .TI.ramfunc [run] | 460 | LVGL |
 | input | lvgl_draw_lv_draw_label.obj (.TI.ramfunc) in .TI.ramfunc [run] | 418 | LVGL |
-| input | lvgl_draw_sw_lv_draw_sw_letter.obj (.TI.ramfunc) in .TI.ramfunc [run] | 412 | LVGL |
+| input | lvgl_draw_lv_draw_line.obj (.TI.ramfunc) in .TI.ramfunc [run] | 416 | LVGL |
 
 #### FLASH_INT_VEC
 
@@ -378,10 +412,10 @@ display, wifi/app and platform by object name prefix.
 
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
-| output (load/run) | `.text` | 1,123,488 | LVGL: 108,604; RTOS: 11,812; SDK/driver: 62,508; SDK/network: 862,946; UI: 2,766; assets: 22,270; bench/test-only: 1,786; display: 10,264; platform: 19,160; runtime: 15,992; wifi/app: 5,380 |
-| output (load/run) | `.rodata` | 517,280 | LVGL: 134,188; RTOS: 81; SDK/driver: 5,474; SDK/network: 204,904; UI: 155,646; assets: 5,324; bench/test-only: 274; display: 3,713; platform: 5,228; runtime: 633; wifi/app: 1,815 |
+| output (load/run) | `.text` | 1,129,056 | LVGL: 108,928; RTOS: 11,812; SDK/driver: 62,508; SDK/network: 862,946; UI: 5,808; assets: 22,270; bench/test-only: 1,786; display: 10,496; platform: 21,142; runtime: 15,980; wifi/app: 5,380 |
+| output (load/run) | `.rodata` | 518,304 | LVGL: 134,188; RTOS: 81; SDK/driver: 5,474; SDK/network: 204,904; UI: 155,733; assets: 5,324; bench/test-only: 274; display: 3,935; platform: 5,942; runtime: 634; wifi/app: 1,815 |
 | output (load/run) | `.asset_flash` | 62,368 | assets: 62,358; runtime: 10 |
-| output (load) | `.TI.ramfunc` | 13,796 | LVGL: 11,848; SDK/driver: 1,882; display: 48; runtime: 18 |
+| output (load) | `.TI.ramfunc` | 14,228 | LVGL: 12,280; SDK/driver: 1,882; display: 48; runtime: 18 |
 | output (load/run) | `.text.__TI` | 3,732 | runtime: 3,732 |
 | output (load/run) | `.cinit` | 2,940 | runtime: 2,940 |
 | output (load/run) | `.binit` | 16 | runtime: 16 |
@@ -399,8 +433,8 @@ display, wifi/app and platform by object name prefix.
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
 | output (load/run) | `.dtcm_dma` | 32,640 | display: 32,640 |
-| output (load/run) | `.bss` | 17,744 | LVGL: 28; RTOS: 1,860; SDK/driver: 9,102; SDK/network: 3,805; assets: 84; display: 1,037; platform: 1,664; runtime: 164 |
-| output (load/run) | `.data` | 3,225 | RTOS: 794; SDK/driver: 437; SDK/network: 497; UI: 200; assets: 136; bench/test-only: 32; display: 224; platform: 584; runtime: 321 |
+| output (load/run) | `.bss` | 17,780 | LVGL: 28; RTOS: 1,860; SDK/driver: 9,102; SDK/network: 3,805; assets: 84; display: 1,037; platform: 1,700; runtime: 164 |
+| output (load/run) | `.data` | 3,373 | RTOS: 794; SDK/driver: 437; SDK/network: 497; UI: 288; assets: 136; bench/test-only: 32; display: 224; platform: 644; runtime: 321 |
 | input | lcd_buffers.obj (.dtcm_dma) in .dtcm_dma [load/run] | 32,640 | display |
 | input | ti_drivers_config.obj (.bss.gl_PSA_Key) in .bss [load/run] | 3,304 | SDK/driver |
 | input | ti_drivers_config.obj (.bss.volatileAllocBuffer) in .bss [load/run] | 2,760 | SDK/driver |

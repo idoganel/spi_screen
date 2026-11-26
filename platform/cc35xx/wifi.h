@@ -2,6 +2,9 @@
 #define WIFI_H
 #include <stddef.h>
 #include <stdint.h>
+#if CC35_SIV_OTA
+int wifi_joined(void);
+#endif
 #if CC35_HSM_I2S_TEST
 int wifi_radio_active(void);
 #endif
