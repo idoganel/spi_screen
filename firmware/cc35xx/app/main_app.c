@@ -5,6 +5,7 @@
 #include "st7789.h"
 #include "lcd_console.h"
 #include "lvport.h"
+#include "fan.h"
 #include "sys_stats.h"
 #include "wifi_join.h"
 #if CC35_XFLASH
@@ -64,6 +65,8 @@ static void cc35_app(void *arg)
     xflash_probe();
 #endif
     if (lvport_start() != 0) { cc35_console_write("LV START ERROR\r\n"); }
+    /* PWM idles at 0 %, so a fan that is wired up stays stopped until FAN <duty>. */
+    cc35_console_write(fan_init() == 0 ? "FAN INIT OK; FAN <0..100> | FAN STATUS\r\n" : "FAN INIT ERROR\r\n");
 #if CC35_WIFI
     if (asset_service_init() || wifi_init()) { cc35_console_write("WIFI INIT ERROR\r\n"); }
     cc35_console_write("WIFI JOIN <ssid> <password> | STATUS | STATS | LEAVE (SSID/password echo as *)\r\n");
@@ -103,6 +106,7 @@ static void cc35_app(void *arg)
                 else if (cc35_app_is_reset(line)) { cc35_system_reset(); }
                 else if (sys_stats_command(line)) { }
                 else if (lcd_console_diagnostics(line)) { }
+                else if (fan_console_command(line)) { }
 #if CC35_HSM_I2S_TEST
                 else if (hsm_i2s_test_command(line)) { }
                 else if (hsm_i2s_test_busy()) { cc35_console_write("HSMI2S BUSY; STATUS / STOP / RESET\r\n"); }

@@ -2,10 +2,14 @@
 SHELL := cmd.exe
 .DEFAULT_GOAL := all
 .NOTPARALLEL:
-FW_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
-REPO_DIR := $(abspath $(FW_DIR)/../..)
+# GNU make cannot handle spaces in targets, prerequisites or wildcard patterns, and this repo may live
+# under such a path (OneDrive - ...). So every path make sees is relative to the repo root: run make
+# from the repo root with -f firmware/cc35xx/makefile (scripts/build-fw.ps1 does). Absolute paths are
+# used only for the read-only tool installs (paths.mk) and inside quoted command arguments.
+FW_DIR := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
+REPO_DIR := .
 include $(FW_DIR)/paths.mk
-override BUILD_DIR := $(REPO_DIR)/build/fw
+override BUILD_DIR := build/fw
 TOOLBOX_RUNTIME := $(BUILD_DIR)/toolbox-runtime
 CC := "$(TICLANG_ARMCOMPILER)/bin/tiarmclang.exe"
 # F1 deliberately supports only the proven board #2X image configuration.
@@ -65,7 +69,7 @@ endif
 endif
 EXTRA_SOURCE_DIRS ?=
 EXTRA_INCLUDE_PATHS ?=
-ASSET_PACK ?= $(REPO_DIR)/build/assets-short.bin
+ASSET_PACK ?= build/assets-short.bin
 LVGL_FAST_MEM ?= 1
 LVPORT_DEFAULT_MODE ?= dtcm8s
 ifeq ($(filter $(LVPORT_DEFAULT_MODE),dtcm8s dtcm8c dmem16),)
@@ -76,8 +80,8 @@ $(error LVGL_FAST_MEM must be 0 or 1)
 endif
 -include $(BUILD_DIR)/lvgl_sources.mk
 GIT_SHA := $(shell git -C "$(REPO_DIR)" rev-parse --short HEAD 2>NUL)
-export TEMP := $(BUILD_DIR)/temp
-export TMP := $(BUILD_DIR)/temp
+export TEMP := $(CURDIR)/$(BUILD_DIR)/temp
+export TMP := $(CURDIR)/$(BUILD_DIR)/temp
 export PYTHONDONTWRITEBYTECODE := 1
 export CCS_HOST_OS := win32
 SYSCFG_CMD = "$(SYSCONFIG_TOOL)" --compiler ticlang --product "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/.metadata/product.json" --product "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)/.metadata/product.json"
@@ -94,9 +98,9 @@ ifneq ($(LV_PROF),1)
 $(error LV_TRACE=1 requires LV_PROF=1)
 endif
 endif
-CC35_ENCODER ?= 0
-ifeq ($(filter $(CC35_ENCODER),0 1),)
-$(error CC35_ENCODER must be 0 or 1)
+CC35_INPUT_BTN_EVENTS ?= 1
+ifeq ($(filter $(CC35_INPUT_BTN_EVENTS),0 1),)
+$(error CC35_INPUT_BTN_EVENTS must be 0 or 1)
 endif
 ifeq ($(filter $(LV_PROF),0 1),)
 $(error LV_PROF must be 0 or 1)
@@ -107,7 +111,7 @@ CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
     -DCC35_DMA_TRACE=$(CC35_DMA_TRACE) -DCC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) -DCC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) \
     -include "$(REPO_DIR)/platform/cc35xx/idle.h" \
     -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
-    -DSPI_TARGET_CC35=1 -DCC35_WIFI=$(CC35_WIFI) -DCC35_ENCODER=$(CC35_ENCODER) -DLV_PROF=$(LV_PROF) -DLV_TRACE=$(LV_TRACE) -I"$(REPO_DIR)/common" -DLV_CONF_PATH=\"$(REPO_DIR)/config/lv_conf.h\" \
+    -DSPI_TARGET_CC35=1 -DCC35_WIFI=$(CC35_WIFI) -DCC35_INPUT_BTN_EVENTS=$(CC35_INPUT_BTN_EVENTS) -DLV_PROF=$(LV_PROF) -DLV_TRACE=$(LV_TRACE) -I"$(REPO_DIR)/common" -I"$(REPO_DIR)" -DLV_CONF_PATH=\"config/lv_conf.h\" \
     -DLVGL_FAST_MEM=$(LVGL_FAST_MEM) -DLVPORT_DEFAULT_MODE=\"$(LVPORT_DEFAULT_MODE)\" \
     -I"$(REPO_DIR)/third_party/lvgl" -I"$(REPO_DIR)/ui" -I"$(REPO_DIR)/assets" \
     -DCC35_BUILD_ID=\"$(GIT_SHA)\" -DCC35_HAVE_PSRAM=1 \
@@ -167,8 +171,8 @@ OBJECTS := $(foreach source,$(SOURCES),$(BUILD_DIR)/$(call object_name,$(source)
 
 .PHONY: all configure compile images FORCE
 all: configure
-	$(MAKE) -C "$(BUILD_DIR)" -f "$(FW_DIR)/makefile" compile
-	$(MAKE) -C "$(BUILD_DIR)" -f "$(FW_DIR)/makefile" images
+	$(MAKE) -f "$(FW_DIR)/makefile" compile
+	$(MAKE) -f "$(FW_DIR)/makefile" images
 configure:
 	@echo CC35_XFLASH=$(CC35_XFLASH)
 	@echo CC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK)

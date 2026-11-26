@@ -50,6 +50,10 @@ int main(void)
     CHECK(lvport_parse("LV MODE dmem16 extra", &r) == -1);
     CHECK(lvport_parse("LV STATS extra", &r) == -1);
     CHECK(lvport_parse("LV SCENE full", &r) == 1 && r.value == 1);
+    CHECK(lvport_parse("lv scene app", &r) == 1 && r.operation == LVPORT_SCENE && r.value == 3);
+    CHECK(lvport_parse("app", &r) == 1 && r.operation == LVPORT_APP);
+    CHECK(lvport_parse("APP", &r) == 1 && r.operation == LVPORT_APP);
+    CHECK(lvport_parse("APP now", &r) == 0);
     CHECK(lvport_parse("LV PERF 1", &r) == 1 && r.value == 1);
     CHECK(lvport_parse("LV PERF 2", &r) == -1);
     CHECK(lvport_parse("LV MEM 1", &r) == 1 && r.operation == LVPORT_MEM && r.value == 1);

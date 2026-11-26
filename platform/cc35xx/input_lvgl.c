@@ -2,6 +2,7 @@
 #include "lvgl.h"
 #include "ui_fan.h"
 #include "ui_demo.h"
+#include "ui_app.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -14,6 +15,15 @@ static void input_lvgl_read(lv_indev_t *indev, lv_indev_data_t *data)
     /* The fan owns the direct-edit/click-next policy. Keep LVGL's implicit
      * navigate/edit toggle out of this one-knob interface. */
     while(input_read(&event)) ui_fan_input(event.steps, event.click);
+#if CC35_INPUT_BTN_EVENTS
+    /* Typed NAV/FUNC presses go to the demo state machine. This read callback runs in the LVGL
+     * task, the single consumer of the typed queue. ui_app_event ignores events until ui_app_init. */
+    input_btn_event_t button;
+    while(input_btn_pop(&button)) {
+        ui_btn_event_t app_event = { button.button, button.kind };
+        ui_app_event(app_event, lv_tick_get());
+    }
+#endif
     data->state = LV_INDEV_STATE_RELEASED;
     data->enc_diff = 0;
 }

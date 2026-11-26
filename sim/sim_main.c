@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "lvgl.h"
 #include "ui_bench.h"
 #include "ui_demo.h"
@@ -10,6 +11,7 @@
 #include "sim_assets.h"
 #include "sim_assets_scene.h"
 #include "ui_fan.h"
+#include "ui_app.h"
 #include "input_core.h"
 #include "sys_metrics.h"
 
@@ -31,7 +33,20 @@ typedef struct {
     bool print_state;
     bool memory;
     bool metrics;
+    bool app;               /* --scene app: the WATCH/FAN/VIDEO state machine */
+    ui_state_t state;       /* --state, app scene only */
+    const char *script;     /* --script, app scene only */
+    bool have_time;
+    uint8_t hh, mm, ss;     /* --time, app scene only */
 } sim_options_t;
+
+#define SIM_SCRIPT_MAX 64U
+typedef struct { uint32_t at_ms; uint8_t button; uint8_t kind; } sim_script_item_t;
+#define SIM_BTN_VIDEO_END 255U
+static sim_script_item_t sim_script[SIM_SCRIPT_MAX];
+static uint32_t sim_script_count, sim_script_next;
+static bool sim_app_scene;
+static uint32_t sim_app_window_now, sim_hook_now;
 
 static uint16_t sim_frame[SIM_WIDTH * SIM_HEIGHT];
 static uint32_t sim_tick;
@@ -100,7 +115,8 @@ static bool sim_parse(int argc, char **argv, sim_options_t *options)
         const char *key = argv[index++];
         const char *value = argv[index++];
         if(strcmp(key, "--scene") == 0) {
-            if(strcmp(value, "fan") == 0) options->scene = UI_BENCH_FAN;
+            if(strcmp(value, "app") == 0) { options->scene = UI_BENCH_FAN; options->app = true; }
+            else if(strcmp(value, "fan") == 0) options->scene = UI_BENCH_FAN;
             else if(strcmp(value, "full") == 0) options->scene = UI_BENCH_FULL;
             else return false;
         }
@@ -119,6 +135,20 @@ static bool sim_parse(int argc, char **argv, sim_options_t *options)
             if(!sim_parse_number(value, SIM_HEIGHT, &options->band_rows) || options->band_rows == 0) return false;
         }
         else if(strcmp(key, "--input") == 0) options->input = value;
+        else if(strcmp(key, "--state") == 0) {
+            if(strcmp(value, "watch") == 0) options->state = UI_STATE_WATCH;
+            else if(strcmp(value, "fan") == 0) options->state = UI_STATE_FAN;
+            else if(strcmp(value, "video") == 0) options->state = UI_STATE_VIDEO;
+            else return false;
+        }
+        else if(strcmp(key, "--script") == 0) options->script = value;
+        else if(strcmp(key, "--time") == 0) {
+            unsigned h, m, s;
+            char tail;
+            if(sscanf(value, "%u:%u:%u%c", &h, &m, &s, &tail) != 3 || h > 23 || m > 59 || s > 59) return false;
+            options->hh = (uint8_t)h; options->mm = (uint8_t)m; options->ss = (uint8_t)s;
+            options->have_time = true;
+        }
         else if(options->bench && (strcmp(key, "--mem") == 0 || strcmp(key, "--metrics") == 0)) {
             if(strcmp(value, "0") && strcmp(value, "1")) return false;
             if(!strcmp(key, "--mem")) options->memory = !strcmp(value, "1");
@@ -126,7 +156,9 @@ static bool sim_parse(int argc, char **argv, sim_options_t *options)
         }
         else return false;
     }
-    if((options->input || options->print_state) && (!options->dump || options->scene != UI_BENCH_FAN)) return false;
+    if(options->input && (!options->dump || options->scene != UI_BENCH_FAN || options->app)) return false;
+    if(options->print_state && (!options->dump || options->scene != UI_BENCH_FAN)) return false;
+    if(!options->app && (options->state != UI_STATE_WATCH || options->script || options->have_time)) return false;
     return true;
 }
 
@@ -151,8 +183,85 @@ static bool sim_input_script(const char *script)
     return true;
 }
 
+/* "[ms@]NAV:S|NAV:L|FUNC:S|FUNC:L|END", comma separated. A missing time repeats the previous one. */
+static bool sim_parse_script(const char *text)
+{
+    sim_script_count = sim_script_next = 0;
+    if(!text) return true;
+    if(!*text) return false;
+    uint32_t last = 0;
+    while(*text) {
+        char item[32];
+        size_t n = 0;
+        while(*text && *text != ',') {
+            if(n == sizeof(item) - 1) return false;
+            item[n++] = *text++;
+        }
+        item[n] = 0;
+        if(*text == ',' && !*++text) return false;
+        if(sim_script_count == SIM_SCRIPT_MAX) return false;
+        const char *what = item;
+        uint32_t at = last;
+        char *at_sign = strchr(item, '@');
+        if(at_sign) {
+            *at_sign = 0;
+            if(!sim_parse_number(item, 3600000U, &at)) return false;
+            what = at_sign + 1;
+        }
+        if(at < last) return false;
+        sim_script_item_t *out = &sim_script[sim_script_count];
+        out->at_ms = at;
+        if(strcmp(what, "END") == 0) { out->button = SIM_BTN_VIDEO_END; out->kind = 0; }
+        else {
+            if(strncmp(what, "NAV:", 4) == 0) { out->button = UI_BTN_NAV; what += 4; }
+            else if(strncmp(what, "FUNC:", 5) == 0) { out->button = UI_BTN_FUNC; what += 5; }
+            else return false;
+            if(strcmp(what, "S") == 0) out->kind = UI_PRESS_SHORT;
+            else if(strcmp(what, "L") == 0) out->kind = UI_PRESS_LONG;
+            else return false;
+        }
+        last = at;
+        ++sim_script_count;
+    }
+    return true;
+}
+
+static void sim_app_event(uint8_t button, uint8_t kind, uint32_t now_ms)
+{
+    if(button == SIM_BTN_VIDEO_END) ui_app_video_ended(now_ms);
+    else { ui_btn_event_t e = {button, kind}; ui_app_event(e, now_ms); }
+}
+
+static void sim_step(uint32_t now_ms)
+{
+    if(!sim_app_scene) { ui_bench_step(now_ms); return; }
+    while(sim_script_next < sim_script_count && sim_script[sim_script_next].at_ms <= now_ms) {
+        const sim_script_item_t *item = &sim_script[sim_script_next++];
+        sim_hook_now = item->at_ms;
+        sim_app_event(item->button, item->kind, item->at_ms);
+    }
+    ui_app_tick(now_ms);
+}
+
+/* Stub hooks: print what the firmware glue would be asked to do. */
+static void sim_hook_video_start(void *c) { (void)c; printf("[%u ms] hook video_start\n", (unsigned)sim_hook_now); }
+static void sim_hook_video_stop(void *c) { (void)c; printf("[%u ms] hook video_stop\n", (unsigned)sim_hook_now); }
+static void sim_hook_melody(void *c, bool on) { (void)c; printf("[%u ms] hook melody_set(%d)\n", (unsigned)sim_hook_now, on); }
+static void sim_hook_fan(void *c, uint8_t pct) { (void)c; printf("[%u ms] hook fan_set_speed(%u)\n", (unsigned)sim_hook_now, pct); }
+static void sim_hook_power(void *c, int active) { (void)c; printf("[%u ms] hook power_profile(%d)\n", (unsigned)sim_hook_now, active); }
+static const ui_app_hooks_t sim_hooks = {
+    sim_hook_video_start, sim_hook_video_stop, sim_hook_melody, sim_hook_fan, sim_hook_power, NULL
+};
+
 static void sim_print_state(void)
 {
+    if(sim_app_scene) {
+        ui_state_t state = ui_app_state();
+        printf("APP state=%s melody=%d speed=%u\n",
+            state == UI_STATE_WATCH ? "watch" : state == UI_STATE_FAN ? "fan" : "video",
+            ui_app_melody(), ui_fan_control()->speed_pct);
+        return;
+    }
     const ui_ctrl_t *ctrl = ui_fan_control();
     printf("STATE speed=%u mode=%u heat=%u focus=%s demo=%s\n",
         ctrl->speed_pct, ctrl->mode, ctrl->heat_level,
@@ -224,7 +333,8 @@ static bool sim_write_bmp(const char *path)
 static void sim_render(lv_display_t *disp, uint32_t now_ms)
 {
     sim_tick = now_ms;
-    ui_bench_step(now_ms);
+    sim_hook_now = now_ms;
+    sim_step(now_ms);
     lv_timer_handler();
     /* Also render the final sub-step (including --dump 0) before returning. */
     lv_refr_now(disp);
@@ -258,7 +368,20 @@ static int sim_headless(const sim_options_t *options)
     lv_sysmon_performance_pause(disp);
     if(options->memory) lv_sysmon_show_memory(disp);
     else lv_sysmon_hide_memory(disp);
-    ui_bench_create(disp, options->scene);
+    sim_app_scene = options->app;
+    if(options->app) {
+        if(!sim_parse_script(options->script)) {
+            fprintf(stderr, "Invalid event script\n");
+            lv_display_delete(disp); free(buffer_a); free(buffer_b); return 2;
+        }
+        /* Fixed default time keeps dumps reproducible. */
+        ui_app_init(NULL, &sim_hooks, 0);
+        if(options->have_time) ui_app_set_time(options->hh, options->mm, options->ss);
+        else ui_app_set_time(10, 10, 30);
+        ui_app_start_in(options->state, 0);
+        ui_app_tick(0);
+    }
+    else ui_bench_create(disp, options->scene);
     if(!sim_input_script(options->input)) {
         fprintf(stderr, "Invalid input script\n");
         lv_display_delete(disp); free(buffer_a); free(buffer_b); return 2;
@@ -299,7 +422,8 @@ static int sim_headless(const sim_options_t *options)
             for(uint32_t frame = 1; frame <= options->count; ++frame) {
                 LARGE_INTEGER start, end;
                 sim_tick = frame * SIM_STEP_MS;
-                ui_bench_step(sim_tick);
+                sim_hook_now = sim_tick;
+                sim_step(sim_tick);
                 QueryPerformanceCounter(&start);
                 lv_timer_handler();
                 lv_refr_now(disp);
@@ -323,7 +447,7 @@ static int sim_headless(const sim_options_t *options)
             printf("scene=%s format=%s frames=%u band_rows=%u buffers=2 "
                    "render_us min=%.2f avg=%.2f max=%.2f bands=%llu bands_per_frame=%.3f "
                    "bytes=%llu bytes_per_frame=%.3f demo=%s profiler_build=%d\n",
-                   options->scene == UI_BENCH_FAN ? "fan" : "full",
+                   options->app ? "app" : options->scene == UI_BENCH_FAN ? "fan" : "full",
                    options->swapped ? "rgb565s" : "rgb565", (unsigned)options->count,
                    (unsigned)options->band_rows, minimum, sum / options->count, maximum,
                    (unsigned long long)sim_bands, (double)sim_bands / options->count,
@@ -359,14 +483,22 @@ static int sim_headless(const sim_options_t *options)
 static void sim_key(lv_event_t *event)
 {
     uint32_t key = lv_event_get_key(event);
-    ui_fan_key(key);
     lv_display_t *disp = lv_event_get_user_data(event);
+    if(sim_app_scene && key != 'p' && key != 'P') {
+        /* a/A = NAV short/long, s/S = FUNC short/long, e = video ended; arrows edit the fan screen. */
+        if(key == 'a' || key == 'A') sim_app_event(UI_BTN_NAV, key == 'A', sim_app_window_now);
+        else if(key == 's' || key == 'S') sim_app_event(UI_BTN_FUNC, key == 'S', sim_app_window_now);
+        else if(key == 'e' || key == 'E') sim_app_event(SIM_BTN_VIDEO_END, 0, sim_app_window_now);
+        else if(ui_app_state() == UI_STATE_FAN) ui_fan_key(key);
+        return;
+    }
+    ui_fan_key(key);
     if(key == 'p' || key == 'P') {
         sim_perf = !sim_perf;
         if(sim_perf) lv_sysmon_show_performance(disp);
         else lv_sysmon_hide_performance(disp);
     }
-    else if(key == 'b' || key == 'B') {
+    else if((key == 'b' || key == 'B') && !sim_app_scene) {
         sim_window_scene = sim_window_scene == UI_BENCH_FAN ? UI_BENCH_FULL : UI_BENCH_FAN;
         ui_bench_create(disp, sim_window_scene);
         lv_indev_t *keypad = lv_windows_acquire_keypad_indev(disp);
@@ -374,7 +506,7 @@ static void sim_key(lv_event_t *event)
     }
 }
 
-static int sim_window(void)
+static int sim_window(const sim_options_t *options)
 {
     lv_display_t *disp = lv_windows_create_display(L"Dryer fan | P: performance | B: scene",
                                                    SIM_WIDTH, SIM_HEIGHT, 200, true, true);
@@ -387,8 +519,23 @@ static int sim_window(void)
         lv_unlock();
         return 1;
     }
-    ui_bench_create(disp, UI_BENCH_FAN);
-    lv_indev_set_group(keypad, ui_fan_group());
+    sim_app_scene = options->app;
+    if(options->app) {
+        if(!sim_parse_script(options->script)) { lv_unlock(); return 2; }
+        ui_app_init(NULL, &sim_hooks, 0);
+        if(options->have_time) ui_app_set_time(options->hh, options->mm, options->ss);
+        else {
+            /* Host clock for the window; the app keeps counting from ticks. */
+            time_t now = time(NULL);
+            struct tm *local = localtime(&now);
+            if(local) ui_app_set_time((uint8_t)local->tm_hour, (uint8_t)local->tm_min, (uint8_t)local->tm_sec);
+        }
+        ui_app_start_in(options->state, 0);
+        sim_window_scene = UI_BENCH_FAN;
+    }
+    else ui_bench_create(disp, UI_BENCH_FAN);
+    /* The app scene takes keys on the screen itself (default group); the fan scene on its widgets. */
+    lv_indev_set_group(keypad, options->app ? lv_group_get_default() : ui_fan_group());
     lv_obj_t *screen = lv_display_get_screen_active(disp);
     lv_group_add_obj(lv_group_get_default(), screen);
     lv_obj_add_event_cb(screen, sim_key, LV_EVENT_KEY, disp);
@@ -402,7 +549,9 @@ static int sim_window(void)
             lv_unlock();
             return 0;
         }
-        ui_bench_step((uint32_t)(GetTickCount64() - start));
+        sim_app_window_now = (uint32_t)(GetTickCount64() - start);
+        sim_hook_now = sim_app_window_now;
+        sim_step(sim_app_window_now);
         lv_unlock();
         lv_timer_handler();
         Sleep(4);
@@ -435,13 +584,13 @@ int main(int argc, char **argv)
     sim_options_t options;
     if(!sim_parse(argc, argv, &options)) {
         fprintf(stderr, "Usage: spi_sim [--dump time_ms out.bmp | --bench frames | --prof frames] "
-                        "[--scene fan|full] [--demo off|sweep|realistic] [--format rgb565|rgb565s] [--band-rows 1..240 (bench)] "
+                        "[--scene fan|full|app] [--state watch|fan|video --script \"[ms@]NAV:S|NAV:L|FUNC:S|FUNC:L|END,...\" --time HH:MM:SS (app)] [--demo off|sweep|realistic] [--format rgb565|rgb565s] [--band-rows 1..240 (bench)] "
                         "[--mem 0|1 --metrics 0|1 (bench)] [--input +5,click,-1 --print-state (fan dump)]\n");
         return 2;
     }
     ui_demo_set_profile(options.demo);
     lv_init();
-    if(!options.dump && !options.bench) return sim_window();
+    if(!options.dump && !options.bench) return sim_window(&options);
     /* LVGL's Windows OS backend uses TerminateThread in global draw teardown.
      * Keep the renderer process-scoped: CRT exit must not inherit a heap lock
      * from a worker terminated during its allocator cleanup. */

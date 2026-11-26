@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [switch]$Clean,
-    [string[]]$MakeVariables = @()
+    [string[]]$MakeVariables = @(),
+    # Optional host encoder (e.g. build/host-mingw/assetpack.exe from check-mingw.ps1).
+    [string]$AssetPack = ''
 )
 $ErrorActionPreference = 'Stop'
 $repo_root = Split-Path -Parent $PSScriptRoot
@@ -16,7 +18,7 @@ try {
     foreach ($directory in @($build_root, $fw_build)) {
         if (Test-Path -LiteralPath $directory) {
             $item = Get-Item -LiteralPath $directory -Force
-            if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            if (-not $item.PSIsContainer -or $item.LinkType) {
                 throw "Build directory must be a regular directory: $directory"
             }
             $resolved = (Resolve-Path -LiteralPath $directory).Path
@@ -44,6 +46,9 @@ try {
             throw "Expected a make variable NAME=value: $variable"
         }
     }
+    # GMAKE=... given as a make variable also selects the make executable.
+    $gmake_override = @($MakeVariables | Where-Object { $_ -match '^GMAKE=' } | Select-Object -First 1)
+    if ($gmake_override) { $make = $gmake_override[0].Substring(6) }
     $make_args = @('-f', 'firmware/cc35xx/makefile', 'all') + $MakeVariables
     $pack_override = @($MakeVariables | Where-Object { $_ -match '^ASSET_PACK=' })
     # P2 reserves persistent flash in both variants. Keep the short built-in
@@ -51,14 +56,16 @@ try {
     $default_pack = 'assets-short.bin'
     if (-not $pack_override -and -not $env:ASSET_PACK) {
         if (-not (Test-Path -LiteralPath (Join-Path $build_root $default_pack))) {
-            $encoder = @('build/host/Release/assetpack.exe', 'build/host/Debug/assetpack.exe') |
+            $candidates = @('build/host/Release/assetpack.exe', 'build/host/Debug/assetpack.exe', 'build/host-mingw/assetpack.exe')
+            if ($AssetPack) { $candidates = @($AssetPack) }
+            $encoder = $candidates |
                 Where-Object { Test-Path -LiteralPath (Join-Path $repo_root $_) } | Select-Object -First 1
-            if (-not $encoder) { throw 'Missing host assetpack.exe; run scripts/check.ps1 first.' }
+            if (-not $encoder) { throw 'Missing host assetpack.exe; run scripts/check.ps1 or scripts/check-mingw.ps1 first.' }
             [string[]]$short = @('--short')
             & python -B tools/assetpack.py testpack "build/$default_pack" --exe $encoder @short
             if ($LASTEXITCODE -ne 0) { throw 'Default asset testpack generation failed (local ffmpeg required).' }
         }
-        $make_args += @("ASSET_PACK=$($repo_root -replace '\\', '/')/build/$default_pack")
+        $make_args += @("ASSET_PACK=build/$default_pack")
     }
     $log = Join-Path $fw_build 'build.log'
     # Native stderr contains compiler diagnostics; only the exit code decides failure.
@@ -74,7 +81,7 @@ try {
         throw "Firmware build failed (make exit $make_exit). See $log"
     }
     $warnings = @(Get-Content -LiteralPath $log | Where-Object { $_ -match ':\d+:\d+: warning:' })
-    $own_warnings = @($warnings | Where-Object { $_ -match '[\\/]firmware[\\/]|[\\/]platform[\\/](cc35xx|common)[\\/]|[\\/]common[\\/]|[\\/]ui[\\/]|[\\/]assets[\\/]|[\\/]config[\\/]' }).Count
+    $own_warnings = @($warnings | Where-Object { ('/' + $_) -match '[\\/]firmware[\\/]|[\\/]platform[\\/](cc35xx|common)[\\/]|[\\/]common[\\/]|[\\/]ui[\\/]|[\\/]assets[\\/]|[\\/]config[\\/]' }).Count
     Write-Host "Compiler warnings: our files=$own_warnings, generated/SDK=$($warnings.Count - $own_warnings)"
     foreach ($artifact in @('spi_screen.out', 'spi_screen.map', 'toolbox/primary_vendor_image.sign.bin',
                             'toolbox/programming_instructions_image.sign.bin',

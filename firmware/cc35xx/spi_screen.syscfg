@@ -66,9 +66,13 @@ lcd_spi.spi.csnPin.$assign = "boosterpack.12";
 });
 // RES moved from BP.25 (GPIO4): on the LaunchPad that header pin is the ADC4
 // buffer path, so GPIO4 can't drive it (measured 0.9 V on board #1X).
-// BP.3 = GPIO18 is routed straight to the CC35.
+// BP.3 = GPIO18 is routed straight to the CC35. 2026-11-26: RES moved again, to
+// BP.6 (GPIO11, VIO1 3.3 V), because GPIO18 is the only free VIO1 pin that reaches
+// GPT0 and now carries the fan PWM (GPT0 ch2). GPIO11 reaches only GPT1, so it is
+// fine for a plain output. The encoder's B phase also uses GPIO11 but is off by
+// default (CC35_ENCODER=0); wire one or the other, not both.
 [["CONFIG_LCD_DC", "boosterpack.11"],
- ["CONFIG_LCD_RES", "boosterpack.3"]].forEach(function (pin) {
+ ["CONFIG_LCD_RES", "boosterpack.6"]].forEach(function (pin) {
     var gpio = GPIO.addInstance();
     gpio.$name = pin[0];
     gpio.mode = "Output";

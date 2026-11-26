@@ -1,6 +1,7 @@
 #include "ui_bench.h"
 #include "ui_fan.h"
 #include "ui_demo.h"
+#include "ui_app.h"
 #include "input_lvgl.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +16,8 @@ int input_start(void) { return 0; }
 bool input_read(input_event_t *event) { return input_queue_pop(&test_queue, event); }
 bool input_inject(input_event_t event) { return input_queue_push(&test_queue, event); }
 void input_report(char *out, size_t capacity) { snprintf(out, capacity, "INPUT TEST\n"); }
+bool input_btn_pop(input_btn_event_t *e) { (void)e; return false; }
+void ui_app_event(ui_btn_event_t e, uint32_t now_ms) { (void)e; (void)now_ms; }
 static uint32_t test_get_tick(void) { return test_tick; }
 static void test_key_event(lv_event_t *event) { ui_fan_key(lv_event_get_key(event)); }
 static void test_flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)

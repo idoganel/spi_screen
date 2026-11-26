@@ -12,6 +12,8 @@ typedef struct {
 
 /* One active fan scene. State is clamped to speed 0..100, heat/mode 0..3. */
 void ui_fan_create(lv_display_t *disp);
+/* Same scene built inside any 240x240 root object (used by ui_app). */
+void ui_fan_create_in(lv_obj_t *root);
 void ui_fan_set_state(const ui_fan_state_t *state);
 void ui_fan_set_phase(uint16_t angle_deg);
 lv_group_t *ui_fan_group(void);

@@ -15,6 +15,7 @@
 #include "ui_assets.h"
 #include "input_lvgl.h"
 #include "ui_fan.h"
+#include "demo_app.h"
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -174,6 +175,11 @@ static void lvport_scene_create(void)
         lvport_scene = UI_BENCH_FAN;
         ++lvport_errors;
     }
+    if ((unsigned)lvport_scene == 3) {
+        /* Demo: watch / fan / video state machine driven by the NAV and FUNC buttons. */
+        demo_app_create(lvport_display, lvport_tick());
+        return;
+    }
     ui_bench_create(lvport_display, lvport_scene);
 }
 
@@ -183,7 +189,8 @@ static void lvport_frame(uint32_t scene_ms)
     sys_trace(SYS_TRACE_REFRESH, 1);
     uint32_t start = prof_cycles();
     uint64_t waits = lvport_counts.wait;
-    if ((unsigned)lvport_scene != 2) { ui_bench_step(scene_ms); }
+    if ((unsigned)lvport_scene == 3) { demo_app_step(lvport_tick()); }
+    else if ((unsigned)lvport_scene != 2) { ui_bench_step(scene_ms); }
     lv_timer_handler();
     lv_refr_now(lvport_display);
     lvport_drain();
@@ -217,7 +224,8 @@ static void lvport_report(char *out, size_t capacity)
         "LV %s scene=%s window_ms=%lu frames=%lu fps=%lu.%03lu bands/frame=%lu.%03lu bytes/frame=%lu "
         "render_us=%lu wait_us=%lu swap_us=%lu task_busy_pct=%lu.%01lu idle_pct=%lu demo=%s "
         "pool_used=%lu pool_free=%lu pool_high=%lu stack_free_min=%lu/%u errors=%lu windows_cmd=%lu windows_continued=%lu\r\n",
-        lvport_modes[lvport_mode].name, (unsigned)lvport_scene == 2 ? "assets" : lvport_scene == UI_BENCH_FAN ? "fan" : "full",
+        lvport_modes[lvport_mode].name, (unsigned)lvport_scene == 2 ? "assets" : (unsigned)lvport_scene == 3 ? "app" :
+        lvport_scene == UI_BENCH_FAN ? "fan" : "full",
         (unsigned long)ms, (unsigned long)lvport_counts.frames,
         (unsigned long)(s.fps_milli / 1000), (unsigned long)(s.fps_milli % 1000),
         (unsigned long)(s.bands_milli / 1000), (unsigned long)(s.bands_milli % 1000),
@@ -233,6 +241,10 @@ static void lvport_report(char *out, size_t capacity)
     if ((unsigned)lvport_scene == 2) {
         size_t used = strlen(out);
         snprintf(out + used, capacity - used, "ASSET LV src=%s\r\n", asset_player_source());
+    }
+    if ((unsigned)lvport_scene == 3) {
+        size_t used = strlen(out);
+        demo_app_report(out + used, capacity - used);
     }
 }
 
@@ -302,6 +314,10 @@ static void lvport_execute(const lvport_request_t *r)
             lvport_paused = 0;
             lvport_set_mode(lvport_mode);
         }
+        break;
+    case LVPORT_APP:
+        if ((unsigned)lvport_scene == 3) { demo_app_report(lvport_response, sizeof(lvport_response)); }
+        else { strcpy(lvport_response, "ERROR APP needs LV SCENE app\r\n"); }
         break;
     case LVPORT_INPUT:
         input_lvgl_execute(lvport_injection, lvport_input_query, lvport_response, sizeof(lvport_response));
@@ -484,9 +500,23 @@ int lvport_console_command(const char *line)
         cc35_console_write("ERROR LV request still pending\r\n"); return 1;
     }
     lvport_request_t request;
+    input_btn_event_t btn_event;
+    int btn_parsed = input_btn_parse(line, &btn_event);
+    if(btn_parsed) {
+        if(btn_parsed < 0) cc35_console_write("ERROR INPUT NAV|FUNC SHORT|LONG\r\n");
+        else if(!lvport_ready) cc35_console_write("ERROR LVGL unavailable\r\n");
+        else if(!input_btn_inject(btn_event)) cc35_console_write("ERROR input queue full/unavailable\r\n");
+        else {
+            /* Typed events are queued through the input task; the LVGL request only prints the status. */
+            lvport_injection = (input_event_t){0, false}; lvport_input_query = true;
+            request.operation = LVPORT_INPUT; request.value = 0;
+            lvport_submit(&request);
+        }
+        return 1;
+    }
     int input_parsed = input_parse(line, &lvport_injection, &lvport_input_query);
     if(input_parsed) {
-        if(input_parsed < 0) cc35_console_write("ERROR INPUT [+1..1000|-1..1000|CLICK|LONG]\r\n");
+        if(input_parsed < 0) cc35_console_write("ERROR INPUT [+1..1000|-1..1000|CLICK|LONG|NAV|FUNC SHORT|LONG]\r\n");
         else if(!lvport_ready) cc35_console_write("ERROR LVGL unavailable\r\n");
         else {
             request.operation = LVPORT_INPUT; request.value = 0;
@@ -516,7 +546,8 @@ int lvport_console_command(const char *line)
 void lvport_help(void)
 {
     asset_player_help();
-    cc35_console_write("LV STATS | LV MODE dtcm8s|dtcm8c|dmem16 | LV SCENE fan|full|assets\r\n"
+    cc35_console_write("LV STATS | LV MODE dtcm8s|dtcm8c|dmem16 | LV SCENE fan|full|assets|app\r\n"
+        "APP (with LV SCENE app): state, melody, time and hook counters of the watch/fan/video demo\r\n"
         "LV PERF 0|1 | LV MEM 0|1 | LV PAUSE | LV RESUME | LV BENCH [seconds=5,1..60]\r\n"
         "SYS RESET | SYS CPU | SYS MEM | SYS STATS | SYS LOG <250..60000|off>\r\n"
         "LV PROF [seconds=5,1..60] | LV DEMO off|sweep|realistic\r\n"

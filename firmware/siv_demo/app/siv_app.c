@@ -202,6 +202,12 @@ static const char *siv_app_update(const char *line)
 
 static const char *siv_app_command(const char *verb, const char *args)
 {
+    if (!strcmp(verb, "ECHO")) {
+        /* Liveness probe that does not depend on the boot banner. It touches no
+         * HSM, flash or FWU state, so a reply proves only the UART and the loop. */
+        siv_app_print("SIV DATA echo=%s\r\n", args);
+        return NULL;
+    }
     if (!strcmp(verb, "UPDATE")) {
         return siv_app_update(args);
     }

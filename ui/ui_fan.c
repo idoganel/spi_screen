@@ -119,7 +119,11 @@ static void ui_fan_draw(lv_event_t *event)
 
 void ui_fan_create(lv_display_t *disp)
 {
-    lv_obj_t *screen = lv_display_get_screen_active(disp);
+    ui_fan_create_in(lv_display_get_screen_active(disp));
+}
+
+void ui_fan_create_in(lv_obj_t *screen)
+{
     lv_obj_clean(screen);
     lv_obj_remove_style_all(screen);
     lv_obj_set_style_bg_color(screen, lv_color_hex(0x101b27), 0);

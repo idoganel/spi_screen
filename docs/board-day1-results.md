@@ -1,0 +1,116 @@
+# Board day 1 results (2026-11-26)
+
+Board #2X, XDS110 `LS4205DO`. Console is **COM8** on this PC (the handoff says COM17). Repo copied to `C:\dyson\spi_screen` (no OneDrive path). Image: signed 1,735,772 B, the 2026-11-25 21:11 demo-glue build, not rebuilt today.
+
+## Flash
+
+| Step | Result |
+|---|---|
+| `scripts/flash.ps1 -Serial LS4205DO` as shipped | FAIL before touching the board: Toolbox resolved the repo-relative paths in `build/fw/toolbox/tool_settings.json` against `toolbox-runtime\` ("programming_instructions ... couldn't be found"). |
+| Workaround | Rewrote the generated `tool_settings.json` with absolute `C:/dyson/spi_screen/build/fw/toolbox/...` paths (original kept as `.orig`). `build-fw.ps1` regenerates the file, so this must be repeated after a rebuild, or fixed in the makefile/flash script. Not done. |
+| Flash retry | PASS, rc=0, vendor image 1,735,772 B written. |
+| Boot | PASS, console answers on COM8. Asset store was the small test pack (4 entries, `valid=0 restored=0`). |
+
+## Step 0: app scene (owner at the board)
+
+Reset returns the board to the old fan scene; `LV SCENE app` is needed after every reset.
+
+| Check | Result |
+|---|---|
+| `LV SCENE app`, `APP` | PASS `state=watch`, clock advances. Owner sees a clock face. |
+| BTN click, watch to fan | PASS `power_active=1` |
+| BTN-1 taps in fan | PASS `fan_speed=4` |
+| BTN-2 to video and back | PASS (placeholder screen, no video, as designed) `video_start=2 video_stop=2` (expected 1; the second is unexplained, maybe the long press in the video screen) |
+| Hold BTN-2 over 600 ms | Event recorded `melody_on=1 melody_off=1`; nothing visible (hook only counts, no audio driver yet). Not isolated with a before/after run. |
+| 15 s idle back to watch | PASS `power_watch=1` |
+| `INPUT` | `btn_events=1`, `btn_accepted=33 btn_consumed=33 btn_dropped=0` |
+| `LV STATS` in app scene (idle watch, 1 fps) | `fps=1.146 render_us=11274 errors=0 idle_pct=97` (not comparable with the fan references) |
+
+Not done: `INPUT NAV SHORT` / `INPUT FUNC LONG`, boot-to-first-frame time, comparison with `spi_sim --scene app`.
+
+## Step 1: D0 baseline (`tools/perfrun.py --port COM8 --duration 10`, data in `build/d0/perf/`)
+
+| Check | Reference | Measured | Verdict |
+|---|---|---|---|
+| Fan sweep | idle about 33%, 56.7 fps | idle 34%, 56.8 fps, p95 19 ms, spi_errors 0 | PASS |
+| Fan realistic | idle about 69%, 52 fps | idle 71%, 52.2 fps, p95 8 ms | PASS |
+| `ASSET PLAY v_motion` | 30 fps, late 0 | achieved 29.999 fps, late=0, errors=0, decode avg 9.9 ms | PASS |
+| `SYS MEM` | DMEM free about 36-41 KB, DTCM about 12-14 KB | DMEM static 479,573 / 520,752 (41,179 free), DTCM static 53,785 / 65,535 (11,750 free) | DTCM is just under the 12 KB reference; matches the build audit (11,750) |
+| `AUDIO TONE 1000 1000` | underruns 0 | underruns=0 errors=0 recoveries=0 `completed=22272` | Counters clean. No DAC output heard or checked (PCM5100A wiring not confirmed). |
+| Wi-Fi join | joined | NOT RUN: needs SSID and password from the owner | |
+
+## Step 2: O0 SIV demo bring-up: NOT DONE, the demo image does not boot
+
+The SIV demo has never run on any board (`docs/siv-ota.md`: every board check is "board pending"); this was its first attempt.
+
+| Item | Result |
+|---|---|
+| `scripts/build-siv.ps1` for 1.0.0.0 / 1.1.0.0 / 1.2.0.0 | PASS, 0 warnings in our files (5 SDK warnings in `psa_fwu.c`). Needed `TICLANG_ARMCOMPILER=C:/ti/ti-cgt-armllvm_release` in the environment (the default `ti_cgt_arm_llvm_4.0.4.LTS` does not exist here) and `GMAKE=C:/ti/ccs2110/...`. |
+| `scripts/flash-siv.ps1` | Needs `C:\python3` first on PATH, otherwise `audit_build.py` fails with a Python 2.7 syntax error ("Unsafe generated programming policy"). |
+| Flash 1.0.0.0 | PASS rc=0, 78,988 B image written, no warnings in the Toolbox log. |
+| Console | FAIL: 0 bytes on COM8 and COM9 after flash, reset (several times), power cycle and a 90 s listen. `SIV BOOT` is the first thing the code prints after `UART2_open`. |
+| `flash-siv.ps1 -Debug` | FAIL: `Timeout occur while waiting for acknowledge from device before move to execution`. The same `-Debug` flash of the product image succeeds, and the unsigned debug action requests are byte-identical. |
+| Compared with the product image | Same UART pins (5,6) and DMA channels (2,3), same linker vector placement and entry point (`resetISR`), same `cc35xx-conf.bin`. Different flash map (OTA: `FLASH_SIZE` 0x111000 vs 0x2FB000). Programming reports identical. |
+| Cause | Unknown. Not investigated further (needs a code review or a debugger on the demo image). |
+| Probe | `tools/ccs_probe.py` runs with CCS 2110 (`C:\ti\ccs2110\ccs\scripting\python\run.bat`). The first try timed out (script timeout 8 s, probably slow first start; unconfirmed). The second connected the XDS110 and ran the GEL scripts but got `Error -614` because the core was not in debug mode (it needs a Toolbox `-Debug` flash first). Not run successfully against a halted core. |
+
+No SIV numbers exist (KAT, BENCH, chunk timing, erase time, stalls). The SIV2 handoff steps (verify, install, rollback, fuse compare) were not started. No fuse command was run.
+
+## Step 3: O1 I2S under HSM load: PASS, 11/11 CLEAN
+
+Opt-in image (`CC35_HSM_I2S_TEST=1`), Wi-Fi never started, `LV SCENE fan`, `HSMI2S STATUS` first gave `active=0 reset_needed=0`. `py -3 -B tools/hsmi2s.py --port COM8 --seconds 60 --out build/i2s1-board.log`, 60 s per case. Final line: `HSMI2S END cases=11 stopped=0 reset_needed=0 verdict=CLEAN`. No DAC connected: the verdicts come from the MCU's own TX counters, nobody listened.
+
+| Load | Bytes | LCD | HSM ops | Tokens | Samples / expected | Underruns | Idle % | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| NONE | 1024 | 0 | 0 | 0 | 2646016 / 2646044 | 0 | 98 | CLEAN |
+| CPU | 1024 | 0 | 0 | 0 | 2645760 / 2646000 | 0 | 29 | CLEAN |
+| CMAC | 1024 | 0 | 113959 | 455836 | 2646016 / 2646044 | 0 | 19 | CLEAN |
+| CTR | 1024 | 0 | 114389 | 114389 | 2645760 / 2646000 | 0 | 19 | CLEAN |
+| SHA | 1024 | 0 | 233001 | 233001 | 2645760 / 2646044 | 0 | 20 | CLEAN |
+| RNG | 1024 | 0 | 137376 | 137376 | 2645760 / 2646044 | 0 | 19 | CLEAN |
+| MIX | 1024 | 0 | 117653 | 294134 | 2645760 / 2646044 | 0 | 20 | CLEAN |
+| MIX | 64 | 0 | 189411 | 473529 | 2645760 / 2646000 | 0 | 20 | CLEAN |
+| MIX | 4096 | 0 | 54000 | 135000 | 2645760 / 2646000 | 0 | 19 | CLEAN |
+| CPU | 1024 | 1 | 0 | 0 | 2646528 / 2646749 | 0 | 29 | CLEAN |
+| MIX | 1024 | 1 | 115552 | 288880 | 2647040 / 2647102 | 0 | 19 | CLEAN |
+
+Meaning for the plan: audio did not underrun while the HSM ran CMAC, CTR, SHA and RNG, also with fullscreen LCD DMA (last case). Longest single HSM operation 0.8 to 1.6 ms (`longest_us`). Scenario T2 (audio during a SIV verify) is not blocked by this test, but a real SIV verify was never run, so this covers the HSM primitives only.
+
+The I2S image did not pass the build's own audit: signed 1,743,612 B in a 1,806,336 B slot leaves 62,724 B, under the 65,536 B floor in `tools/fw_audit.py` ("Signed app headroom below 64 KiB"). Owner approved flashing it anyway for the test only. The product image (1,735,772 B) has about 70,564 B headroom; the test code costs about 7.8 KB.
+
+## Restore: product image back on the board
+
+Reflashed the saved product image (1,735,772 B, from `build/fw-product-backup/`). One flash hung once while loading the wireless firmware image (killed, retried, rc=0). Console answers, `LV SCENE app` and `APP` work, `HSMI2S STATUS` is rejected as expected. The asset pack is the 4-entry built-in one (`src=builtin`); the demo packs under `build/demo/` were not loaded. Wi-Fi join was not run (needs a network from the owner).
+
+## Wi-Fi (temporary open network `Stab_WPA3`, owner-provided, SSID name is a leftover, security is OPEN)
+
+Credentials file `build/wifi-temp.json` (`{"ssid":"Stab_WPA3","password":"","security":"OPEN"}`), `py -3 -B tools/wifi.py --port COM8 --credentials build/wifi-temp.json join`. The product image (not the I2S image) was running.
+
+| Check | Result |
+|---|---|
+| Join | PASS `WIFI UP ip=192.168.143.2 channel=6 reason=0`, `WIFI HIF errors=0`. Weak signal at first: RSSI -77 to -80 dBm. |
+| PC reach | PC adapter was not on the network at first and dropped off twice; after the owner reconnected, ping 0% loss, 4 to 27 ms. |
+| Upload at -77 to -80 dBm | FAIL: `packpush.py` of `demo_1p3mb.bin` ended after about 60 s with connection reset; the board had received 60,536 B, reported `WIFI DOWN reason=2`, and later rebooted (uptime 127 s, fresh-boot heap). Cause of the reboot unknown (the owner may have reset it; unconfirmed). |
+| After the owner moved the router closer (RSSI -49 to -52 dBm) | PASS: `{"ok": true, "bytes": 1257377, "crc32": "35d53fe4", "entries": 3, "kb_s": 243}`, 9.6 s on the host (about 235 KB/s), `rx_failed=0`. `ASSET LIST` shows `src=psram valid=1 entries=3` (fan_static, fan_intro, fan_detail15). |
+| Playback from the uploaded pack | `fan_intro`: 30.000 fps, late 0, decode avg 13.6 ms (max 15.7). `fan_detail15`: 14.999 fps (target 15), late 0, decode avg 24.7 ms (max 25.6). errors 0. |
+| `ASSET VERIFY` | Printed `bytes=11260004 pack_crc=ed6fc12b entries=1 crc=ok`, which is not our 1,257,377 B pack. Not understood; not counted as a pass for the pack. |
+| `perfrun --scenarios wifi-upload --duration 15` (fan sweep plus repeated uploads) | cpu_idle 27% (sweep baseline 34%), fps about 4 falling to 0.7 (1.03 over the window, baseline 56.8), spi_errors 0, `http_bytes` 7,545,078 in 15.5 s (about 490 KB/s, about six uploads), `tcpip_thread` 9.3% CPU. LVGL is paused while an upload is validated (`docs/assets.md`), so the fps drop is by design. Data in `build/d0/perf-wifi/`. |
+
+The pack is held only in PSRAM (`src=psram`): `ASSET SAVE` was not run, so a power cycle loses it.
+
+### Blank screen after the Wi-Fi upload runs (open, cause unknown)
+
+After the pack uploads and the `wifi-upload` perfrun scenario, the owner reported a blank screen. At that moment the firmware reported a healthy display: `LV STATS scene=fan fps=56.6 errors=0`, `LCD TIMEOUTS count=0`, `LCD DMA STATUS failed=0 unexpected=0`. `LCD INIT` (reports `LCD OK 240x240 ... actual_hz=40000000`) followed by `LV RESUME` brought the fan scene back. The backlight is tied to 3V3 (`docs/PLAN.md`), so it is not a backlight control issue. Not known: whether the uploads, the router move (a cable bump is possible), or something else blanked the panel, and nothing in the firmware counters detects this state. Owner priority: the display matters more than the Wi-Fi link, and the Wi-Fi side may be throttled if needed. Nothing was changed in the firmware for this.
+
+## Doc and tooling findings
+
+- Console is COM8 on this PC, not COM17.
+- `build/fw/toolbox/tool_settings.json` has repo-relative paths and `flash.ps1` fails ("programming_instructions ... couldn't be found" under `toolbox-runtime\`). Every build-fw run regenerates it. Workaround: rewrite to absolute paths. Needs a real fix in the makefile or `flash.ps1`.
+- `ccs2100` and `ti_cgt_arm_llvm_4.0.4.LTS` defaults in `paths.mk`, `build-siv.ps1` and the docs do not exist on this PC (here: `ccs2110`, `ti-cgt-armllvm_release`).
+- `build-fw.ps1` / `flash-siv.ps1` need `C:\python3` on PATH before Python 2.7.
+- `build/fw` is shared by all firmware variants; the I2S build overwrites the signed product image (backed up to `build/fw-product-backup/`).
+- The I2S test image fails the 64 KiB headroom audit by 2.8 KB.
+
+## Not done
+
+`ASSET SAVE` of the uploaded pack, `INPUT NAV SHORT` / `INPUT FUNC LONG`, isolated long-press check, boot-to-first-frame time, comparison with `spi_sim --scene app`, loading the demo asset pack, a successful probe session.

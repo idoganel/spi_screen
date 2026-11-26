@@ -123,8 +123,10 @@ as inputs with pull-downs: **pressed = high**, released = low.
 
 | Input | GPIO | BoosterPack | Action |
 |---|---:|---:|---|
-| BTN-1 | 2 | 19 | Short release: +1; hold at least 600 ms: click |
-| BTN-2 | 36 | 40 | Short release: -1; hold at least 600 ms: click |
+| BTN-1 (NAV) | 2 | 19 | Typed events (`CC35_INPUT_BTN_EVENTS=1`, default): short release <600 ms = NAV SHORT; 600 ms hold = NAV LONG fired while still held, release then silent |
+| BTN-2 (FUNC) | 36 | 40 | Same, FUNC SHORT / FUNC LONG. GPIO36 is VIO1 3.3 V (spi-pinmux.md). With `CC35_INPUT_BTN_EVENTS=0`: stand-in encoder (BTN-1 +1, BTN-2 -1, hold = click) |
+
+Console: `INPUT NAV|FUNC SHORT|LONG` pushes the same typed events as a physical press.
 | EC11 A / PHA | 10 | 5 | GPT1 channel 0; internal pull-up |
 | EC11 B / PHB | 11 | 6 | GPT1 channel 1; internal pull-up |
 | EC11 common | GND | 20 | Common for the two phase contacts |
