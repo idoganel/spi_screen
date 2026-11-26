@@ -6,6 +6,31 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def audit_siv_ota(text, allocation, dmem):
+    match = re.search(r'^\.ota_ram\s+0\s+([0-9a-f]{8})\s+([0-9a-f]{8})', allocation, re.M)
+    linked = bool(re.search(r'\bota_verify\.obj\b', allocation))
+    assert bool(match) == linked, 'SIV OTA state and code must be enabled together'
+    if not linked:
+        assert not re.search(r'\bsiv_(?:hsm|ota|update|container)\.obj\b', allocation), 'SIV OTA leaked into default build'
+        return {}
+    assert not re.search(r'psa_fwu|\bFWU\.a\b|\bsiv_(?:soft|link|fwu)\.obj\b|\bHSMXXF3_provisionHUK\b',
+                         text, re.I), 'Verify image links FWU, HUK provisioning or demo-only code'
+    assert 'AESCMACXXF3.obj' in allocation and 'AESCMACXXF3.c.obj' not in allocation, 'Expected the shared CMAC adaptation'
+    address, size = (int(value, 16) for value in match.groups())
+    end = address + size
+    assert address % 8 == 0 and dmem['origin'] <= address < end <= dmem['origin'] + dmem['size'], 'SIV OTA DMEM placement'
+    assert size <= 20_000, 'SIV OTA DMEM budget exceeds 20 KB'
+    assert re.search(r'^\s*' + f'{size:08x}' + r'\s+ota_dmem_bytes\b', text, re.M), 'OTA STATUS size differs from map'
+    for section in ('.internalRAM.siv_hsm', '.internalRAM.bss.ota_verify', '.internalRAM.bss.ota_http',
+                    '.bss.AESCMACXXF3_objects', '.bss.AESCTRXXF3_objects', '.bss.operation'):
+        inputs = re.findall(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+.*\('
+                            + re.escape(section) + r'\)', allocation, re.M)
+        assert len(inputs) == 1, f'Expected one SIV OTA input for {section}'
+        run, length = (int(value, 16) for value in inputs[0])
+        assert run % 4 == 0 and address <= run < run + length <= end, f'{section} must be aligned OTA DMEM'
+    return {'.ota_ram': {'address': address, 'bytes': size}}
+
+
 def audit():
     build = ROOT / 'build/fw'
     text = (build / 'spi_screen.map').read_text()
@@ -103,7 +128,7 @@ def audit():
     for match in re.finditer(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+.*\(\.internalRAM(?:\.[^)]*)?\)', allocation, re.M):
         address, size = int(match[1], 16), int(match[2], 16)
         assert dmem['origin'] <= address and address + size <= dmem['origin'] + dmem['size'], 'DMEM input escaped to DTCM'
-    placements = {}
+    placements = audit_siv_ota(text, allocation, dmem)
     stress = re.search(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+flash_stress\.obj\s+\(\.internalRAM.bss.flash_stress\)', allocation, re.M)
     if stress:
         address, size = int(stress[1], 16), int(stress[2], 16)

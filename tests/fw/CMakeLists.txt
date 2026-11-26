@@ -150,3 +150,17 @@ add_test(NAME siv_sender_fake_transport COMMAND python -B "${CMAKE_CURRENT_SOURC
     sender "${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME siv_rollback_policy COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/test_siv_tools.py"
     policy "${CMAKE_CURRENT_BINARY_DIR}")
+
+add_executable(test_siv_ota test_siv_ota.c ../../common/ota/siv_ota.c ../../assets/asset_http.c
+    ${siv_core}/siv.c ${siv_core}/siv_soft.c ${siv_core}/siv_container.c)
+target_include_directories(test_siv_ota PRIVATE ${siv_core} ../../common/ota ../../assets)
+target_compile_definitions(test_siv_ota PRIVATE CC35_SIV_OTA=1)
+if(MSVC)
+    target_compile_options(test_siv_ota PRIVATE /W4 /WX)
+endif()
+foreach(case split corrupt rate http)
+    add_test(NAME siv_ota_${case} COMMAND test_siv_ota ${case})
+endforeach()
+set_tests_properties(siv_ota_split PROPERTIES TIMEOUT 60)
+add_test(NAME siv_push_fake_server COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/test_siv_push.py"
+    "${CMAKE_CURRENT_BINARY_DIR}")

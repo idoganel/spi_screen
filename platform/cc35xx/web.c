@@ -20,6 +20,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#if CC35_SIV_OTA
+#include "ota_verify.h"
+#include <stdatomic.h>
+#endif
 
 #if CC35_OTA_LITE
 static char web_response[640];
@@ -35,6 +39,14 @@ static uint8_t web_input[1460] __attribute__((section(".internalRAM.bss.web"), a
 static char web_last[256] = "null";
 #endif
 static TaskHandle_t web_worker;
+#if CC35_SIV_OTA
+#define WEB_OTA_RAM __attribute__((section(".internalRAM.bss.ota_http"), aligned(8)))
+static TaskHandle_t web_acceptor WEB_OTA_RAM;
+static _Atomic int web_busy WEB_OTA_RAM;
+static StackType_t web_acceptor_stack[3072 / sizeof(StackType_t)]
+    WEB_OTA_RAM;
+static StaticTask_t web_acceptor_tcb WEB_OTA_RAM;
+#endif
 static uint32_t web_ms(void) { return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS; }
 static int web_write(int socket, const void *data, size_t size)
 {
@@ -123,6 +135,13 @@ static void web_client(int socket)
         if (!request.ready) {
             int error = asset_http_headers(&request, web_input, (size_t)count, &consumed, ASSET_PSRAM_CAPACITY);
             if (error) {
+#if CC35_SIV_OTA
+                if (request.route == ASSET_HTTP_OTA_VERIFY) {
+                    ota_verify_reject(web_response, error == 413 ? "size" : error == 411 ? "length" : "request", &request);
+                    web_reply(socket, error, web_response);
+                    return;
+                }
+#endif
                 web_error(socket, error, error == 413 ? "pack exceeds PSRAM capacity" :
                     error == 411 ? "Content-Length required" : "invalid request headers/path/query"); return;
             }
@@ -130,6 +149,13 @@ static void web_client(int socket)
                 if (web_ms() - start > 10000) { web_error(socket, 408, "header timeout"); return; }
                 continue;
             }
+#if CC35_SIV_OTA
+            if (request.route == ASSET_HTTP_OTA_VERIFY) {
+                int code = ota_verify_http(socket, &request, web_input, consumed, (size_t)count - consumed, web_response);
+                web_reply(socket, code, web_response);
+                return;
+            }
+#endif
             if (request.route != ASSET_HTTP_PACK) {
                 if (consumed != (size_t)count) { web_error(socket, 400, "unexpected body"); return; }
                 if (request.route == ASSET_HTTP_STATUS) { web_status(socket); }
@@ -174,6 +200,27 @@ static void web_client(int socket)
     }
 }
 #endif
+#if CC35_SIV_OTA
+static void web_close_reply(int socket)
+{
+    /* A full lwIP close in ESTABLISHED can reset a socket with unread data,
+     * discarding the early error. Queue the response and FIN first. */
+    (void)lwip_shutdown(socket, SHUT_WR);
+    lwip_close(socket);
+}
+
+static void web_client_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint32_t socket;
+        if (xTaskNotifyWait(0, 0, &socket, portMAX_DELAY) != pdTRUE) { continue; }
+        web_client((int)socket);
+        web_close_reply((int)socket);
+        atomic_store(&web_busy, 0);
+    }
+}
+#endif
 static void web_task(void *arg)
 {
     (void)arg;
@@ -182,6 +229,10 @@ static void web_task(void *arg)
     address.sin_port = PP_HTONS(80); address.sin_addr.s_addr = PP_HTONL(INADDR_ANY);
     if (listener < 0 || lwip_bind(listener, (struct sockaddr *)&address, sizeof(address)) || lwip_listen(listener, 1)) {
         if (listener >= 0) { lwip_close(listener); }
+#if CC35_SIV_OTA
+        vTaskDelete(web_worker);
+        web_acceptor = NULL;
+#endif
         web_worker = NULL;
         cc35_console_write("HTTP FAIL port=80\r\n"); vTaskDelete(NULL); return;
     }
@@ -193,13 +244,35 @@ static void web_task(void *arg)
         if (lwip_setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout))) {
             lwip_close(client); continue;
         }
+#if CC35_SIV_OTA
+        if (!atomic_exchange(&web_busy, 1)) {
+            /* One task owns the parser, asset scratch and HSM for the full request. */
+            xTaskNotify(web_worker, (uint32_t)client, eSetValueWithOverwrite);
+        } else {
+            char json[OTA_JSON_BYTES];
+            ota_verify_reject(json, "busy", NULL);
+            web_reply(client, 409, json);
+            web_close_reply(client);
+        }
+#else
         web_client(client); lwip_close(client);
+#endif
     }
 }
 int web_init(void)
 {
     if (web_worker) { return 0; }
+#if CC35_SIV_OTA
+    if (xTaskCreate(web_client_task, "http", 2048, NULL, 1, &web_worker) != pdPASS) { return -1; }
+    web_acceptor = xTaskCreateStatic(web_task, "http_accept", sizeof(web_acceptor_stack) / sizeof(StackType_t),
+                                    NULL, 1, web_acceptor_stack, &web_acceptor_tcb);
+    if (web_acceptor) { return 0; }
+    vTaskDelete(web_worker);
+    web_worker = NULL;
+    return -1;
+#else
     return xTaskCreate(web_task, "http", 2048, NULL, 1, &web_worker) == pdPASS ? 0 : -1;
+#endif
 }
 uint32_t web_stack_free(void)
 {
@@ -208,3 +281,12 @@ uint32_t web_stack_free(void)
     vTaskGetInfo(web_worker, &status, pdTRUE, eInvalid);
     return (uint32_t)status.usStackHighWaterMark * sizeof(StackType_t);
 }
+#if CC35_SIV_OTA
+uint32_t web_ota_listener_stack_free(void)
+{
+    if (!web_acceptor) { return 0; }
+    TaskStatus_t status;
+    vTaskGetInfo(web_acceptor, &status, pdTRUE, eInvalid);
+    return (uint32_t)status.usStackHighWaterMark * sizeof(StackType_t);
+}
+#endif

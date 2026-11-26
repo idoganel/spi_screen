@@ -144,6 +144,13 @@ SECTIONS
         .bss : {} ALIGN(4)
         .data : {} ALIGN(4)
     } > TCM_DRAM_NON_SECURE, RUN_END(st7789_dtcm_alloc_end)
+#if CC35_SIV_OTA
+    .ota_ram : {
+        *(.internalRAM.bss.ota* .internalRAM.siv_hsm)
+        *(.bss.AESCMACXXF3_objects .bss.AESCTRXXF3_objects)
+        -l"ti/drivers/secure/lib/ticlang/m33f/secure_drivers_cc35xx_mbedtls.a"<HSMXXF3.c.obj>(.bss.operation)
+    } > DRAM, ALIGN(8), RUN_SIZE(ota_dmem_bytes)
+#endif
     GROUP {
         .internalRAM : {} ALIGN(4)
         .internalRAM.bss : {

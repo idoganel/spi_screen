@@ -1,0 +1,254 @@
+#include "asset_http.h"
+#include "siv_ota.h"
+#include "siv_soft.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Only the host test intercepts begin. A regression that selects install
+ * reaches this fake and fails before it can use any supplied FWU pointer. */
+#define siv_update_begin siv_update_begin_real
+#include "siv_update.c"
+#undef siv_update_begin
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
+
+asset_error_t asset_pack_open(asset_pack_t *pack, const void *data, size_t size)
+{
+    (void)pack;
+    (void)data;
+    (void)size;
+    CHECK(!"OTA parsed an asset pack");
+    return ASSET_ERR_BOUNDS;
+}
+
+static const char *test_fwu_trap(void *arg, const siv_container *container)
+{
+    (void)arg;
+    (void)container;
+    CHECK(!"verify called FWU");
+    return "fwu";
+}
+
+const char *siv_update_begin(siv_update *u, const uint8_t *header, size_t header_len, uint64_t file_len,
+                             const siv_backend *backend, const uint8_t key[SIV_KEY],
+                             uint8_t *buffer, size_t capacity, const siv_fwu *fwu)
+{
+    static const siv_fwu fake = {.manifest_len = 1, .preflight = test_fwu_trap};
+    return siv_update_begin_real(u, header, header_len, file_len, backend, key, buffer, capacity, fwu ? &fake : NULL);
+}
+
+enum { CHUNK = SIV_OTA_CHUNK, RECORD = CHUNK + SIV_BLOCK, PLAIN = 2 * CHUNK + 17,
+       WIRE = SIV_HEADER_BYTES + 3 * SIV_BLOCK + PLAIN };
+static uint8_t fixture[WIRE], other[WIRE], damaged[WIRE + RECORD];
+static siv_soft soft;
+static siv_backend backend;
+static siv_ota_stream stream;
+
+static uint32_t test_now(void)
+{
+    static uint32_t now = UINT32_MAX - 1u;
+    return ++now;
+}
+
+static size_t test_make(uint8_t *wire, uint32_t bytes, uint32_t chunk, uint8_t id)
+{
+    const uint8_t file_id[16] = {id};
+    CHECK(!siv_container_header(wire, bytes, chunk, (siv_version){0, 1, 0, 0}, file_id));
+    uint32_t count = 1 + (bytes - 1) / chunk;
+    size_t offset = SIV_HEADER_BYTES;
+    uint8_t plain[SIV_OTA_CHUNK];
+    for (uint32_t i = 0; i < count; ++i) {
+        size_t len = bytes < chunk ? bytes : chunk;
+        CHECK(len <= sizeof(plain));
+        for (size_t j = 0; j < len; ++j) { plain[j] = (uint8_t)(j + i); }
+        uint8_t position[8];
+        siv_container_ad(position, i, count);
+        const uint8_t *ad[] = {wire, position};
+        const size_t sizes[] = {SIV_HEADER_BYTES, sizeof(position)};
+        CHECK(!siv_encrypt(&backend, siv_demo_key, ad, sizes, 2, plain, wire + offset + SIV_BLOCK,
+                           len, wire + offset));
+        offset += SIV_BLOCK + len;
+        bytes -= (uint32_t)len;
+    }
+    return offset;
+}
+
+static const char *test_feed(const uint8_t *wire, size_t count)
+{
+    return siv_ota_feed(&stream, &backend, wire, count, test_now);
+}
+
+static void test_wiped(void)
+{
+    for (size_t i = 0; i < sizeof(stream.data); ++i) { CHECK(!stream.data[i]); }
+    for (size_t i = 0; i < sizeof(stream.tag); ++i) { CHECK(!stream.tag[i]); }
+    for (size_t i = 0; i < sizeof(stream.header); ++i) {
+        CHECK(!stream.header[i] && !stream.update.header[i]);
+    }
+}
+
+static void test_fail(const uint8_t *wire, size_t count, size_t length, const char *reason, uint32_t chunks)
+{
+    siv_ota_begin(&stream, (uint32_t)length);
+    (void)test_feed(wire, count);
+    const char *actual = siv_ota_end(&stream, NULL);
+    CHECK(actual && (!reason || !strcmp(actual, reason)));
+    CHECK(stream.update.next == chunks);
+    CHECK(test_feed(fixture, WIRE) == actual);
+    test_wiped();
+}
+
+static void test_split(void)
+{
+    for (uint32_t seed = 0; seed <= 1000; ++seed) {
+        uint32_t random = seed;
+        siv_ota_begin(&stream, WIRE);
+        for (size_t offset = 0; offset < WIRE;) {
+            random = random * 1664525u + 1013904223u;
+            size_t n = seed ? 1 + random % (3 * RECORD) : offset == 0 ? SIV_HEADER_BYTES : RECORD;
+            if (seed == 1) { n = 1; }
+            if (n > WIRE - offset) { n = WIRE - offset; }
+            CHECK(!test_feed(fixture + offset, n));
+            offset += n;
+        }
+        CHECK(!siv_ota_end(&stream, NULL));
+        CHECK(stream.bytes == PLAIN && stream.update.next == 3);
+        CHECK(stream.crypto_us == 3 && stream.slowest_us == 1);
+        test_wiped();
+    }
+}
+
+static void test_corruption(void)
+{
+    /* For each truncation, test both a short Content-Length and EOF with the
+     * original length. Reuse authenticated prefixes to avoid repeating AES. */
+    for (size_t cut = 0; cut < WIRE; ++cut) { test_fail(fixture, cut, cut, NULL, 0); }
+    siv_ota_stream checkpoint;
+    siv_ota_begin(&stream, WIRE);
+    for (size_t at = 0, n = SIV_HEADER_BYTES; at < WIRE; at += n, n = RECORD) {
+        if (n > WIRE - at) { n = WIRE - at; }
+        checkpoint = stream;
+        for (size_t tail = 0; tail < n; ++tail) {
+            stream = checkpoint;
+            CHECK(!test_feed(fixture + at, tail));
+            CHECK(!strcmp(siv_ota_end(&stream, NULL), "size"));
+            CHECK(stream.update.next == checkpoint.update.next);
+            test_wiped();
+        }
+        stream = checkpoint;
+        CHECK(!test_feed(fixture + at, n));
+    }
+    CHECK(!siv_ota_end(&stream, NULL));
+    memcpy(damaged, fixture, WIRE);
+    damaged[WIRE] = 0;
+    test_fail(damaged, WIRE + 1, WIRE + 1, "container", 0);
+    siv_ota_begin(&stream, WIRE);
+    CHECK(!test_feed(damaged, WIRE));
+    CHECK(!strcmp(test_feed(damaged + WIRE, 1), "size"));
+    test_wiped();
+
+    for (size_t i = 0; i < SIV_HEADER_BYTES; ++i) {
+        memcpy(damaged, fixture, WIRE);
+        damaged[i] ^= 1;
+        test_fail(damaged, WIRE, WIRE, NULL, 0);
+    }
+    CHECK(test_make(other, PLAIN, CHUNK, 2) == WIRE);
+    for (size_t i = 0; i < 3; ++i) {
+        size_t at = SIV_HEADER_BYTES + i * RECORD;
+        size_t n = i == 2 ? WIRE - at : RECORD;
+        memcpy(damaged, fixture, WIRE);
+        damaged[at] ^= 1;
+        test_fail(damaged, WIRE, WIRE, "tag", (uint32_t)i);
+        damaged[at] ^= 1;
+        damaged[at + SIV_BLOCK] ^= 1;
+        test_fail(damaged, WIRE, WIRE, "tag", (uint32_t)i);
+        memcpy(damaged + at, other + at, n);
+        test_fail(damaged, WIRE, WIRE, "tag", (uint32_t)i);
+    }
+    memcpy(damaged, other, SIV_HEADER_BYTES);
+    memcpy(damaged + SIV_HEADER_BYTES, fixture + SIV_HEADER_BYTES, WIRE - SIV_HEADER_BYTES);
+    test_fail(damaged, WIRE, WIRE, "tag", 0);
+    memcpy(damaged, fixture, WIRE);
+    memcpy(damaged + SIV_HEADER_BYTES, fixture + SIV_HEADER_BYTES + RECORD, RECORD);
+    memcpy(damaged + SIV_HEADER_BYTES + RECORD, fixture + SIV_HEADER_BYTES, RECORD);
+    test_fail(damaged, WIRE, WIRE, "tag", 0);
+    memcpy(damaged + SIV_HEADER_BYTES, fixture + SIV_HEADER_BYTES, RECORD);
+    test_fail(damaged, WIRE, WIRE, "tag", 1);
+    memmove(damaged + SIV_HEADER_BYTES + RECORD, fixture + SIV_HEADER_BYTES, WIRE - SIV_HEADER_BYTES);
+    test_fail(damaged, WIRE + RECORD, WIRE + RECORD, "container", 0);
+    size_t small = test_make(other, 37, 8192, 7);
+    test_fail(other, small, small, "chunk", 0);
+    siv_ota_begin(&stream, WIRE);
+    CHECK(!test_feed(fixture, WIRE));
+    CHECK(!siv_ota_end(&stream, NULL));
+    test_wiped();
+}
+
+static void test_pacing(void)
+{
+    const uint32_t rates[] = {0, 125, 250, 1000};
+    for (size_t i = 0; i < sizeof(rates) / sizeof(*rates); ++i) {
+        uint32_t rate = rates[i], origin = UINT32_MAX - 5000u, clock = origin;
+        siv_ota_rate bucket;
+        siv_ota_rate_init(&bucket, rate, clock);
+        uint32_t bytes = 0;
+        for (unsigned read = 0; read < 2000; ++read) {
+            uint32_t wait = siv_ota_wait_us(&bucket, SIV_OTA_BURST, clock);
+            while (wait) {
+                CHECK(rate);
+                clock += ((wait + 999u) / 1000u + 1u) * 1000u;
+                wait = siv_ota_wait_us(&bucket, SIV_OTA_BURST, clock);
+            }
+            uint32_t n = read % 2 ? SIV_OTA_BURST : 713;
+            siv_ota_charge(&bucket, n);
+            bytes += n;
+        }
+        if (rate) {
+            CHECK(clock < origin);
+            unsigned average = (unsigned)((uint64_t)bytes * 1000u / (clock - origin));
+            CHECK(average * 100u >= rate * 95u && average * 100u <= rate * 105u);
+        } else {
+            CHECK(clock == origin);
+        }
+    }
+}
+
+static asset_http_t test_request(const char *wire)
+{
+    asset_http_t r;
+    asset_http_init(&r);
+    for (; *wire && !r.ready && !r.error; ++wire) {
+        size_t consumed;
+        (void)asset_http_headers(&r, wire, 1, &consumed, 10000);
+        CHECK(consumed == 1);
+    }
+    return r;
+}
+
+static void test_http(void)
+{
+    asset_http_t r = test_request("POST /ota/verify?rate=0 HTTP/1.1\r\nContent-Length: 81\r\n\r\n");
+    CHECK(r.ready && r.route == ASSET_HTTP_OTA_VERIFY && r.length == 81 && r.has_rate && !r.rate);
+    r = test_request("POST /ota/verify HTTP/1.1\r\nContent-Length: 81\r\n\r\n");
+    CHECK(r.ready && !r.has_rate);
+    CHECK(test_request("POST /ota/verify?rate=1&rate=2 HTTP/1.1\r\n\r\n").error == 400);
+    CHECK(test_request("POST /ota/verify?rate=4294967296 HTTP/1.1\r\n\r\n").error == 400);
+    CHECK(test_request("POST /ota/verify HTTP/1.1\r\n\r\n").error == 411);
+    CHECK(test_request("POST /ota/verify HTTP/1.1\r\nContent-Length: 4294967295\r\n\r\n").error == 413);
+    CHECK(test_request("POST /ota/verify HTTP/1.1\r\nContent-Length: 80\r\n\r\n").error == 400);
+    CHECK(test_request("POST /ota/verify HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n").error == 400);
+}
+
+int main(int argc, char **argv)
+{
+    CHECK(argc == 2);
+    if (!strcmp(argv[1], "rate")) { test_pacing(); return 0; }
+    if (!strcmp(argv[1], "http")) { test_http(); return 0; }
+    backend = siv_soft_backend(&soft);
+    CHECK(test_make(fixture, PLAIN, CHUNK, 1) == WIRE);
+    if (!strcmp(argv[1], "split")) { test_split(); }
+    else { CHECK(!strcmp(argv[1], "corrupt")); test_corruption(); }
+    return 0;
+}

@@ -3,9 +3,11 @@
 
 #include "siv.h"
 
+#ifndef SIV_HSM_CHUNK
 #define SIV_HSM_CHUNK 16384u
+#endif
 
-/* One console task owns these handles and both segmented operations. */
+/* One task owns these handles and both segmented operations. */
 const char *siv_hsm_open(void);
 const char *siv_hsm_error(void);
 const siv_backend *siv_hsm_backend(void);

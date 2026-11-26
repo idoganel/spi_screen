@@ -14,6 +14,9 @@
 #include "sys_stats.h"
 #endif
 #include "wifi_join.h"
+#if CC35_SIV_OTA
+#include "ota_verify.h"
+#endif
 #if CC35_XFLASH
 #include "xflash.h"
 #endif
@@ -91,6 +94,9 @@ static void cc35_app(void *arg)
     xflash_console_help();
 #endif
     lvport_help();
+#if CC35_SIV_OTA
+    (void)ota_verify_command("OTA");
+#endif
 #if CC35_HSM_I2S_TEST
     hsm_i2s_test_help();
 #endif
@@ -131,6 +137,9 @@ static void cc35_app(void *arg)
                 else if (sys_stats_command(line)) { }
                 else if (lcd_console_diagnostics(line)) { }
                 else if (fan_console_command(line)) { }
+#if CC35_SIV_OTA
+                else if (ota_verify_command(line)) { }
+#endif
 #if CC35_HSM_I2S_TEST
                 else if (hsm_i2s_test_command(line)) { }
                 else if (hsm_i2s_test_busy()) { cc35_console_write("HSMI2S BUSY; STATUS / STOP / RESET\r\n"); }
