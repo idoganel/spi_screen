@@ -172,5 +172,6 @@ Board #2X, XDS110 `LS4205DO`, console COM17. Two separate causes behind day 1's 
 | truncated, no-final, duplicate, extended | host parser refuses (`invalid SIV2 header or file size`) |
 | header version 0.4.0.1 / cross-major 1.0.0.0 / older 0.2.0.0 | `ad_version` / `otp_major` / `downgrade`, before start |
 | `--stop-after 1` | board `reason=timeout` at 191.7 s (`uart_ms=186639`), slot 5 `READY`, 0.3.0.0 primary, no reboot pending |
+| USB power cycle of the committed 0.3.0.0 (COM17 gone 5.2 s) | PASS: `SIV BOOT version=0.3.0.0`, `SIV HSM OK`, slot 4 `UPDATED` primary running, slot 5 `READY` |
 
-Not done (need the owner at the board): reset button during a trial, power cycle of the committed image, power loss during install. Board left on 0.3.0.0 (slot 4 primary), SIV flash map; the product image needs `full_flash_erase` (no `--enable_ota`) before `scripts/flash.ps1`.
+Waived by the owner (2026-11-27): reset button during a trial, power loss during install. Board left on 0.3.0.0 (slot 4 primary), SIV flash map; the product image needs `full_flash_erase` (no `--enable_ota`) before `scripts/flash.ps1`.
