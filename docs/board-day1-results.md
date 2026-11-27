@@ -175,3 +175,21 @@ Board #2X, XDS110 `LS4205DO`, console COM17. Two separate causes behind day 1's 
 | USB power cycle of the committed 0.3.0.0 (COM17 gone 5.2 s) | PASS: `SIV BOOT version=0.3.0.0`, `SIV HSM OK`, slot 4 `UPDATED` primary running, slot 5 `READY` |
 
 Waived by the owner (2026-11-27): reset button during a trial, power loss during install. Board left on 0.3.0.0 (slot 4 primary), SIV flash map; the product image needs `full_flash_erase` (no `--enable_ota`) before `scripts/flash.ps1`.
+
+## Day 2: O1a, SIV verify over Wi-Fi in the product image (2026-11-27)
+
+Image `CC35_SIV_OTA=1`, signed 1,744,720 B (3,920 B under the 64 KiB headroom floor, flashed as a test image), network `Tira` (RSSI -20 dBm). Container: the product image itself, 4 KiB chunks, 1,751,600 B (426 chunks). `tools/siv_push.py 10.100.102.28 build/o1a/product.siv --verify [--rate N]`; raw lines `build/o1a-matrix.txt`.
+
+| Load | Cap | KB/s | ms total | ms crypto | slowest chunk | Notes |
+|---|---:|---:|---:|---:|---:|---|
+| idle | none | 321 | 5,424 | 3,994 | 28.0 ms | first run 325 KB/s, 5,357 ms |
+| idle | 250 | 246 | 7,069 | 3,788 | 27.0 ms | |
+| idle | 125 | 124 | 14,012 | 3,453 | 24.3 ms | |
+| `AUDIO TONE 1000 60000` | none | 290 | 6,001 | 4,559 | 35.0 ms | underruns 0, errors 0, min_ring 2 |
+| audio | 250 | 242 | 7,199 | 4,185 | 29.6 ms | underruns 0 |
+| audio | 125 | 124 | 14,011 | 3,993 | 27.1 ms | underruns 0 |
+| `LV DEMO sweep` (fan) | none | 322 | 5,412 | 4,190 | 28.7 ms | 33.7 fps, LCD timeouts 0 |
+| sweep | 250 | 245 | 7,095 | 3,761 | 28.3 ms | 37.2 fps |
+| sweep | 125 | 124 | 14,011 | 3,560 | 25.1 ms | 46.6 fps (sweep baseline about 56.7) |
+
+Crypto is about 9-10 ms per 4 KiB chunk here (3.5 ms in the standalone demo's bench): the HSM path, not Wi-Fi, limits the uncapped rate. The cap is accurate (246/250, 124/125). Verify only: no flash writes yet, so the erase/write effect on audio is still open (O1b2).
