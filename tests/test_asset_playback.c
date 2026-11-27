@@ -1,5 +1,6 @@
 #include "asset_encode.h"
 #include "asset_playback.h"
+#include "sys_metrics.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,10 +69,23 @@ int main(void)
     CHECK(!asset_video_begin(&video, &entry));
     CHECK(!asset_playback_frame(&video, &pipeline, &io, &stats));
     CHECK(asset_test_calls == 8 && stats.sent == 115200 && !asset_test_active);
+    uint32_t previous = 23000;
+    CHECK(asset_frame_presented(stats.sent, previous, asset_frame_deadline(1, 30, 1)));
     CHECK(!asset_playback_frame(&video, &pipeline, &io, &stats));
     CHECK(asset_test_calls == 8 && !stats.sent && !stats.decoded && !stats.decode);
+    uint64_t slot = asset_frame_deadline(2, 30, 1);
+    CHECK(!asset_frame_presented(stats.sent, 33334, slot));
+    CHECK(asset_frame_presented(stats.sent, slot, slot));
+    CHECK(asset_frame_presented(stats.sent, slot + 100, slot));
+    sys_gaps_t gaps = {0};
+    sys_gaps_add(&gaps, (uint32_t)slot - previous);
+    previous = (uint32_t)slot;
     CHECK(!asset_playback_frame(&video, &pipeline, &io, &stats));
     CHECK(asset_test_calls == 9 && stats.sent == ASSET_BAND_BYTES);
+    uint32_t completion = previous + 4000;
+    CHECK(asset_frame_presented(stats.sent, completion, asset_frame_deadline(3, 30, 1)));
+    sys_gaps_add(&gaps, completion - previous);
+    CHECK(gaps.periods.count == 2 && gaps.periods.over50 == 0 && gaps.max == 43667);
     asset_convert_pixels(expected, rgb, 240, 240, 0, 0, 1, 0);
     CHECK(!memcmp(expected, asset_test_panel, 115200));
     /* Loop rewind restores all bands, then an injected send failure drains. */
@@ -100,6 +114,6 @@ int main(void)
     CHECK(asset_upload_finish(&upload, &pack) == ASSET_ERR_CRC && !pack.count);
     asset_encode_destroy(&encoder);
     free(received); free(blob.data); free(rgb); free(expected);
-    puts("playback PASS: live DMA ownership, SKIP windows, loop rewind, failure drain, validated upload");
+    puts("playback PASS: live DMA ownership, SKIP windows and gap accounting, loop rewind, failure drain, validated upload");
     return 0;
 }

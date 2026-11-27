@@ -1,5 +1,28 @@
 # Memory map
 
+## VP1b product decoder
+
+All four variants linked with zero project warnings and passed the
+unsigned PSRAM placement audit. The before values for SIV and Lite B
+are from the VP1 measurements below.
+
+| Build | Main FLASH before | Main FLASH after | DMEM | DTCM | PSRAM |
+|---|---:|---:|---:|---:|---:|
+| Default product | 1,733,812 | 1,733,844 (+32) | 479,165 | 53,957 | 8,388,608 |
+| Product SIV | 1,741,956 | 1,741,956 (0) | 495,805 | 53,453 | 8,388,608 |
+| Product, bundled baseline (`CC35_LZ4_FAST=0`) | 1,733,812 | 1,733,940 (+128) | 479,165 | 53,957 | 8,388,608 |
+| Lite SIV B 0.1.0.0 | 1,325,116 | 1,325,116 (0) | 508,533 | 17,793 | 0 |
+
+The default link uses 656 B for the custom decoder at `-Oz`. The
+bundled decoder and constants occupied 750 B before VP1b, and the
+linker discards them when the custom decoder is selected. Toggling
+`LV_USE_LZ4` in the custom build changed main FLASH by 0 B. DMEM, DTCM,
+and PSRAM reservations match their before values.
+
+Estimated signed size for the default product is 1,733,844 + 6,848 =
+1,740,692 B. The 1,806,336 B app slot leaves 65,644 B, or 108 B above the
+65,536 B floor. The generated subsystem report uses the unsigned default map.
+
 ## VP1 video experiments
 
 `host16dmem` reuses both 16,320-byte DMEM display bands during the
@@ -460,8 +483,8 @@ not final image/region deltas or audited placements. The saved pre-M1 Wi-Fi map
 CRAM 14,072 B and PSRAM 8,388,608 B reserved; signed image was 1,701,832 B.
 The saved map above is the M1 reference for that comparison.
 
-Date: 2026-11-27
-Commit: `2acfe19` (working tree)
+Date: 2026-11-28
+Commit: `f06e063` (working tree)
 
 Generated from the TI linker map by `tools/memmap.py` (ported from doom_cc35,
 classifier adapted to this project). Regenerate after a firmware build:
@@ -570,11 +593,11 @@ by TI (some shared-region names are truncated). Reserved wireless/peripheral
 and off-target LOG regions are not application RAM. The 1-byte PSRAM region
 in `=0` is a linker placeholder, not usable memory.
 
-| Region | Origin | vp1-default size | vp1-default used | vp1-default free | vp1-default % used |
+| Region | Origin | vp1b-default size | vp1b-default used | vp1b-default free | vp1b-default % used |
 | --- | --- | --- | --- | --- | --- |
 | CRAM | 0x00000000 | 32,768 | 14,504 | 18,264 | 44.26% |
 | FLASH_INT_VEC | 0x14000000 | 9,216 | 8,468 | 748 | 91.88% **HIGH** |
-| FLASH | 0x14002400 | 1,805,312 | 1,733,812 | 71,500 | 96.04% **HIGH** |
+| FLASH | 0x14002400 | 1,805,312 | 1,733,844 | 71,468 | 96.04% **HIGH** |
 | TCM_DRAM_NON_SECURE | 0x20000000 | 65,535 | 53,957 | 11,578 | 82.33% |
 | CONNECTIVITY_SHARED_M | 0x28000000 | 256 | 132 | 124 | 51.56% |
 | BOOT_REPORT_SHARED_ME | 0x28000100 | 3,248 | 0 | 3,248 | 0.00% |
@@ -597,7 +620,7 @@ COPY logging sections are excluded. All parsed inputs and attributes are
 available through `--json`. Our objects are split into LVGL, UI, assets,
 display, wifi/app and platform by object name prefix.
 
-### vp1-default
+### vp1b-default
 
 #### CRAM
 
@@ -627,8 +650,8 @@ display, wifi/app and platform by object name prefix.
 
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
-| output (load/run) | `.text` | 1,131,424 | LVGL: 108,928; RTOS: 11,812; SDK/driver: 62,508; SDK/network: 862,946; UI: 5,808; assets: 22,302; bench/test-only: 1,786; display: 10,500; platform: 23,476; runtime: 15,978; wifi/app: 5,380 |
-| output (load/run) | `.rodata` | 519,104 | LVGL: 134,188; RTOS: 81; SDK/driver: 5,474; SDK/network: 204,904; UI: 155,733; assets: 5,324; bench/test-only: 274; display: 3,935; platform: 6,724; runtime: 652; wifi/app: 1,815 |
+| output (load/run) | `.text` | 1,131,520 | LVGL: 108,242; RTOS: 11,812; SDK/driver: 62,508; SDK/network: 862,946; UI: 5,808; assets: 23,066; bench/test-only: 1,786; display: 10,500; platform: 23,476; runtime: 15,996; wifi/app: 5,380 |
+| output (load/run) | `.rodata` | 519,040 | LVGL: 134,124; RTOS: 81; SDK/driver: 5,474; SDK/network: 204,904; UI: 155,733; assets: 5,324; bench/test-only: 274; display: 3,935; platform: 6,728; runtime: 648; wifi/app: 1,815 |
 | output (load/run) | `.asset_flash` | 62,368 | assets: 62,358; runtime: 10 |
 | output (load) | `.TI.ramfunc` | 14,228 | LVGL: 12,280; SDK/driver: 1,882; display: 48; runtime: 18 |
 | output (load/run) | `.text.__TI` | 3,732 | runtime: 3,732 |

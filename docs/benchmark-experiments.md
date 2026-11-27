@@ -566,6 +566,32 @@ two A steps: jitter ±7 µs, verify ±0.5 KB/s, peak CPU ±1 pp.
   no gap, so the next gap spans two slots. Fix in the player's gap
   accounting: count an all-SKIP frame as presented at its slot.
 
-**Next: make `CC35_LZ4_FAST=2` the default.** The default product has 288 B
-of headroom, and the custom decoder adds about 1.4 KB (it keeps the bundled
-decoder as an edge-case fallback). It needs a size task first.
+### VP1b product default and held frames
+
+Product builds default to `CC35_LZ4_FAST=2`. The decoder handles short blocks,
+blocks over 64 KiB, and in-place decoding while preserving the bundled
+decoder's error positions. It is built at `-Oz` with unaligned word access
+and has no bundled fallback. `CC35_LZ4_FAST=0` selects the bundled baseline.
+`BENCH INFO` reports the effective value in `lz4_fast`.
+
+The unsigned default's main FLASH increased from 1,733,812 B to 1,733,844 B.
+Adding the 6,848 B signing estimate gives 1,740,692 B. The 1,806,336 B app
+slot leaves 65,644 B, or 108 B above the 65,536 B floor. See the
+[memory map](memory-map.md#vp1b-product-decoder) for the variant footprints.
+
+LVGL's compressed binary image path is gated by `LV_BIN_DECODER_RAM_LOAD`,
+which is off. The asset packs use their own format, and the bundled LZ4
+object is discarded from the default product link. Disabling `LV_USE_LZ4`
+in a comparison build saved 0 B, so the shared configuration remains as
+before. The simulator still links the bundled codec for asset packs.
+
+The video-only player records an all-SKIP frame at the end of its pacing
+wait. The histogram and benchmark trace receive the same gap from the
+previous presentation. Frames that send pixels are timed at SPI
+completion. The A/V player already schedules due frames from the audio clock.
+
+`host16dmem` stays available with a build warning for board #2X. The freeze
+remains open. The current window command path switches the SPI to 8-bit
+frames for commands and restores the pixel width afterward. The makefile
+rejects uDMA prefetch with the DMEM static-margin audit reason. CPU
+prefetch remains selectable.

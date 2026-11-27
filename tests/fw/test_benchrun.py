@@ -283,10 +283,10 @@ class BenchmarkTests(unittest.TestCase):
     def test_ab_dry_run_and_audit_exception(self):
         ab = Path(bench_ab.__file__)
         result = subprocess.run([sys.executable, '-B', str(ab), '--dry-run', '--session', 'fixture',
-                                 '--variant', 'A=CC35_SIV_OTA=1',
+                                 '--variant', 'A=CC35_SIV_OTA=1 CC35_LZ4_FAST=0',
                                  '--variant', 'B=CC35_SIV_OTA=1 CC35_MEDIA_PRIO=2 CC35_BENCH_TRACE=0 '
-                                              'CC35_VIDEO_PROFILE=1 CC35_LZ4_FAST=2 '
-                                              'CC35_VIDEO_PREFETCH=udma CC35_VIDEO_XFER=host16dmem',
+                                              'CC35_VIDEO_PROFILE=1 CC35_VIDEO_PREFETCH=cpu '
+                                              'CC35_VIDEO_XFER=host16dmem',
                                  '--order', 'A', 'B', 'A', '--port', 'offline-port', '--serial', 'fixture',
                                  '--credentials', 'build/fixture.json', '--scenarios', 'B2', 'T1', 'T2',
                                  '--caps', '250', '--siv', 'build/fixture.siv'],
@@ -296,7 +296,8 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIn('--scenarios B2 T1 T2 --caps 250', result.stdout)
         self.assertEqual(result.stdout.count('Trace capture skipped for trace=0.'), 1)
         self.assertEqual(result.stdout.count('CC35_BENCH_TRACE=1'), 2)
-        self.assertIn("'video_prefetch': 'udma', 'video_xfer': 'host16dmem'", result.stdout)
+        self.assertIn("'lz4_fast': 2, 'video_prefetch': 'cpu', 'video_xfer': 'host16dmem'", result.stdout)
+        self.assertEqual(result.stdout.count("'lz4_fast': 0"), 2)
         self.assertIn("'prio': 'media-high'", result.stdout)
         self.assertEqual(bench_ab.expected_info(bench_ab.variant('A=CC35_SIV_OTA=0')[1])['trace'], 0)
         self.assertEqual(bench_ab.expected_info(bench_ab.variant('A=CC35_BENCH_TRACE=1')[1])['trace'], 1)

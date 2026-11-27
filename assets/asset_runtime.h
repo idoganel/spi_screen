@@ -40,6 +40,11 @@
 
 /* Deadlines are relative to a 64-bit elapsed clock, including the last hold. */
 uint64_t asset_frame_deadline(uint32_t frames, uint32_t num, uint32_t den);
+/* A held frame has no SPI completion to timestamp. */
+static inline int asset_frame_presented(uint32_t sent, uint64_t elapsed, uint64_t deadline)
+{
+    return sent || elapsed >= deadline;
+}
 int asset_region_fits(uint32_t address, uint32_t bytes);
 typedef struct { unsigned next; int pending; } asset_pipeline_t;
 void asset_pipeline_begin(asset_pipeline_t *pipeline);
