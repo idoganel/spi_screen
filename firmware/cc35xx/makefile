@@ -112,7 +112,14 @@ endif
 # HTTP/Wi-Fi (1: priority 2, audio 3) or also above the SDK receive path (2: priority 8,
 # audio 9) so OTA only gets spare CPU.
 CC35_HSM_BLOCKING ?= 0
+# Product default 2 (V5, owner 2026-11-27): media above the SDK receive path gave 0 dropped
+# frames under OTA in the soak (docs/benchmark-experiments.md). The lite image keeps the
+# board-verified O1b2 priorities.
+ifeq ($(CC35_OTA_LITE),1)
 CC35_MEDIA_PRIO ?= 0
+else
+CC35_MEDIA_PRIO ?= 2
+endif
 ifneq ($(words $(CC35_HSM_BLOCKING) $(CC35_MEDIA_PRIO)),2)
 $(error CC35_HSM_BLOCKING must be 0 or 1 and CC35_MEDIA_PRIO 0, 1 or 2)
 endif

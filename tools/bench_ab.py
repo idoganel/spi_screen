@@ -36,6 +36,8 @@ def variant(value):
         raise argparse.ArgumentTypeError('use unique assignments for a product variant')
     settings.setdefault('CC35_BENCH_TRACE', settings.get('CC35_SIV_OTA', '0'))
     settings.setdefault('CC35_WIFI_BOUNCE_CPU', '1')
+    # Product default since 2026-11-27 (V5); name CC35_MEDIA_PRIO=0 explicitly for the old baseline.
+    settings.setdefault('CC35_MEDIA_PRIO', '2')
     for flag in (*FLAGS, 'CC35_BENCH_TRACE', 'CC35_WIFI_BOUNCE_CPU'):
         settings.setdefault(flag, '0')
         allowed = ('0', '1', '2') if flag == 'CC35_MEDIA_PRIO' else ('0', '1')

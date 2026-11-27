@@ -375,6 +375,37 @@ settle longer and check that the setpoint window is stable before using it.
 - The FreeRTOS timer task is at 9, equal to audio.
 - Audio at 9 is the top application priority.
 
+## V5 soak and adoption (board #2X, 2026-11-27)
+
+Sessions `build/bench/v5-soak-long/` (B3 and T1, 2 runs × 120 s, caps 250
+and none) and `build/bench/v5-soak-t2/` (T2, 4 runs × 55 s, caps 250 and
+none). Same clip and fan setup. Setpoint settled in 12–16 s with the fixed
+runner.
+
+| Scenario | Verifies OK / failed | Verify KB/s, 250 cap / uncapped | Dropped (>50 ms) | Longest gap | Jitter SD | Audio underruns | LCD timeouts / SPI errors |
+|---|---|---|---:|---:|---:|---:|---|
+| B3 (OTA only) | 106 / 0 | 240–249 / 550–568 | — | — | — | — | 0 / 0 |
+| T1 (24–25 plays per run) | 76 / 0 | 224–228 / 334–345 | **0** | 37.4 ms | 1.33 ms | — | 0 / 0 |
+| T2 (12 plays per run) | 64 / 0 | 207–212 / 265–283 | **0** | 39.1 ms | 1.55 ms | **0** | 0 / 0 |
+
+- **No starvation failure:** 246 verifies, 0 failed or interrupted, uncapped
+  included. Under video, verify chunks wait for the CPU. "Stalls" (chunks
+  over 33 ms) run 100–650 per run, the slowest chunk 64–151 ms. That's the
+  intended trade.
+- **Video is unaffected even uncapped** at 100% CPU.
+- "Tone covers the window" fails in every T2 run with 0 underruns: the 55 s
+  window plus the last verify's tail outlasts the 60 s tone. Test setup, not
+  audio. Use ≤ 45 s T2 windows.
+- "Fan within 2%" fails on single samples. Averages are within 0.3–1.1% of
+  the setpoint; single 100 ms samples reach +4% / −3%. A fan can't swing 4% in
+  100 ms, so this is tach noise. Follow-up: grade the fan on 1 s averages or the
+  p1/p99 range instead of the raw min/max.
+
+**Decision (owner, 2026-11-27): V5 is the product default.** The makefile
+sets `CC35_MEDIA_PRIO ?= 2` for product builds; lite keeps 0, its
+board-verified O1b2 priorities. `tools/bench_ab.py` defaults variants to 2;
+name `CC35_MEDIA_PRIO=0` for the old baseline.
+
 ## Optimization backlog
 
 In expected order of value for fps (owner: "most of the things sound worth

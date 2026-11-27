@@ -2,7 +2,8 @@
 #define CC35_BRINGUP_H
 #include <stdint.h>
 #include <stddef.h>
-/* Task priorities. Default: video (console task), LVGL, the stream producer, HTTP and Wi-Fi
+/* Task priorities. The product builds with CC35_MEDIA_PRIO=2 by default (makefile); lite
+ * keeps 0. With 0: video (console task), LVGL, the stream producer, HTTP and Wi-Fi
  * all share priority 1 and time-slice at the 1 ms tick; audio is 2. CC35_MEDIA_PRIO=1
  * (benchmark experiment, docs/benchmark-experiments.md) lifts the media tasks above
  * HTTP/Wi-Fi so an OTA only gets spare CPU, and audio above them. CC35_MEDIA_PRIO=2
