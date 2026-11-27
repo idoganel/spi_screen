@@ -5,8 +5,14 @@
 /* Task priorities. Default: video (console task), LVGL, the stream producer, HTTP and Wi-Fi
  * all share priority 1 and time-slice at the 1 ms tick; audio is 2. CC35_MEDIA_PRIO=1
  * (benchmark experiment, docs/benchmark-experiments.md) lifts the media tasks above
- * HTTP/Wi-Fi so an OTA only gets spare CPU, and audio above them. */
-#if defined(CC35_MEDIA_PRIO) && CC35_MEDIA_PRIO
+ * HTTP/Wi-Fi so an OTA only gets spare CPU, and audio above them. CC35_MEDIA_PRIO=2
+ * (experiment V5) lifts them above the SDK receive path too: Wi-Fi `transport` and lwIP
+ * `tcpip` run at 7 (init_host.h:136, lwipopts.h:415), the event thread at 8, and
+ * configMAX_PRIORITIES is 10. */
+#if defined(CC35_MEDIA_PRIO) && CC35_MEDIA_PRIO == 2
+#define CC35_PRIO_MEDIA 8
+#define CC35_PRIO_AUDIO 9
+#elif defined(CC35_MEDIA_PRIO) && CC35_MEDIA_PRIO
 #define CC35_PRIO_MEDIA 2
 #define CC35_PRIO_AUDIO 3
 #else

@@ -109,17 +109,18 @@ $(error CC35_WIFI_BOUNCE_CPU must be 0 or 1)
 endif
 # Benchmark experiments (docs/benchmark-experiments.md). HSM_BLOCKING: SIV verify waits on the
 # HSM interrupt instead of spinning. MEDIA_PRIO: video, LVGL and stream producer run above
-# HTTP/Wi-Fi (priority 2, audio 3) so OTA only gets spare CPU.
+# HTTP/Wi-Fi (1: priority 2, audio 3) or also above the SDK receive path (2: priority 8,
+# audio 9) so OTA only gets spare CPU.
 CC35_HSM_BLOCKING ?= 0
 CC35_MEDIA_PRIO ?= 0
 ifneq ($(words $(CC35_HSM_BLOCKING) $(CC35_MEDIA_PRIO)),2)
-$(error CC35_HSM_BLOCKING and CC35_MEDIA_PRIO must be 0 or 1)
+$(error CC35_HSM_BLOCKING must be 0 or 1 and CC35_MEDIA_PRIO 0, 1 or 2)
 endif
 ifeq ($(filter $(CC35_HSM_BLOCKING),0 1),)
 $(error CC35_HSM_BLOCKING must be 0 or 1)
 endif
-ifeq ($(filter $(CC35_MEDIA_PRIO),0 1),)
-$(error CC35_MEDIA_PRIO must be 0 or 1)
+ifeq ($(filter $(CC35_MEDIA_PRIO),0 1 2),)
+$(error CC35_MEDIA_PRIO must be 0, 1 or 2)
 endif
 ifeq ($(CC35_FLASH_RADIO_TEST),1)
 ifneq ($(CC35_WIFI),1)

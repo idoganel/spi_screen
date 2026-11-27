@@ -35,10 +35,12 @@ def variant(value):
     if len(settings) != len(parts) or settings.get('CC35_OTA_LITE', '0') != '0':
         raise argparse.ArgumentTypeError('use unique assignments for a product variant')
     settings.setdefault('CC35_BENCH_TRACE', settings.get('CC35_SIV_OTA', '0'))
-    for flag in (*FLAGS, 'CC35_BENCH_TRACE'):
+    settings.setdefault('CC35_WIFI_BOUNCE_CPU', '1')
+    for flag in (*FLAGS, 'CC35_BENCH_TRACE', 'CC35_WIFI_BOUNCE_CPU'):
         settings.setdefault(flag, '0')
-        if settings[flag] not in ('0', '1'):
-            raise argparse.ArgumentTypeError(f'{flag} must be 0 or 1')
+        allowed = ('0', '1', '2') if flag == 'CC35_MEDIA_PRIO' else ('0', '1')
+        if settings[flag] not in allowed:
+            raise argparse.ArgumentTypeError(f'{flag} must be one of {", ".join(allowed)}')
     settings['CC35_OTA_LITE'] = '0'
     return name, settings
 
@@ -46,8 +48,9 @@ def variant(value):
 def expected_info(settings):
     return {'variant': 'product-siv' if settings['CC35_SIV_OTA'] == '1' else 'product',
             'hsm': 'blocking' if settings['CC35_HSM_BLOCKING'] == '1' else 'polling',
-            'prio': 'media' if settings['CC35_MEDIA_PRIO'] == '1' else 'shared',
-            'trace': int(settings['CC35_BENCH_TRACE'])}
+            'prio': {'0': 'shared', '1': 'media', '2': 'media-high'}[settings['CC35_MEDIA_PRIO']],
+            'trace': int(settings['CC35_BENCH_TRACE']),
+            'hif': 'cpu' if settings['CC35_WIFI_BOUNCE_CPU'] == '1' else 'sdk'}
 
 
 def accepted_build(result, settings):
