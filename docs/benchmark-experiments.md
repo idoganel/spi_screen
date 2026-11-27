@@ -178,14 +178,59 @@ and late counts are summed over the plays in each run.
 - **Fan RPM within 2%** passes in some runs and fails in others in every
   variant (worst 2.6–4.1%). It's near the limit, not a clear regression.
 
-**Next candidates** (not run):
+### Per-second fps (computed offline from the 1 s SYS frame counter)
 
-| ID | Change | Question |
+Min / mean / max over all seconds that lie fully inside a play, 3 runs:
+
+| Scenario, cap | V1 baseline | V2 HSM blocking | V3 media prio | V4 both |
+|---|---|---|---|---|
+| B2, no OTA | 29.0 / 29.95 / 31.0 | 29.0 / 30.02 / 31.0 | 29.0 / 30.01 / 31.0 | 29.6 / 29.99 / 30.0 |
+| T1, 250 | 29.1 / 30.02 / 31.6 | 28.9 / 30.01 / 31.1 | 28.9 / 30.04 / 31.0 | 28.9 / 30.03 / 31.0 |
+| T2, 250 | 28.5 / 29.78 / 31.1 | 28.7 / 29.80 / 31.5 | 29.0 / 30.04 / 31.1 | 28.6 / 30.01 / 31.1 |
+| T1, none | 25.5 / 26.4 / 27.3 (3 s) | 23.9 / 27.6 / 32.7 | 29.6 / 29.9 / 30.0 (3 s) | 26.3 / 29.8 / 31.4 |
+| T2, none | 24.6 / 30.4 / 35.8 | 22.8 / 26.2 / 41.2 | 29.6 / 30.0 / 30.5 | 26.0 / 29.7 / 31.2 |
+
+At the cap, every variant holds 29–31 fps per second, yet the baseline
+drops 59–94 frames per run. The player keeps a 30 fps schedule and catches
+up after a late frame, so a second with a long gap still counts 29–30
+frames. Per-second fps hides the stutter. Uncapped rows with "(3 s)" got
+only 3 SYS samples, because the reporting task (priority 0) starves at 100%
+CPU.
+
+**Client requirement (owner, 2026-11-27):** 30 fps is asked for, and 29 fps
+is good enough. Jitter and scattered long gaps matter more than the average.
+
+## Method audit (2026-11-27)
+
+What today's runs got wrong or can't show, and the fix for each. The fixes
+are task D9b (`docs/tasks/D9b.md`).
+
+| # | Problem | Evidence | Fix |
+|---|---|---|---|
+| A1 | Per-second and per-play fps hide stutter. The player catches up after a late frame | Above: 29–31 fps with 59–94 drops per run | Per-frame gap statistics per play: fps mean/p5/p1/min, gap p50/p95/p99/max, jitter (stddev, p99−p50), gaps over 50 and 66 ms |
+| A2 | Long gaps can't be traced to a cause; the lwIP-priority explanation is a guess | No timeline | A frame and OTA-event timeline in RAM, dumped after each run (not printed live) |
+| A3 | The reporting task is priority 0 and starves under load | 3 SYS samples in some uncapped runs | Run SYS sampling above the media tasks, keep its work small, and measure its cost |
+| A4 | It's unknown which task uses the 80–89% CPU | Only total idle | Capture `SYS CPU` per task in every run |
+| A5 | Variants ran in one pass (V2, V3, V4) after the baseline. Wi-Fi drift over the evening isn't controlled | One order only | A/B/A ordering across builds, baseline repeated; RSSI and Wi-Fi stats per run |
+| A6 | 3 × 30 s per row (~2,700 frames) is thin for p1/min | — | Longer windows or more runs where the tail matters |
+| A7 | Only the synthetic high-motion clip | `v_motion` | Add a real clip cut from the owner's reference video |
+| A8 | Metric bugs found on the board: 33.3 ms threshold, "≥ 30 fps" check, fan glitch edges | Fixed in `03ad948` | Keep unit tests on recorded board transcripts |
+| A9 | Per-frame measurement could perturb the result | — | Not printed per frame. Cost is a timestamp, a few adds and one store per frame (~0.002% CPU, estimate), and is measured with `SYS CPU` |
+
+## Optimization backlog
+
+In expected order of value for fps (owner: "most of the things sound worth
+looking into", 2026-11-27). Each is one flag and one head-to-head against V3.
+
+| ID | Change | Why |
 |---|---|---|
-| V5 | V3 plus cap 125 KB/s (still 1 Mbit/s) | Does halving the network work bring drops to zero? |
-| V6 | V3 plus `CC35_WIFI_BOUNCE_CPU=0` (stock SDK HIF, uDMA instead of CPU copies; benchmark-spec E8) | How much of the residual is the CPU-bounce copy? Earlier the stock path stalled up to 280 ms, so check stalls too |
-| V7 | V3 plus a lower lwIP `tcpip` / Wi-Fi driver priority, if the SDK allows it without a library rebuild | Can the receive path yield to video? |
-| V8 | Decrypt out of place (no copy-back) and 16 KiB chunks (fewer HSM setups per MB) | How much CPU per MB does the HSM driver path cost? |
+| V5 | Media tasks above the network stack (priority 8, above lwIP `tcpip` at 7) | V3 put media above the OTA task, but the receive path still preempts the decoder. OTA may slow or stall; watch TCP timeouts |
+| V6 | One frame of decode look-ahead in the player | A gap shorter than one frame (33 ms) becomes invisible. Costs one 115 KB frame buffer in DMA-reachable RAM; needs a memory plan |
+| V7 | Smoother receive: smaller reads, smaller TCP window, finer pacing than sleep-then-burst | Bursts hit the decoder in clumps |
+| V8 | Fewer HSM operations: 16 KiB chunks, out-of-place decrypt | V2 shows the HSM driver path costs CPU, not waiting time |
+| V9 | Cap 125 KB/s (still 1 Mbit/s) | Half the network work |
+| V10 | Stock SDK HIF (`CC35_WIFI_BOUNCE_CPU=0`, uDMA instead of CPU copies; benchmark-spec E8) | Removes the receive copies from the CPU. Earlier it stalled up to 280 ms |
+| Later | Install phase on 16 MB: pre-erase before video (benchmark-spec E6) | Each sector erase masks interrupts for 26–46 ms, a guaranteed hitch |
 
 ## Head-to-head procedure
 
