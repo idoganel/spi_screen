@@ -12,6 +12,7 @@ import sys
 parser = argparse.ArgumentParser()
 parser.add_argument("--exe", required=True)
 parser.add_argument("--sim", required=True)
+parser.add_argument("--lz4", required=True)
 parser.add_argument("--output", required=True)
 args = parser.parse_args()
 args.exe = str(Path(args.exe).resolve())
@@ -38,6 +39,7 @@ for name, ids in expected.items():
     size = pack.stat().st_size
     if size > budget:
         raise RuntimeError(f"{name}: {size} B over budget")
+    subprocess.run([args.lz4, str(pack)], check=True)
     # `info` opens the pack through asset_pack_open (whole-pack and entry CRCs, block tables).
     info = subprocess.run([args.exe, "info", str(pack)], check=True, capture_output=True, text=True).stdout
     if f"pack_bytes={size} " not in info:

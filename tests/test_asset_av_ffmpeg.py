@@ -17,6 +17,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--exe', required=True)
     parser.add_argument('--sim', required=True)
+    parser.add_argument('--lz4', required=True)
     parser.add_argument('--output', required=True)
     args = parser.parse_args()
     if not shutil.which('ffmpeg'):
@@ -60,6 +61,7 @@ def main():
         assert struct.unpack_from('<I', binary, 32 + 44)[0] == 6
         selections.append(binary)
     assert selections[0] != selections[1]
+    run(args.lz4, *(output / name for name in ('av.bin', 'muted.bin', 'source.bin', 'seek-0.bin', 'seek-0.4.bin')))
     print('A/V lavfi, extraction, resampling, padding, opt-out PASS')
 
 

@@ -1,5 +1,46 @@
 # Memory map
 
+## VP1 video experiments
+
+`host16dmem` reuses both 16,320-byte DMEM display bands during the
+existing exclusive LCD handoff. The DTCM bands remain available for
+LVGL and diagnostics. CPU prefetch reserves 16,320 B of DMEM and NS
+uDMA prefetch reserves 16,384 B in two slots. With SDK SPI enabled,
+both reserve 8,192 B to leave room for its extra 16 KiB RX band.
+`MEM BENCH` borrows an aligned 16,320-byte region past the end of the
+mapped pack for the duration of the command, so it requires no new
+PSRAM reservation and leaves the pack capacity unchanged.
+
+The default product's main FLASH region uses 1,733,812 B. Using the
+D9c signing overhead of 6,848 B gives an estimated 1,740,660 B signed
+image and 65,676 B of slot headroom, 140 B above the 64 KiB floor.
+The generated subsystem snapshot uses the unsigned default map.
+
+Unsigned linker footprints in bytes, with deltas in parentheses.
+Default product, product SIV and Lite B compare with their respective
+pre-VP1 footprints. The experimental rows compare with the product SIV
+host8 baseline in this table. All linked with zero project warnings and
+passed the unsigned PSRAM placement audit.
+
+| Build | Main FLASH | DMEM | DTCM | PSRAM |
+|---|---:|---:|---:|---:|
+| Default product | 1,733,812 (+64) | 479,165 (0) | 53,957 (0) | 8,388,608 (0) |
+| Product SIV, host8 | 1,741,956 (+64) | 495,805 (0) | 53,453 (0) | 8,388,608 (0) |
+| `CC35_VIDEO_PROFILE=1` | 1,744,452 (+2,496) | 495,805 (0) | 53,541 (+88) | 8,388,608 (0) |
+| `CC35_LZ4_FAST=1` | 1,742,208 (+252) | 495,805 (0) | 53,453 (0) | 8,388,608 (0) |
+| `CC35_LZ4_FAST=2` | 1,743,328 (+1,372) | 495,805 (0) | 53,453 (0) | 8,388,608 (0) |
+| `CC35_VIDEO_PREFETCH=cpu` | 1,742,312 (+356) | 512,125 (+16,320) | 53,469 (+16) | 8,388,608 (0) |
+| `CC35_VIDEO_PREFETCH=udma` | 1,742,920 (+964) | 512,189 (+16,384) | 53,509 (+56) | 8,388,608 (0) |
+| `CC35_VIDEO_XFER=host16dmem` | 1,742,308 (+352) | 495,805 (0) | 53,453 (0) | 8,388,608 (0) |
+| `CC35_VIDEO_XFER=hdr32` | 1,743,620 (+1,664) | 495,805 (0) | 53,453 (0) | 8,388,608 (0) |
+| V5, profile, custom LZ4, uDMA, host16dmem | 1,746,984 (+5,028) | 512,189 (+16,384) | 53,597 (+144) | 8,388,608 (0) |
+| V5, profile, bundled O2, SDK SPI, CPU prefetch, hdr32 | 1,746,180 (+4,224) | 520,381 (+24,576) | 53,557 (+104) | 8,388,608 (0) |
+| V5, profile, SDK SPI, uDMA, host16dmem | 1,745,284 (+3,328) | 520,381 (+24,576) | 53,597 (+144) | 8,388,608 (0) |
+| Lite SIV B 0.1.0.0 | 1,325,116 (0) | 508,533 (0) | 17,793 (0) | 0 (0) |
+
+The raw linker maps are under `build/vp1-*.map`. The two SDK SPI
+combinations have 371 B of unallocated static DMEM.
+
 ## D9c optional benchmark timeline
 
 The ordered `PSRAM` group places boot scratch, the retained header and pack,
@@ -420,7 +461,7 @@ CRAM 14,072 B and PSRAM 8,388,608 B reserved; signed image was 1,701,832 B.
 The saved map above is the M1 reference for that comparison.
 
 Date: 2026-11-27
-Commit: `ba77ded` (working tree)
+Commit: `2acfe19` (working tree)
 
 Generated from the TI linker map by `tools/memmap.py` (ported from doom_cc35,
 classifier adapted to this project). Regenerate after a firmware build:
@@ -529,11 +570,11 @@ by TI (some shared-region names are truncated). Reserved wireless/peripheral
 and off-target LOG regions are not application RAM. The 1-byte PSRAM region
 in `=0` is a linker placeholder, not usable memory.
 
-| Region | Origin | d9c-default size | d9c-default used | d9c-default free | d9c-default % used |
+| Region | Origin | vp1-default size | vp1-default used | vp1-default free | vp1-default % used |
 | --- | --- | --- | --- | --- | --- |
 | CRAM | 0x00000000 | 32,768 | 14,504 | 18,264 | 44.26% |
 | FLASH_INT_VEC | 0x14000000 | 9,216 | 8,468 | 748 | 91.88% **HIGH** |
-| FLASH | 0x14002400 | 1,805,312 | 1,733,716 | 71,596 | 96.03% **HIGH** |
+| FLASH | 0x14002400 | 1,805,312 | 1,733,812 | 71,500 | 96.04% **HIGH** |
 | TCM_DRAM_NON_SECURE | 0x20000000 | 65,535 | 53,957 | 11,578 | 82.33% |
 | CONNECTIVITY_SHARED_M | 0x28000000 | 256 | 132 | 124 | 51.56% |
 | BOOT_REPORT_SHARED_ME | 0x28000100 | 3,248 | 0 | 3,248 | 0.00% |
@@ -556,7 +597,7 @@ COPY logging sections are excluded. All parsed inputs and attributes are
 available through `--json`. Our objects are split into LVGL, UI, assets,
 display, wifi/app and platform by object name prefix.
 
-### d9c-default
+### vp1-default
 
 #### CRAM
 
@@ -586,8 +627,8 @@ display, wifi/app and platform by object name prefix.
 
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
-| output (load/run) | `.text` | 1,131,424 | LVGL: 108,928; RTOS: 11,812; SDK/driver: 62,508; SDK/network: 862,946; UI: 5,808; assets: 22,302; bench/test-only: 1,786; display: 10,500; platform: 23,464; runtime: 15,990; wifi/app: 5,380 |
-| output (load/run) | `.rodata` | 519,008 | LVGL: 134,188; RTOS: 81; SDK/driver: 5,474; SDK/network: 204,904; UI: 155,733; assets: 5,324; bench/test-only: 274; display: 3,935; platform: 6,652; runtime: 628; wifi/app: 1,815 |
+| output (load/run) | `.text` | 1,131,424 | LVGL: 108,928; RTOS: 11,812; SDK/driver: 62,508; SDK/network: 862,946; UI: 5,808; assets: 22,302; bench/test-only: 1,786; display: 10,500; platform: 23,476; runtime: 15,978; wifi/app: 5,380 |
+| output (load/run) | `.rodata` | 519,104 | LVGL: 134,188; RTOS: 81; SDK/driver: 5,474; SDK/network: 204,904; UI: 155,733; assets: 5,324; bench/test-only: 274; display: 3,935; platform: 6,724; runtime: 652; wifi/app: 1,815 |
 | output (load/run) | `.asset_flash` | 62,368 | assets: 62,358; runtime: 10 |
 | output (load) | `.TI.ramfunc` | 14,228 | LVGL: 12,280; SDK/driver: 1,882; display: 48; runtime: 18 |
 | output (load/run) | `.text.__TI` | 3,732 | runtime: 3,732 |

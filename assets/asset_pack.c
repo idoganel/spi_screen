@@ -1,9 +1,7 @@
 #include "asset_pack.h"
 #include "asset_audio.h"
+#include "asset_lz4.h"
 #include <string.h>
-
-/* The bundled decoder's stable C ABI keeps LVGL headers out of the pack API. */
-extern int LZ4_decompress_safe(const char *source, char *dest, int size, int capacity);
 
 uint32_t asset_read_u32(const uint8_t *p)
 {
@@ -215,7 +213,7 @@ asset_error_t asset_block_decode(const asset_block_t *block, void *output, size_
         memcpy(output, block->data, block->raw_size);
         return ASSET_OK;
     }
-    if(block->codec != ASSET_LZ4 || LZ4_decompress_safe((const char *)block->data, output,
+    if(block->codec != ASSET_LZ4 || ASSET_LZ4_DECODE((const char *)block->data, output,
        (int)block->size, (int)block->raw_size) != (int)block->raw_size) return ASSET_ERR_DECODE;
     return ASSET_OK;
 }

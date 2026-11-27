@@ -21,6 +21,8 @@
 #include "sys_stats.h"
 #include "st7789.h"
 #include "ui_assets.h"
+#include "video_prefetch.h"
+#include "video_profile.h"
 #if CC35_WIFI
 #include "asset_service.h"
 #endif
@@ -262,13 +264,116 @@ static int asset_player_copy(void)
 
 static uint32_t asset_player_clock(void *context) { (void)context; return prof_cycles(); }
 static int asset_player_wait(void *context) { (void)context; return st7789_wait(); }
+#if CC35_VIDEO_XFER == 1
+static void asset_player_swap(uint8_t *pixels, uint32_t bytes)
+{
+    st7789_swap_inplace((uint16_t *)pixels, bytes / 2);
+}
+#endif
+
 static int asset_player_send(void *context, unsigned band, const void *pixels, uint32_t bytes)
 {
     (void)context;
+#if CC35_VIDEO_XFER == 1
+    const st7789_order_t order = ST7789_ORDER_NATIVE;
+#else
+    const st7789_order_t order = ST7789_ORDER_WIRE;
+#endif
     return st7789_set_window(0, (uint16_t)(band * ASSET_BAND_ROWS), 240,
         (uint16_t)(band == 7 ? 2 : ASSET_BAND_ROWS)) ||
-        st7789_write_async(pixels, bytes / 2, ST7789_ORDER_WIRE);
+        st7789_write_async(pixels, bytes / 2, order);
 }
+
+#if CC35_VIDEO_PROFILE
+static int asset_player_mem_bench(void)
+{
+    asset_pack_t *pack = asset_player_pack();
+    /* Selecting the built-in pack still leaves the uploaded pack retained. */
+    unsigned occupied = asset_player_ram.size;
+    if (asset_player_stored.size > occupied) { occupied = asset_player_stored.size; }
+    unsigned offset = (occupied + 31u) & ~31u;
+    if (!prof_hz() || offset > sizeof(asset_player_psram) - ASSET_BAND_BYTES) {
+        cc35_console_write("MEM BENCH ERROR requires prof clock and 16320 free PSRAM bytes\r\n");
+        return -1;
+    }
+    for (uint32_t i = 0; i < pack->count; ++i) {
+        asset_entry_t entry;
+        if (asset_pack_entry(pack, i, &entry) || entry.type != ASSET_VIDEO) { continue; }
+        for (unsigned band = 0; band < 7; ++band) {
+            asset_block_t block;
+            if (!asset_entry_block(&entry, 0, band, &block) && block.codec == ASSET_LZ4 &&
+                block.size <= ASSET_BAND_BYTES && block.raw_size == ASSET_BAND_BYTES) {
+                char text[96];
+                snprintf(text, sizeof(text), "MEM BENCH sample=%s frame=0 band=%u\r\n", entry.name, band);
+                cc35_console_write(text);
+                return video_profile_mem(&block, asset_player_psram + offset);
+            }
+        }
+    }
+    cc35_console_write("MEM BENCH ERROR no full LZ4 band in mapped pack\r\n");
+    return -1;
+}
+#endif
+
+#if CC35_VIDEO_PROFILE || CC35_VIDEO_XFER
+int asset_player_video_command(const char *line)
+{
+    int operation = 0;
+#if CC35_VIDEO_PROFILE
+    if (!strcmp(line, "MEM BENCH")) { operation = 1; }
+#endif
+    if (!strcmp(line, "LCD VIDEO TEST")) { operation = 2; }
+#if CC35_VIDEO_XFER == 2
+    uint32_t bytes = 0;
+    if (!strncmp(line, "LCD HDR32 ", 10)) {
+        char *end;
+        unsigned long count = strtoul(line + 10, &end, 10);
+        if (*end || count < 4 || count > 128 || count % 4) {
+            cc35_console_write("LCD HDR32 ERROR expected 4..128 bytes in multiples of 4\r\n");
+            return 1;
+        }
+        bytes = count;
+        operation = 3;
+    }
+#endif
+    if (!operation) { return 0; }
+    int was_paused = lvport_asset_pause();
+    int status = -1;
+    if (was_paused >= 0) {
+        if (!lcd_buffers_claim(LCD_BUFFERS_BENCH)) {
+#if CC35_VIDEO_PROFILE
+            if (operation == 1) { status = asset_player_mem_bench(); }
+#endif
+#if CC35_VIDEO_XFER == 2
+            if (operation == 3) { status = st7789_hdr32_probe(bytes, lcd_buffers_get(LCD_BUFFERS_BENCH, 0, 0)); }
+#endif
+            if (operation == 2) {
+                uint8_t *buffer = (uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, CC35_VIDEO_XFER == 1, 0);
+                status = 0;
+                for (unsigned band = 0; band < 8 && !status; ++band) {
+                    unsigned rows = band == 7 ? 2 : ASSET_BAND_ROWS;
+                    for (unsigned y = 0; y < rows; ++y) {
+                        for (unsigned x = 0; x < 240; ++x) {
+                            uint16_t color = st7789_test_pixel(x, y + band * ASSET_BAND_ROWS, 0);
+                            buffer[(y * 240 + x) * 2] = (uint8_t)(color >> 8);
+                            buffer[(y * 240 + x) * 2 + 1] = (uint8_t)color;
+                        }
+                    }
+#if CC35_VIDEO_XFER == 1
+                    asset_player_swap(buffer, rows * 480u);
+#endif
+                    status = asset_player_send(NULL, band, buffer, rows * 480u) || st7789_wait();
+                }
+            }
+            (void)st7789_wait();
+            lcd_buffers_release(LCD_BUFFERS_BENCH);
+        }
+        lvport_asset_return(was_paused);
+    }
+    cc35_console_write(status ? "VP1 ERROR\r\n" : "VP1 OK\r\n");
+    return 1;
+}
+#endif
 
 static int asset_player_play(const char *id, uint32_t loops)
 {
@@ -303,14 +408,38 @@ static int asset_player_play(const char *id, uint32_t loops)
     uint32_t start_tick = (uint32_t)xTaskGetTickCount(), idle = cc35_idle_ticks();
     asset_pipeline_t pipeline;
     asset_pipeline_begin(&pipeline);
-    asset_playback_io_t io = {{(uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, 0, 0),
-                              (uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, 0, 1)},
-        asset_player_clock, asset_player_wait, asset_player_send, NULL};
+    asset_playback_io_t io = {
+        .buffers = {(uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, CC35_VIDEO_XFER == 1, 0),
+                    (uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, CC35_VIDEO_XFER == 1, 1)},
+        .clock = asset_player_clock, .wait = asset_player_wait, .send = asset_player_send,
+#if CC35_VIDEO_XFER == 1
+        .swap = asset_player_swap,
+#endif
+#if CC35_VIDEO_PREFETCH
+        .prepare = video_prefetch_prepare, .finish = video_prefetch_finish,
+#endif
+    };
+#if CC35_VIDEO_PREFETCH
+    video_prefetch_begin(stream ? NULL : asset_player_psram, stream ? 0 :
+        asset_player_in_ram ? asset_player_ram.size : asset_player_stored.size);
+#endif
+#if CC35_VIDEO_PROFILE
+    video_profile_begin();
+#endif
+#if CC35_VIDEO_XFER == 2
+    cc35_console_write("ASSET XFER hdr32=probe-only effective=host8\r\n");
+#endif
     asset_entry_t audio;
     sys_stats_play_begin();
     if (!stream && !asset_audio_find(asset_player_pack(), &e, &audio)) {
         int result = av_player_play(&e, &audio, loops, &io, asset_player_play_text,
                                      sizeof(asset_player_play_text));
+#if CC35_VIDEO_PROFILE
+        video_profile_report();
+#endif
+#if CC35_VIDEO_PREFETCH
+        video_prefetch_report();
+#endif
         lcd_buffers_release(LCD_BUFFERS_BENCH);
         return result;
     }
@@ -352,9 +481,20 @@ static int asset_player_play(const char *id, uint32_t loops)
             if (asset_player_us(clock) > deadline) { ++late; }
             while (asset_player_us(clock) < deadline) {
                 uint64_t remaining = deadline - asset_player_us(clock);
-                if (remaining > 2000) { vTaskDelay(pdMS_TO_TICKS((uint32_t)(remaining / 1000 - 1))); }
+                if (remaining > 2000) {
+#if CC35_VIDEO_PROFILE
+                    uint32_t sleep_start = prof_cycles();
+#endif
+                    vTaskDelay(pdMS_TO_TICKS((uint32_t)(remaining / 1000 - 1)));
+#if CC35_VIDEO_PROFILE
+                    stats.profile[ASSET_PROFILE_SLEEP] += prof_cycles() - sleep_start;
+#endif
+                }
                 now = prof_cycles(); clock += (uint32_t)(now - previous); previous = now;
             }
+#if CC35_VIDEO_PROFILE
+            video_profile_record(stats.profile);
+#endif
             taskYIELD();
         }
     }
@@ -392,6 +532,12 @@ playback_done:
 #endif
     sys_stats_play_format(text + used, capacity - used);
     cc35_console_write(text);
+#if CC35_VIDEO_PROFILE
+    video_profile_report();
+#endif
+#if CC35_VIDEO_PREFETCH
+    video_prefetch_report();
+#endif
     return errors ? -1 : 0;
 }
 
@@ -716,6 +862,15 @@ void asset_player_help(void)
 {
     cc35_console_write("ASSET LIST | COPY | FORGET | SAVE | ERASE | SRC flash|psram|xflash | PLAY <id> [loops=1] | ANIM <id>\r\n"
         "ASSET LOAD <bytes> <crc32hex> [baud=1000000] [xflash] (tools/packload.py) | XINFO | VERIFY\r\n");
+#if CC35_VIDEO_PROFILE
+    cc35_console_write("MEM BENCH\r\n");
+#endif
+#if CC35_VIDEO_PROFILE || CC35_VIDEO_XFER
+    cc35_console_write("LCD VIDEO TEST\r\n");
+#endif
+#if CC35_VIDEO_XFER == 2
+    cc35_console_write("LCD HDR32 <bytes=4..128, multiple of 4>\r\n");
+#endif
 }
 
 #if CC35_WIFI

@@ -440,3 +440,44 @@ python -B tools/benchrun.py --port COM17 --ip <ip> --siv build/bench/containers/
 `BENCH INFO` reports `hsm=polling|blocking prio=shared|media`, and the
 runner stores it in `summary.json`. The build audit still stops on the
 accepted 64 KiB headroom exception for this test image.
+
+## VP1 video pipeline
+
+Use V5 (`CC35_MEDIA_PRIO=2`) in both arms. Record the all-default VP1
+transport with profiling enabled before trying optimizations. Keep the SPI
+clock, firmware flags outside VP1, OTA payload and cap, panel, fan setting,
+Wi-Fi setup and clip fixed within each comparison.
+
+| Flag | Default | Experimental settings |
+|---|---|---|
+| `CC35_VIDEO_PROFILE` | `0` | `1` adds `ASSET VP1`, `MEM BENCH` and the video pixel test |
+| `CC35_LZ4_FAST` | `0`, bundled LZ4 at `LVGL_OPT` (normally `-Oz`) | `1` builds that file at `-O2`. `2` selects the project block decoder at `-O2` with the bundled decoder for edge cases |
+| `CC35_VIDEO_PREFETCH` | `0`, direct reads | `cpu` stages each compressed PSRAM band into DMEM before decoding it. `udma` starts a memory-only NS copy of the following band when it fits in a staging slot |
+| `CC35_VIDEO_XFER` | `host8`, 8-bit DTCM | `host16dmem` uses host DMA from DMEM with a measured RGB565 swap. `hdr32` enables the probe and plays via host8 |
+
+Run `MEM BENCH` with the stock decoder and repeat with `CC35_LZ4_FAST=1`
+and `=2`. Compare the same LZ4 input, output CRC and cold/warm state
+for each memory pair, first without and then with a single SPI band
+in flight. Check the start/end `spi_busy` flags for overlap. The DMA source is in the
+opposite memory region from the decode destination. Its printed name
+lets readers account for that difference.
+
+Then isolate prefetch and transfer changes with one play per variant.
+Keep `CC35_VIDEO_PROFILE=1` in both arms when comparing phase timings.
+`ASSET VP1` reports average and maximum microseconds per completed frame
+for LZ4, SKIP/RAW, handoff, SPI wait, pacing sleep, swap and prefetch.
+SPI wait is task time inside wait calls, including the drain at frame end.
+It overlaps the wire transfer and does not report total time on the wire.
+The timing clock is the existing `prof_cycles` source. Record the
+`TIMEBASE` boot line with the results.
+
+After the single-flag comparisons, use A/B/A with the best measured
+combination on synthetic and 4-bit real video. Compare player CPU, p99
+gap, gaps above 50 ms, verify rate and peak CPU at the same OTA cap.
+Keep the profile rows in the report and track uDMA hits, errors and
+fallbacks. Steps and commands are in the [VP1 board handoff](tasks/VP1-board-handoff.md).
+
+| Clip | Variant | Scenario | Player CPU % | LZ4 avg/max µs | SPI wait avg/max µs | Swap avg/max µs | Prefetch hits/fallbacks | Gap p99 ms | >50 ms | Verify KB/s |
+|---|---|---|---:|---|---|---|---|---:|---:|---:|
+| Synthetic | Stock / candidate | B2 / T1 | | | | | | | | |
+| Real 4-bit | Stock / candidate | B2 / T1 | | | | | | | | |

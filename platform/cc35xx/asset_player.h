@@ -3,6 +3,9 @@
 #include "lvgl.h"
 /* Console handles storage/play while LVGL is synchronously paused. */
 int asset_player_command(const char *line);
+#if CC35_VIDEO_PROFILE || CC35_VIDEO_XFER
+int asset_player_video_command(const char *line);
+#endif
 int asset_player_scene(lv_display_t *display);
 const char *asset_player_source(void);
 /* Early boot, before LVGL or the asset service use a pack: re-validate the PSRAM

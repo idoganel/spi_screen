@@ -9,6 +9,7 @@ import sys
 parser = argparse.ArgumentParser()
 parser.add_argument("--exe", required=True)
 parser.add_argument("--sim", required=True)
+parser.add_argument("--lz4", required=True)
 parser.add_argument("--output", required=True)
 args = parser.parse_args()
 if not shutil.which("ffmpeg"):
@@ -20,6 +21,7 @@ pack = output / "short.bin"
 wrapper = Path(__file__).resolve().parents[1] / "tools" / "assetpack.py"
 subprocess.run([sys.executable, "-B", str(wrapper), "testpack", str(pack), "--short", "--exe", args.exe], check=True)
 subprocess.run([args.exe, "info", str(pack)], check=True)
+subprocess.run([args.lz4, str(pack)], check=True)
 for name in ("v_motion", "v_sparse", "a_icon", "i_logo"):
     subprocess.run([args.sim, "--pack", str(pack), "--bench-play", name], check=True)
     subprocess.run([args.sim, "--pack", str(pack), "--play", name, "--dump-frame", "0",

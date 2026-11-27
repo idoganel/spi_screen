@@ -158,6 +158,27 @@ export CCS_HOST_OS := win32
 # LVGL's software renderer is the hot path; the later -O flag overrides -Oz
 # for third_party/lvgl objects only. Flash has ample room (see docs/firmware.md).
 LVGL_OPT ?= -Oz
+CC35_VIDEO_PROFILE ?= 0
+CC35_LZ4_FAST ?= 0
+CC35_VIDEO_PREFETCH ?= 0
+CC35_VIDEO_XFER ?= host8
+ifneq ($(words $(CC35_VIDEO_PROFILE) $(CC35_LZ4_FAST) $(CC35_VIDEO_PREFETCH) $(CC35_VIDEO_XFER)),4)
+$(error Specify one value for each VP1 flag)
+endif
+ifeq ($(filter 0 1,$(CC35_VIDEO_PROFILE)),)
+$(error CC35_VIDEO_PROFILE must be 0 or 1)
+endif
+ifeq ($(filter 0 1 2,$(CC35_LZ4_FAST)),)
+$(error CC35_LZ4_FAST must be 0, 1 (LVGL -O2) or 2 (custom -O2))
+endif
+ifeq ($(filter 0 cpu udma,$(CC35_VIDEO_PREFETCH)),)
+$(error CC35_VIDEO_PREFETCH must be 0, cpu or udma)
+endif
+ifeq ($(filter host8 host16dmem hdr32,$(CC35_VIDEO_XFER)),)
+$(error CC35_VIDEO_XFER must be host8, host16dmem or hdr32)
+endif
+VIDEO_PREFETCH := $(if $(filter cpu,$(CC35_VIDEO_PREFETCH)),1,$(if $(filter udma,$(CC35_VIDEO_PREFETCH)),2,0))
+VIDEO_XFER := $(if $(filter host16dmem,$(CC35_VIDEO_XFER)),1,$(if $(filter hdr32,$(CC35_VIDEO_XFER)),2,0))
 LV_PROF ?= 0
 LV_TRACE ?= 0
 ifeq ($(filter $(LV_TRACE),0 1),)
@@ -316,10 +337,17 @@ BUILD_ID_FLAG := -DCC35_BUILD_ID=\"$(GIT_SHA)\"
 APP_EPOCH := $(BUILD_EPOCH)
 endif
 source_cflags = $(if $(filter $(1),$(ID_SOURCES)),$(BUILD_ID_FLAG)) \
+    $(if $(filter $(1),$(APP_SOURCE)),-DCC35_VIDEO_PREFETCH_NAME=$(CC35_VIDEO_PREFETCH) -DCC35_VIDEO_XFER_NAME=$(CC35_VIDEO_XFER)) \
+    $(if $(filter main_app.c asset_player.c av_player.c asset_playback.c video_profile.c st7789.c,$(notdir $(1))),-DCC35_VIDEO_PROFILE=$(CC35_VIDEO_PROFILE)) \
+    $(if $(filter main_app.c asset_player.c av_player.c asset_playback.c video_prefetch.c video_profile.c,$(notdir $(1))),-DCC35_VIDEO_PREFETCH=$(VIDEO_PREFETCH)) \
+    $(if $(filter main_app.c asset_player.c av_player.c asset_playback.c video_profile.c st7789.c,$(notdir $(1))),-DCC35_VIDEO_XFER=$(VIDEO_XFER)) \
+    $(if $(filter main_app.c asset_pack.c asset_lz4.c,$(notdir $(1))),-DCC35_LZ4_FAST=$(CC35_LZ4_FAST)) \
     $(if $(filter $(1),$(HSM_BLOCKING_SOURCES)),-DCC35_HSM_BLOCKING=$(CC35_HSM_BLOCKING)) \
     $(if $(filter HSMXXF3.c hsm_i2s_test.c ti_drivers_config.c,$(notdir $(1))),$(HSM_I2S_SDK_CFLAGS)) \
     $(if $(filter $(BUILD_DIR)/ota_sdk/AESCMACXXF3.c,$(1)),$(SIV_CMAC_CFLAGS)) \
     $(if $(findstring /third_party/lvgl/,$(1)),-w $(LVGL_OPT)) \
+    $(if $(and $(filter 1,$(CC35_LZ4_FAST)),$(filter %/libs/lz4/lz4.c,$(1))),-O2) \
+    $(if $(and $(filter 2,$(CC35_LZ4_FAST)),$(filter %/asset_lz4.c,$(1))),-O2 -munaligned-access) \
     $(if $(filter hif.c,$(notdir $(1))),-Wno-unknown-pragmas -DXMEMWFF3_read=wifi_xmem_read -DXMEMWFF3_write=wifi_xmem_write -DHIFRead=wifi_hif_read -DHIFWrite=wifi_hif_write) \
     $(if $(filter ti_drivers_config.c,$(notdir $(1))),-fno-common)
 # main_app reports a reproducible source timestamp alongside its commit ID.

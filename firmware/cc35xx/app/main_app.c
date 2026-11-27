@@ -139,7 +139,13 @@ static void cc35_app(void *arg)
                 else if (lcd_console_diagnostics(line)) { }
                 else if (fan_console_command(line)) { }
                 else if (!strcmp(line, "BENCH INFO")) {
-                    snprintf(banner, sizeof(banner), "BENCH build=%s variant=%s spi_hz=%lu hsm=%s prio=%s trace=%u hif=%s\r\n",
+#define BENCH_VALUE_TEXT_(value) #value
+#define BENCH_VALUE_TEXT(value) BENCH_VALUE_TEXT_(value)
+                    snprintf(banner, sizeof(banner), "BENCH build=%s variant=%s spi_hz=%lu hsm=%s prio=%s trace=%u hif=%s"
+                             " video_profile=" BENCH_VALUE_TEXT(CC35_VIDEO_PROFILE)
+                             " lz4_fast=" BENCH_VALUE_TEXT(CC35_LZ4_FAST)
+                             " video_prefetch=" BENCH_VALUE_TEXT(CC35_VIDEO_PREFETCH_NAME)
+                             " video_xfer=" BENCH_VALUE_TEXT(CC35_VIDEO_XFER_NAME) "\r\n",
                              CC35_BUILD_ID,
 #if CC35_SIV_OTA
                              "product-siv",
@@ -150,6 +156,8 @@ static void cc35_app(void *arg)
                              CC35_HSM_BLOCKING ? "blocking" : "polling",
                              CC35_MEDIA_PRIO == 2 ? "media-high" : CC35_MEDIA_PRIO ? "media" : "shared",
                              (unsigned)CC35_BENCH_TRACE, CC35_WIFI_BOUNCE_CPU ? "cpu" : "sdk");
+#undef BENCH_VALUE_TEXT
+#undef BENCH_VALUE_TEXT_
                     cc35_console_write(banner);
                 }
 #if CC35_SIV_OTA
@@ -169,12 +177,14 @@ static void cc35_app(void *arg)
                 else if ((!strcmp(line, "WIFI STATUS") || !strcmp(line, "WIFI STATS")) && wifi_command(line)) { }
 #endif
                 else if (asset_player_reset_pending()) { cc35_console_write("ERROR reset pending\r\n"); }
-                else if (
 #if CC35_WIFI
-                    asset_service_upload_pending()) { cc35_console_write("ERROR upload busy\r\n"); }
+                else if (asset_service_upload_pending()) { cc35_console_write("ERROR upload busy\r\n"); }
                 else if (wifi_command(line)) { }
-                else if (
 #endif
+#if CC35_VIDEO_PROFILE || CC35_VIDEO_XFER
+                else if (asset_player_video_command(line)) { }
+#endif
+                else if (
                     !audio_i2s_command(line) && !lvport_console_command(line)) {
                     for (char *p = line; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
                     int help = strstr(line, "HELP") != NULL;

@@ -52,7 +52,7 @@ def classify(output, owner, section):
             return "LVGL"
         if name.startswith("ui_"):
             return "UI"
-        if name.startswith(("asset_", "asset_blob")):
+        if name.startswith(("asset_", "asset_blob", "video_prefetch", "video_profile")):
             return "assets"
         if name.startswith(("st7789", "lcd_", "lvport")):
             return "display"

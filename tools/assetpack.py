@@ -3,6 +3,7 @@ import argparse
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -40,9 +41,23 @@ def encode(exe, ffmpeg, output, entries):
                 cmd += ["-f", "lavfi"]
             elif opts.start:
                 cmd += ["-ss", str(opts.start)]
-            cmd += ["-i", source, "-an", "-vf",
-                    f"fps={opts.fps},scale={size}:{size}:force_original_aspect_ratio=increase,"
-                    f"crop={size}:{size}", "-t", str(seconds)]
+            filters = [f"fps={opts.fps}", f"scale={size}:{size}:force_original_aspect_ratio=increase"]
+            crop = f"crop={size}:{size}"
+            if opts.crop_x is not None:
+                if not 0 <= opts.crop_x <= 1:
+                    raise ValueError("--crop-x must be between 0 and 1")
+                crop += f":x=(iw-ow)*{opts.crop_x}"
+            filters.append(crop)
+            if opts.denoise is not None:
+                if not re.fullmatch(r"(?:\d+(?:\.\d*)?|\.\d+)(?::(?:\d+(?:\.\d*)?|\.\d+)){0,3}", opts.denoise):
+                    raise ValueError("--denoise takes one to four nonnegative hqdn3d strengths")
+                filters.append(f"hqdn3d={opts.denoise}")
+            if opts.bits is not None:
+                step = 1 << (8 - opts.bits)
+                expression = f"'min(255,floor((val+{step // 2})/{step})*{step})'"
+                filters += ["format=rgba" if opts.alpha else "format=rgb24",
+                            "lutrgb=" + ":".join(f"{channel}={expression}" for channel in "rgb")]
+            cmd += ["-i", source, "-an", "-vf", ",".join(filters), "-t", str(seconds)]
             if kind == "image":
                 cmd += ["-frames:v", "1"]
             cmd += ["-threads", "1", "-pix_fmt", "rgba" if opts.alpha else "rgb24",
@@ -113,6 +128,9 @@ def entry_parser():
     parser.add_argument("--size", type=int, default=96)
     parser.add_argument("--alpha", action="store_true")
     parser.add_argument("--dither", type=int, choices=(0, 1), default=0)
+    parser.add_argument("--denoise", help="hqdn3d strengths (luma/colour spatial and temporal)")
+    parser.add_argument("--bits", type=int, choices=(4, 5, 6), help="round each RGB channel before RGB565 conversion")
+    parser.add_argument("--crop-x", type=float, help="horizontal position for wide inputs, from 0 (left) to 1 (right)")
     parser.add_argument("--accel", type=int, default=1)
     parser.add_argument("--version", type=int, default=1)
     parser.add_argument("--audio-rate", type=int, choices=(22050, 44100), default=44100)

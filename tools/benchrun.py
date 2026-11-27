@@ -24,6 +24,7 @@ TOOLS = Path(__file__).resolve().parent
 SCENARIOS = ('fan-curve', 'B1', 'B2', 'B3', 'T1', 'T2')
 OTA = ('B3', 'T1', 'T2')
 VIDEO = ('B2', 'T1', 'T2')
+VIDEO_PHASES = ('lz4', 'skip_raw', 'handoff', 'spi_wait', 'sleep', 'swap', 'prefetch')
 VIDEO_FPS_MIN = 29.7
 LV_SETUP = ('LV RESUME', 'LV PERF 0', 'LV MEM 0', 'LV MODE dtcm8s',
             'LV SCENE fan', 'LV DEMO realistic')
@@ -67,6 +68,17 @@ def play_result(line):
             'decode_us_avg', 'decode_us_max', 'elapsed_us', 'errors', 'over33', 'periods', 'over50'))}
     play.update(gap_fps(play))
     return play
+
+
+def play_profile(lines):
+    profile = next((line for line in lines if line.startswith('ASSET VP1 ')), None)
+    if profile is None:
+        return {}
+    required = ('frames', *(f'{phase}_us_{key}' for phase in VIDEO_PHASES for key in ('avg', 'max')))
+    values = fields(profile, 'ASSET VP1 ', required)
+    if any(type(values[key]) is not int or values[key] < 0 for key in required):
+        raise ValueError('invalid ASSET VP1 timing fields')
+    return values
 
 
 def gap_fps(gaps):
@@ -497,6 +509,12 @@ def run_scenario(board, name, run, seconds, duty, clip, every, setpoint, cap=Non
                             'errors': 1, 'over33': 0, 'periods': 0, 'over50': 0}
                 if ack.startswith('ASSET ERROR') or play['frames'] != clip['frames']:
                     play['errors'] = max(1, play['errors'])
+                profile = play_profile(lines)
+                if profile:
+                    play['profile'] = profile
+                for line in lines:
+                    if line.startswith('ASSET PREFETCH '):
+                        play['prefetch'] = fields(line, 'ASSET PREFETCH ')
                 board.event('play', {'started_s': round(played_at - board.origin, 4), **play})
                 next_video = played_at + every
             else:
@@ -646,6 +664,14 @@ def write_reports(out, config, runs, failure=None):
                                  f'late {p["late"]}, over 33,333 µs {p["over33"]}/{p["periods"]}, '
                                  f'dropped (over 50 ms) {p["over50"]}, '
                                  f'decode avg/max {p["decode_us_avg"]}/{p["decode_us_max"]} µs.')
+                    if p.get('profile'):
+                        profile = p['profile']
+                        times = ', '.join(f'{phase} {profile[f"{phase}_us_avg"]}/{profile[f"{phase}_us_max"]}'
+                                          for phase in VIDEO_PHASES)
+                        lines.append(f'  VP1 per-frame average/max µs over {profile["frames"]} frames, {times}.')
+                    if p.get('prefetch'):
+                        counts = ', '.join(f'{key} {value}' for key, value in p['prefetch'].items())
+                        lines.append(f'  Prefetch {counts}.')
                     if p.get('gap_us_p99'):
                         sd = None if p.get('gap_sq_overflow') else p['gap_us_sd']
                         lines.append(f'  Gap FPS mean/p5/p1/min {fmt(p["frame_fps_mean"])} / '
