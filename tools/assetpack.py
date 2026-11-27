@@ -38,6 +38,8 @@ def encode(exe, ffmpeg, output, entries):
             cmd = [ffmpeg, "-v", "error", "-nostdin", "-threads", "1"]
             if lavfi:
                 cmd += ["-f", "lavfi"]
+            elif opts.start:
+                cmd += ["-ss", str(opts.start)]
             cmd += ["-i", source, "-an", "-vf",
                     f"fps={opts.fps},scale={size}:{size}:force_original_aspect_ratio=increase,"
                     f"crop={size}:{size}", "-t", str(seconds)]
@@ -78,6 +80,8 @@ def encode(exe, ffmpeg, output, entries):
                 elif lavfi:
                     continue  # Existing video-only fixtures have no audio stream.
                 else:
+                    if opts.start:
+                        audio_cmd += ["-ss", str(opts.start)]
                     audio_cmd += ["-i", source]
                 audio_cmd += ["-map", "0:a:0", "-vn", "-ar", str(opts.audio_rate),
                               "-ac", str(opts.audio_channels), "-af", f"aresample={opts.audio_rate},apad,atrim=end_sample={samples}",
@@ -104,6 +108,7 @@ def encode(exe, ffmpeg, output, entries):
 def entry_parser():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--seconds", type=float)
+    parser.add_argument("--start", type=float, default=0, help="seek into local inputs before encoding (seconds)")
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--size", type=int, default=96)
     parser.add_argument("--alpha", action="store_true")
@@ -119,7 +124,7 @@ def entry_parser():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=
-        "build pack.bin --video intro clip.mp4 --seconds 5 --fps 30 "
+        "build pack.bin --video intro clip.mp4 --start 10 --seconds 5 --fps 30 "
         "--anim spinner spin.gif --size 96 --alpha (options apply to preceding entry)")
     parser.add_argument("command", choices=("build", "testpack"))
     parser.add_argument("output")
@@ -186,8 +191,10 @@ def main():
     if not entries:
         raise ValueError("At least one entry is required")
     for _, _, _, opts, _ in entries:
-        if not 1 <= opts.size <= 240 or not 1 <= opts.fps <= 120 or (opts.seconds is not None and opts.seconds <= 0):
-            raise ValueError("Invalid dimensions, fps or duration")
+        if (not 1 <= opts.size <= 240 or not 1 <= opts.fps <= 120
+                or (opts.seconds is not None and (not math.isfinite(opts.seconds) or opts.seconds <= 0))
+                or not math.isfinite(opts.start) or opts.start < 0):
+            raise ValueError("Invalid dimensions, fps, start or duration")
     encode(exe, ffmpeg, args.output, entries)
 
 

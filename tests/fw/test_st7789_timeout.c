@@ -7,6 +7,7 @@
 unsigned char st7789_dtcm_begin[1], st7789_dtcm_end[1], st7789_dmem_begin[1], st7789_dmem_end[1];
 static struct { uint32_t address, value; } test_regs[96];
 static unsigned test_reg_count, test_constraints, test_errors, test_end_calls;
+static unsigned test_timeout_events;
 static unsigned test_reads, test_resets, test_complete, test_race, test_abort_stuck, test_reset_stuck;
 static uint32_t test_clear_mask;
 static SPIWFF3DMA_Object test_object;
@@ -94,6 +95,10 @@ uint32_t prof_cycles_to_us(uint32_t cycles) { return cycles / 160; }
 void sys_stats_spi_begin(uint32_t bytes) { CHECK(bytes); }
 void sys_stats_spi_end(int success) { (void)success; ++test_end_calls; }
 void sys_stats_spi_error(void) { ++test_errors; }
+void sys_timeline_event(unsigned type, uint32_t value)
+{
+    CHECK(type == SYS_TIMELINE_LCD && value == ++test_timeout_events);
+}
 void cc35_delay_ms(uint32_t ms) { (void)ms; }
 
 static void test_setup(void)
@@ -106,6 +111,7 @@ static void test_setup(void)
     st7789_priority = (st7789_dma_priority_t){0};
     st7789_quiesce_failed = 0; test_abort_stuck = test_reset_stuck = 0;
     test_constraints = test_errors = test_end_calls = test_reads = test_resets = 0;
+    test_timeout_events = 0;
     test_complete = test_race = 0; st7789_ready = 1;
     st7789_windows = (st7789_window_stats_t){0};
     st7789_spi = &test_spi; st7789_clock = 40000000; st7789_config = st7789_panel_240x240;
@@ -132,6 +138,7 @@ int main(void)
     test_setup(); CHECK(st7789_set_window(0, 0, 240, 34) == 0); test_job();
     CHECK(st7789_wait() == -1 && st7789_current_panel());
     CHECK(st7789_recovery.timeouts == 1 && st7789_recovery.recovered == 1 && !st7789_recovery.latched);
+    CHECK(test_timeout_events == 1);
     CHECK(!st7789_async.active && !st7789_async.left && !st7789_stream.valid && !st7789_remaining);
     CHECK(st7789_snapshot.regs[0] == 0x181 && st7789_snapshot.regs[1] == 0x70 && st7789_snapshot.regs[3] == 0x101);
     CHECK(st7789_snapshot.tx_channel == 4 && st7789_snapshot.rx_channel == 5 && st7789_snapshot.hif.hif_reads == 73);
@@ -166,6 +173,7 @@ int main(void)
     test_complete = 0; test_job(); CHECK(st7789_wait() == -1 && !st7789_timeout_latched());
     test_setup(); test_job(); test_race = 1; st7789_async.left = 0;
     CHECK(st7789_wait() == 0 && !st7789_recovery.timeouts && !test_constraints);
+    CHECK(test_timeout_events == 0);
     test_setup(); test_job(); test_object.headPtr = test_object.tailPtr = NULL;
     test_object.completedTransfers = &st7789_async.transaction;
     CHECK(st7789_wait() == -1 && !test_object.completedTransfers && !test_constraints);

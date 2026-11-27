@@ -30,6 +30,57 @@ uint32_t sys_hist_percentile(const sys_hist_t *h, unsigned percent)
     return h->maximum;
 }
 
+void sys_gaps_add(sys_gaps_t *g, uint32_t us)
+{
+    if (g->periods.count == UINT32_MAX) { return; }
+    if (!g->periods.count || us < g->min) { g->min = us; }
+    if (us > g->max) { g->max = us; }
+    unsigned bucket = us >> 8;
+    if (bucket < 64) { bucket = 0; }
+    else if (bucket >= 320) { bucket = SYS_GAP_BINS - 1; }
+    else { bucket -= 63; }
+    ++g->bins[bucket];
+    sys_period_add(&g->periods, us);
+    g->over66 += us > SYS_FRAME_LONG_US;
+    g->sum += us;
+    uint64_t square = (uint64_t)us * us;
+    uint64_t sum = g->sum_sq + square;
+    g->sum_sq = sum >= g->sum_sq ? sum : UINT64_MAX;
+}
+
+uint32_t sys_gaps_percentile(const sys_gaps_t *g, unsigned percent)
+{
+    if (!g->periods.count || !percent || percent > 100) { return 0; }
+    uint32_t rank = (uint32_t)(((uint64_t)g->periods.count * percent + 99) / 100);
+    for (unsigned i = 0; i < SYS_GAP_BINS - 1; ++i) {
+        if (rank <= g->bins[i]) {
+            uint32_t upper = (i + 64) * 256 - 1;
+            return upper < g->max ? upper : g->max;
+        }
+        rank -= g->bins[i];
+    }
+    return g->max;
+}
+
+uint32_t sys_gaps_sd(const sys_gaps_t *g)
+{
+    uint32_t n = g->periods.count;
+    if (!n || g->sum_sq == UINT64_MAX) { return 0; }
+    uint32_t mean = (uint32_t)(g->sum / n), rem = (uint32_t)(g->sum - (uint64_t)mean * n);
+    /* Sum (x - floor(mean))². Both subtractions fit by the sum-of-squares
+     * inequality, even when expanding the doubled cross term would overflow. */
+    uint64_t centered = g->sum_sq - mean * g->sum - (uint64_t)mean * rem;
+    uint64_t variance = centered / n;
+    /* Correct for the fraction discarded from the mean before flooring. */
+    variance -= (centered - variance * n) * n < (uint64_t)rem * rem;
+    uint32_t root = 0;
+    for (uint32_t bit = UINT32_C(1) << 31; bit; bit >>= 1) {
+        uint32_t next = root | bit;
+        if ((uint64_t)next * next <= variance) { root = next; }
+    }
+    return root;
+}
+
 size_t sys_line_format(char *out, size_t capacity, const sys_line_t *s)
 {
     uint32_t fps = s->t ? (uint32_t)((uint64_t)s->frames * 1000000U / s->t) : 0;

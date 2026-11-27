@@ -4,8 +4,41 @@
 #include <string.h>
 #include <time.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
+
+static void test_gaps(void)
+{
+    sys_gaps_t g = {0};
+    CHECK(sys_gaps_percentile(&g, 99) == 0 && sys_gaps_sd(&g) == 0);
+    sys_gaps_add(&g, 33000);
+    sys_gaps_add(&g, 34000);
+    CHECK(g.min == 33000 && g.max == 34000 && g.sum / g.periods.count == 33500);
+    CHECK(g.sum_sq == UINT64_C(2245000000) && sys_gaps_sd(&g) == 500);
+    CHECK(sys_gaps_percentile(&g, 50) == 33023 && sys_gaps_percentile(&g, 95) == 34000);
+    memset(&g, 0, sizeof(g));
+    sys_gaps_add(&g, 16383); sys_gaps_add(&g, 16384);
+    sys_gaps_add(&g, 50000); sys_gaps_add(&g, 50001);
+    sys_gaps_add(&g, 66667); sys_gaps_add(&g, 66668);
+    sys_gaps_add(&g, 81919); sys_gaps_add(&g, 81920);
+    CHECK(g.bins[0] == 1 && g.bins[1] == 1);
+    CHECK(g.bins[SYS_GAP_BINS - 2] == 1 && g.bins[SYS_GAP_BINS - 1] == 1);
+    CHECK(g.periods.count == 8 && g.periods.over50 == 5 && g.over66 == 3);
+    CHECK(sys_gaps_percentile(&g, 1) == 16383 && sys_gaps_percentile(&g, 99) == 81920);
+    memset(&g, 0, sizeof(g));
+    sys_gaps_add(&g, 10); sys_gaps_add(&g, 11);
+    CHECK(sys_gaps_sd(&g) == 0);
+    sys_gaps_add(&g, 13);
+    CHECK(sys_gaps_sd(&g) == 1);
+    memset(&g, 0, sizeof(g));
+    sys_gaps_add(&g, UINT32_MAX);
+    CHECK(g.sum_sq == UINT64_C(18446744065119617025) && sys_gaps_sd(&g) == 0);
+    sys_gaps_add(&g, UINT32_MAX);
+    CHECK(g.sum_sq == UINT64_MAX && g.sum == 2 * (uint64_t)UINT32_MAX);
+    CHECK(sys_gaps_percentile(&g, 99) == UINT32_MAX && sys_gaps_sd(&g) == 0);
+}
+
 int main(void)
 {
+    test_gaps();
     sys_counter_t c = {UINT32_MAX - 3U, 123};
     CHECK(sys_counter_extend(&c, 2) == 129);
     CHECK(sys_counter_extend(&c, 2) == 129);

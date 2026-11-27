@@ -1,5 +1,6 @@
 """Exercise bench telemetry and one HTTP-free, serial-free B2 session."""
 
+import base64
 from collections import deque
 import json
 from pathlib import Path
@@ -8,10 +9,14 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+import zlib
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 import benchrun
+import bench_ab
+import bench_compare
+import bench_trace
 import bench_containers
 import ota_extrapolate
 from siv_pack import read_container
@@ -23,8 +28,11 @@ SYS = ('SYS t=1000 cpu_idle=75 fps=45.000 p95_ms=10.000 spi_pct=30 heap_min=1234
 FAN = ('FAN STATS samples=10 rpm_min=2000 rpm_avg=2010 rpm_max=2020 rpm_last=2000 '
        'zero=0 timeouts=0 duty=60 duty_changes=0')
 CHECK = 'FAN CHECK ms=1000 edges=70 pad_rpm=2100 capture_rpm=2100 ratio=1.000 pwm_hz=25000 gpt_hz=80000000'
-PLAY = ('ASSET PLAY v_motion src=builtin frames=30 target_fps=30/1 achieved_fps=30.000 '
-        'late=0 decode_us_avg=10353 decode_us_max=11610 elapsed_us=1000000 errors=0 over33=0 periods=29 over50=0')
+PLAY_D9 = ('ASSET PLAY v_motion src=builtin frames=30 target_fps=30/1 achieved_fps=30.000 '
+           'late=0 decode_us_avg=10353 decode_us_max=11610 elapsed_us=1000000 errors=0 over33=0 periods=29 over50=0')
+PLAY = (PLAY_D9 + ' '
+        'gap_us_min=33333 gap_us_avg=33333 gap_us_p50=33333 gap_us_p95=33333 gap_us_p99=33333 '
+        'gap_us_max=33333 gap_us_sd=0 over66=0 gap_sq_overflow=0')
 AUDIO = 'AUDIO rate=22050 running=0 underruns=0 errors=0 recoveries=0 timeouts=0 drain_timeouts=0'
 MEM = [
     'SYS MEM DTCM static=5000 size=65535 DMEM static=333 size=520752 PSRAM static=234 size=8388608 heap_free=1350 heap_min=1234',
@@ -36,6 +44,23 @@ MEM = [
 VERIFY = {'ok': True, 'reason': 'none', 'chunks': 74, 'bytes': 300000, 'ms_total': 1234,
           'ms_recv': 640, 'ms_crypto': 593, 'slowest_chunk_us': 34300, 'kb_s': 243,
           'rate_cap': 250, 'stalls': 1}
+
+
+def trace_lines(rows, first=1000):
+    def varint(n):
+        out = bytearray()
+        while n >= 128:
+            out.append((n & 127) | 128)
+            n >>= 7
+        out.append(n)
+        return out
+
+    yield f'TRACE BEGIN us={first} written={len(rows)} retained={len(rows)}'
+    for start in range(0, len(rows), 16):
+        data = b''.join(varint(delta) + varint(value * 8 + kind)
+                        for delta, kind, value in rows[start:start+16])
+        yield f'TRACE DATA {start} {zlib.crc32(data):08x} {base64.b64encode(data).decode()}'
+    yield 'TRACE END'
 
 
 class FakeSerial:
@@ -66,7 +91,10 @@ class FakeSerial:
         if command == 'BENCH INFO':
             self.pending.append('BENCH build=fixture variant=product-siv spi_hz=40000000')
         elif command == 'WIFI STATUS':
-            self.pending.append('WIFI UP ip=192.0.2.1 channel=6')
+            self.pending.extend(('WIFI UP ip=192.0.2.1 rssi=-42 channel=6',
+                                 'WIFI STACK wifi_free_min=4500/8192 http_free_min=4400/8192',
+                                 'WIFI HIF bounce_cpu=1 secure_calls=10 reads=7 writes=3 errors=0 max_us=120',
+                                 'WIFI STATS rx_packets=20 rx_bytes=4800 rx_failed=0 lwip_free=23600'))
         elif command == 'AUDIO STOP':
             self.pending.append('AUDIO stopped')
         elif command == 'AUDIO STATUS':
@@ -101,8 +129,17 @@ class FakeSerial:
             self.pending.append('SYS LOG OK')
         elif command == 'SYS STATS':
             self.pending.append(self.sys())
+        elif command == 'SYS CPU':
+            self.pending.extend(('SYS CPU task=lcd_console id=2 pct=36.45 runtime_us=1093500',
+                                 'SYS CPU task=sys_log id=3 pct=0.21 runtime_us=6300',
+                                 'SYS CPU window_ms=3010 other_pct=unavailable unaccounted_us=0 registry_overflow=0 idle_pct=60'))
         elif command == 'SYS MEM':
             self.pending.extend(MEM)
+        elif command == 'TRACE DUMP':
+            rows = [(0, 0, 0)] + [(33333, 0, 33333)] * 29
+            self.pending.extend(trace_lines(rows + [(1033343, 0, 0)] + rows[1:]))
+        elif command.startswith('TRACE '):
+            self.pending.append('TRACE OK')
         else:
             raise AssertionError(command)
         return len(data)
@@ -134,6 +171,7 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(benchrun.fan_check(CHECK)['ratio'], 1.0)
         self.assertEqual(benchrun.fan_check(CHECK.replace('1.000', 'na'))['ratio'], 'na')
         self.assertEqual(benchrun.play_result(PLAY)['decode_us_max'], 11610)
+        self.assertIsNone(benchrun.play_result(PLAY_D9)['frame_fps_p1'])
         self.assertEqual(benchrun.audio_status(AUDIO)['rate'], 22050)
         mem = benchrun.memory_status(MEM)
         self.assertEqual(mem['dtcm']['size'], 65535)
@@ -162,10 +200,74 @@ class BenchmarkTests(unittest.TestCase):
         self.assertTrue(runs[0]['worst'])
         self.assertEqual(fake.duty, 0)
         self.assertEqual(fake.commands[-3:], ['FAN 0', 'AUDIO STOP', 'SYS LOG off'])
-        self.assertIn('(scenario worst)', (out / 'report.md').read_text(encoding='utf-8'))
-        self.assertIn('decode_us_max', (out / 'B2-1-1.csv').read_text(encoding='utf-8'))
+        report = (out / 'report.md').read_text(encoding='utf-8')
+        self.assertIn('(scenario worst)', report)
+        self.assertIn('Gap FPS mean/p5/p1/min', report)
+        self.assertIn('Timeline before gaps over 50 ms', report)
+        self.assertIn('0.21', report)
+        self.assertIn('-42 / -42', report)
+        csv = (out / 'B2-1-1.csv').read_text(encoding='utf-8')
+        self.assertIn('decode_us_max', csv)
+        self.assertIn('sys_log', csv)
+        self.assertIn('rx_failed', csv)
+        self.assertTrue((out / 'B2-1-1-trace.csv').exists())
         summary = json.loads((out / 'summary.json').read_text(encoding='utf-8'))
         self.assertEqual(summary['configuration']['setpoint']['rpm'], 2000)
+        self.assertEqual(summary['runs'][0]['metrics']['trace']['retained'], 60)
+        with TemporaryDirectory(dir=BUILD) as scratch:
+            directories = []
+            for index, variant in enumerate(('A', 'B', 'A'), 1):
+                path = Path(scratch) / f'{index:02d}-{variant}'
+                path.mkdir()
+                summary['runs'][0]['passed'] = False  # Comparison regrades instead of copying this.
+                (path / 'summary.json').write_text(json.dumps(summary), encoding='utf-8')
+                (path / 'B2-1-1-trace.csv').write_bytes((out / 'B2-1-1-trace.csv').read_bytes())
+                directories.append(path)
+            compare = Path(scratch) / 'compare.md'
+            self.assertEqual(bench_compare.main([*map(str, directories), '--out', str(compare)]), 0)
+            report = compare.read_text(encoding='utf-8')
+            self.assertIn('| 1 / A / 1 | PASS | 0 / 0 | 30.00 / 30.00 / 30.00 / 30.00 |', report)
+            self.assertIn('**A repeated**, step 1 → 3', report)
+
+    def test_trace_and_aligned_seconds(self):
+        lines = list(trace_lines([(0, 0, 33333), (1460, 4, 1460), (55, 2, 4096),
+                                  (9000, 3, 8964), (55666, 1, 66181)], first=0xfffffff0))
+        header, records = bench_trace.decode(lines)
+        self.assertEqual(header['first_us'], 0xfffffff0)
+        self.assertEqual(records[-1], (66181, 'frame_done', 66181))
+        self.assertEqual(bench_trace.gap_context(records), [
+            {'at_us': 66181, 'gap_us': 66181,
+             'counts': {'frame_done': 1, 'http_read': 1, 'chunk_received': 1,
+                        'verify_start': 1, 'verify_end': 1}}])
+        damaged = lines[:]
+        damaged[1] = damaged[1].replace(damaged[1].split()[3], '00000000', 1)
+        with self.assertRaisesRegex(ValueError, 'checksum'):
+            bench_trace.decode(damaged)
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            bench_trace.decode(lines[:-1])
+        snapshots = [{'t': t, 'host_s': t/1000, 'video_frames': f}
+                     for t, f in ((1000, 20), (2000, 49), (3000, 80), (5000, 139))]
+        self.assertEqual(benchrun.video_second_rates(snapshots, [{'started_s': 1.5, 'host_s': 5.1}]), [31.0])
+        self.assertEqual(benchrun.video_second_rates(snapshots, [{'play_t_ms': '1500/3000'}]), [])
+        self.assertEqual(benchrun.video_second_rates(snapshots, [{'play_t_ms': '1500/3001'}]), [31.0])
+
+    def test_ab_dry_run_and_audit_exception(self):
+        ab = Path(bench_ab.__file__)
+        result = subprocess.run([sys.executable, '-B', str(ab), '--dry-run', '--session', 'fixture',
+                                 '--variant', 'A=CC35_SIV_OTA=1', '--variant', 'B=CC35_SIV_OTA=1 CC35_MEDIA_PRIO=1',
+                                 '--order', 'A', 'B', 'A', '--port', 'offline-port', '--serial', 'fixture',
+                                 '--credentials', 'build/fixture.json', '--scenarios', 'B2', 'T1', 'T2',
+                                 '--caps', '250', '--siv', 'build/fixture.siv'],
+                                check=True, capture_output=True, text=True)
+        self.assertIn('03-A', result.stdout)
+        self.assertEqual(result.stdout.count('scripts/flash.ps1 -Serial fixture'), 3)
+        self.assertIn('--scenarios B2 T1 T2 --caps 250', result.stdout)
+        failure = SimpleNamespace(returncode=1, stdout=bench_ab.AUDIT_EXCEPTION +
+                                  '\nBUILD-FW error: Firmware placement audit failed.\n')
+        self.assertTrue(bench_ab.accepted_build(failure, bench_ab.variant('A=CC35_SIV_OTA=1')[1]))
+        self.assertFalse(bench_ab.accepted_build(failure, bench_ab.variant('A=CC35_SIV_OTA=0')[1]))
+        failure.stdout = failure.stdout.replace('64 KiB', '63 KiB')
+        self.assertFalse(bench_ab.accepted_build(failure, bench_ab.variant('A=CC35_SIV_OTA=1')[1]))
 
     def test_timeout_has_context_and_cleans_up(self):
         fake = FakeSerial()

@@ -263,15 +263,65 @@ SYS line, in that order. `ASSET PLAY` report lines also end with
 - The benchmark uses differences of cumulative one-millisecond idle ticks to
   estimate peak load in one-second intervals.
 
-The existing priority-0 `sys_log` task samples the fan tach at 10 Hz even
-while the console command task plays a clip. Its queue sleep is capped by
-the next sample deadline. It processes one short status and accumulator
-update per sample, with no new task, timer, allocation or output. Each
-reading sorts the 16 most recent tach intervals to find the median (see
-the fan section in `hardware.md`). A budget of 1,000 cycles per sample
-would use 0.00625% of the 160 MHz core. The tach edge interrupt adds about
-160 short ISRs per second at 4,900 RPM. Both figures are estimates. Compare `SYS CPU task=sys_log` in matched board runs to measure
-the combined SYS service and sampling cost.
+D9b runs `sys_log` at priority 4 in both scheduler variants, above audio
+and media. The task waits on its queue up to the 100 ms fan deadline
+with the existing 50 ms service cap. Each tach sample sorts up to 16
+intervals and updates counters. A 1,000-cycle budget per sample is
+0.00625% of a 160 MHz core. At 4,900 RPM the tach adds about 160 edge
+interrupts per second. The 1 Hz SYS line runs the existing histogram
+scans, formats one line and sends it through the blocking UART. UART
+wire time is about 45 ms for a 520-byte line at 115,200 baud. Scheduler
+CPU excludes the time the task is blocked on UART and includes formatting
+and runtime charged to the task while it is scheduled. The earlier M1
+priority-0 board result was 0.23–0.27% at one line per second, in a
+different workload. The matched D9/D9b measurement is in the board procedure.
+
+### D9b media and OTA timeline
+
+`TRACE RESET` clears the logical history, `TRACE ON` starts or resumes
+recording, `TRACE OFF` freezes it, and `TRACE DUMP` freezes and prints it.
+Tracing starts off at boot. The independent LVGL profiler's `SYS TRACE`
+commands continue to use their own buffer. The product reserves
+526,336 B of PSRAM, reported as `trace_PSRAM` in `SYS MEM`. That covers
+65,536 × 8-byte trace records and a 2 KiB reservation for the play
+histogram. The CPU owns this region and the linker keeps it out of boot
+initialization. Lite omits the reservation.
+
+An in-memory record holds the low 32 bits of RTC microseconds, an 8-bit
+type and a 24-bit value. One frame record carries gap µs and marks
+lateness in its type. One fully assembled chunk record represents both
+receive and verify start, with the chunk size as its value. Verify end
+records elapsed µs. Other values are HTTP receive bytes, audio
+underruns or the LCD timeout count. Trace values above 0xFFFFFF saturate.
+The first video frame of a timing segment has gap zero. The trace capacity
+covers 60 s at 30 fps with an average budget of about 1,060 additional
+records per second. A faster stream of events overwrites older records.
+
+The dump opens with `TRACE BEGIN us=… written=… retained=…`.
+Each `TRACE DATA` line carries a zero-based record index, CRC32 and
+base64. The payload is pairs of unsigned varints for the modulo-32-bit
+RTC delta and `(value << 3) | type`. Up to 16 records share a line.
+`TRACE END` closes the dump. At 115,200 baud with 8N1 the wire carries
+11,520 bytes/s. Estimated wire time for 60 s of 30 fps video alone is
+1.5 s. With 250 KB/s OTA, three reads per chunk and typical varint sizes,
+budget about 11–15 s for a 60 s dump. A full ring with maximum-size
+varints takes up to about 79 s. USB/UART buffering and scheduling can
+add overhead.
+
+Cycle estimates from the TI Clang Cortex-M33 disassembly and a budget
+for memory latency are below. Measure actual latency on #2X.
+
+| Path | Added work and estimated cycle budget |
+| --- | --- |
+| Video frame | Existing gap conversion feeds the histogram. A bin increment, min/max, thresholds, one 32 × 32 multiply and 64-bit sums take about 50 instructions plus call/return. Budget 100–300 cycles per frame with PSRAM access. The trace-off branch adds about 10 cycles. |
+| Enabled trace record | Shared IRQ-masked append adds one RTC read, an index increment, packing and one `STRD` to PSRAM. Budget 50–200 more cycles including peripheral and cache latency. Video adds one record even when late. At 500 cycles/frame and 30 fps the combined budget is 0.0094% CPU. |
+| HTTP read and audio callback | The existing IRQ section covers trace append. A read adds one trace call and the same 50–200-cycle append when enabled. Audio adds a branch on fill updates and appends only on underrun. |
+| Verify chunk and LCD timeout | Verify has two observer checks/calls around the timed operation. Each append adds an IRQ save/restore around the shared append. Budget 75–250 cycles per event enabled and about 30–60 per event disabled. LCD uses the same wrapper on timeout. |
+
+Histogram reset and playback timestamp reads happen at play boundaries.
+Percentile scans, integer SD, CRC32, base64 and UART output run at the play
+summary or dump. The board handoff records `SYS CPU task=sys_log`, fan
+sample count and SYS cadence to check priority and instrumentation costs.
 
 Generate local fixtures, close the serial terminal, then run the full matrix:
 

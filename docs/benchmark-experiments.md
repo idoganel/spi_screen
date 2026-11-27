@@ -217,6 +217,43 @@ are task D9b (`docs/tasks/D9b.md`).
 | A8 | Metric bugs found on the board: 33.3 ms threshold, "≥ 30 fps" check, fan glitch edges | Fixed in `03ad948` | Keep unit tests on recorded board transcripts |
 | A9 | Per-frame measurement could perturb the result | — | Not printed per frame. Cost is a timestamp, a few adds and one store per frame (~0.002% CPU, estimate), and is measured with `SYS CPU` |
 
+## Metrics (D9b)
+
+- `ASSET PLAY` reports the number of gaps (`periods`), population SD, min,
+  mean, p50/p95/p99 and max in µs. A gap runs between completed video
+  frames within the play. `over50` counts gaps strictly above 50,000 µs
+  and `over66` counts gaps strictly above 66,667 µs. Jitter is the gap
+  SD and the p99−p50 spread.
+- Per-frame FPS mean, p5, p1 and minimum are 1,000,000 divided by the
+  mean, p95, p99 and maximum gap respectively. The comparison uses all
+  decoded gaps for a complete trace. With per-play summaries alone it
+  reports the worst p5/p1 across plays, a gap-weighted mean and pooled SD.
+- One-second video FPS uses adjacent SYS `video_frames` snapshots whose
+  entire 750–1,250 ms interval lies within one `play_t_ms` window.
+  D9 transcripts without playback timestamps use host timestamps.
+- Proposed video pass rule for owner confirmation is minimum one-second
+  FPS ≥ 29, gap p99 ≤ 40 ms and zero gaps above 66,667 µs.
+  Comparisons regrade with the current `benchrun.grade()` criteria.
+- The CPU table shows each run's highest scheduler shares and
+  `sys_log` separately. Compare the start/end Wi-Fi RSSI, channel and
+  receive counters in the run CSV before attributing a change to the
+  build. Repeated variants show the last step's means minus the first
+  step's means under the same scenario, cap and payload.
+
+The trace CSV uses time relative to the first retained RTC timestamp.
+For each frame gap above 50 ms the report counts event types in the
+preceding 100 ms, ending just before that frame completed. A verify
+start denotes a fully assembled chunk. Verify end gives its duration
+and HTTP reads give byte counts. Look for starts, ends and reads
+around repeated long gaps in the CSV. An operation already in progress
+can have its start outside the lookback window. A ring wrap drops the
+oldest records and the report shows how many were overwritten. Trace
+timing can establish the order of events. It takes a controlled run
+to establish what caused a gap.
+
+Run a controlled V1/V3/V1 comparison using the
+[D9b board handoff](tasks/D9b-board-handoff.md).
+
 ## Optimization backlog
 
 In expected order of value for fps (owner: "most of the things sound worth

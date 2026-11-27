@@ -135,6 +135,7 @@ static void cc35_app(void *arg)
                 }
 #else
                 else if (sys_stats_command(line)) { }
+                else if (sys_timeline_command(line)) { }
                 else if (lcd_console_diagnostics(line)) { }
                 else if (fan_console_command(line)) { }
                 else if (!strcmp(line, "BENCH INFO")) {

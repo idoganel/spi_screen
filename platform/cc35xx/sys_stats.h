@@ -1,5 +1,6 @@
 #ifndef CC35_SYS_STATS_H
 #define CC35_SYS_STATS_H
+#include <stddef.h>
 #include <stdint.h>
 int sys_stats_start(void);
 int sys_stats_command(const char *line);
@@ -14,6 +15,7 @@ void sys_stats_health(sys_stats_health_t *out);
 #define sys_stats_spi_error() ((void)0)
 #define sys_stats_http(bytes) ((void)(bytes))
 #define sys_stats_audio(underruns, fill) ((void)0)
+#define sys_timeline_event(type, value) ((void)0)
 #else
 void sys_stats_refresh(uint32_t us, uint32_t now_us);
 void sys_stats_refresh_pause(void);
@@ -25,7 +27,16 @@ void sys_stats_spi_end(int success);
 void sys_stats_spi_error(void);
 void sys_stats_http(uint32_t bytes);
 void sys_stats_audio(uint32_t underruns, uint32_t fill);
+void sys_stats_play_begin(void);
+void sys_stats_play_end(void);
+void sys_stats_play_format(char *out, size_t capacity);
+void sys_timeline_event(unsigned type, uint32_t value);
+int sys_timeline_command(const char *line);
 #endif
+enum {
+    SYS_TIMELINE_FRAME, SYS_TIMELINE_LATE_FRAME, SYS_TIMELINE_VERIFY_START,
+    SYS_TIMELINE_VERIFY_END, SYS_TIMELINE_HTTP, SYS_TIMELINE_AUDIO, SYS_TIMELINE_LCD
+};
 /* Captures the exact allocated stack span from the kernel creation hook. */
 void sys_stats_task_create(void *task, uint32_t bytes);
 #ifndef LV_TRACE

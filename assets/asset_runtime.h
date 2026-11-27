@@ -11,8 +11,7 @@
 /* X2: xflash streaming playback keeps a frame-slot ring in PSRAM, carved
  * permanently from the top of the pack region (`.asset_ring`, linker script). A frame is
  * at most 8 descriptors (96 B) + 115,200 payload B, so a 128 KiB slot always holds one
- * whole frame. The ring exists only in CC35_XFLASH=1 builds; with the external flash
- * code absent the pack capacity is exactly what it was before X2. */
+ * whole frame. The ring exists only in CC35_XFLASH=1 builds. */
 #define ASSET_STREAM_SLOTS 8U
 #define ASSET_STREAM_SLOT_BYTES (128U * 1024U)
 #define ASSET_STREAM_RING_BYTES (ASSET_STREAM_SLOTS * ASSET_STREAM_SLOT_BYTES)
@@ -21,11 +20,15 @@
 #else
 #define ASSET_PSRAM_RING_RESERVE 0U
 #endif
+/* D9b: CPU-only timeline and frame histogram between the pack and X2 ring/heap. */
+#define ASSET_PSRAM_BENCH_RESERVE (512U * 1024U + 2048U)
 #if defined(CC35_WIFI) && CC35_WIFI
-#define ASSET_PSRAM_CAPACITY (8U * 1024U * 1024U - 4096U - ASSET_PSRAM_HEADER_BYTES - 327680U - ASSET_PSRAM_RING_RESERVE)
+#define ASSET_PSRAM_HEAP_RESERVE 327680U
 #else
-#define ASSET_PSRAM_CAPACITY (8U * 1024U * 1024U - 4096U - ASSET_PSRAM_HEADER_BYTES - ASSET_PSRAM_RING_RESERVE)
+#define ASSET_PSRAM_HEAP_RESERVE 0U
 #endif
+#define ASSET_PSRAM_CAPACITY (8U * 1024U * 1024U - 4096U - ASSET_PSRAM_HEADER_BYTES - \
+                             ASSET_PSRAM_HEAP_RESERVE - ASSET_PSRAM_RING_RESERVE - ASSET_PSRAM_BENCH_RESERVE)
 #define ASSET_UPLOAD_CHUNK 4096U
 
 /* Deadlines are relative to a 64-bit elapsed clock, including the last hold. */

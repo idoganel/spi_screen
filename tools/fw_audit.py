@@ -44,8 +44,7 @@ def audit():
     wifi = bool(re.search(r'^\s*\.wifi_ram\s', text, re.M))
     header_bytes = 64  # retained-pack header (asset_retain.h), first object of the PSRAM pack region
     pack_base = 0x60001000 + header_bytes
-    # X2: with the external-flash code linked, 8 frame slots of 128 KiB are carved off the top of
-    # the pack region (.asset_ring); without it the pack capacity is exactly what it was before.
+    # X2 adds eight streaming slots. D9b keeps its CPU-only metrics below them.
     xflash = bool(re.search(r'\bxflash\.obj\b', text))
     ring = bool(re.search(r'^\s*\.asset_ring\s', text, re.M))
     assert ring == xflash, 'The X2 stream ring must exist exactly when the xflash code is linked'
@@ -53,7 +52,8 @@ def audit():
     assert bool(x2_objects) == xflash and (not xflash or set(x2_objects) == {'asset_xflash', 'asset_xpack', 'asset_xstore', 'asset_stream'}), \
         'X2 code must be linked completely with CC35_XFLASH=1 and absent with CC35_XFLASH=0'
     ring_bytes = 8 * 128 * 1024 if ring else 0
-    capacity = 8 * 1024 * 1024 - 4096 - header_bytes - (327680 if wifi else 0) - ring_bytes
+    bench_bytes = 512 * 1024 + 2048
+    capacity = 8 * 1024 * 1024 - 4096 - header_bytes - (327680 if wifi else 0) - ring_bytes - bench_bytes
     pack_top = 0x607b0000 if wifi else 0x60800000
     assert not re.search(r'(doom\w*|mixer|sfx_queue)\.(?:a|obj)', text, re.I), 'Unwanted game/mixer objects'
     if not wifi:
@@ -61,7 +61,9 @@ def audit():
     # TI map's output section header may span a newline and contain a * marker.
     allocation = text.split('SECTION ALLOCATION MAP', 1)[1].split('GLOBAL SYMBOLS', 1)[0]
     sections = {}
-    for name in ('.dtcm_dma', '.internalRAM.bss', '.asset_flash', '.asset_psram_hdr', '.asset_psram', '.asset_save_request') + (('.asset_ring',) if ring else ()) + (('.wifi_ram', '.externalRAM.rtos_heap') if wifi else ()):
+    for name in ('.dtcm_dma', '.internalRAM.bss', '.asset_flash', '.asset_psram_hdr', '.asset_psram',
+                 '.bench_psram', '.asset_save_request') + (('.asset_ring',) if ring else ()) + (
+                 ('.wifi_ram', '.externalRAM.rtos_heap') if wifi else ()):
         match = re.search(re.escape(name) + r'\s+\*?\s*0\s+([0-9a-f]{8})\s+([0-9a-f]{8})', allocation)
         assert match, f'Missing section {name}'
         sections[name] = (int(match[1], 16), int(match[2], 16))
@@ -73,9 +75,11 @@ def audit():
     assert sections['.dtcm_dma'][1] == 32640, 'DTCM ping-pong size changed'
     assert sections['.asset_psram_hdr'] == (0x60001000, header_bytes), 'Retained header bounds'
     assert sections['.asset_psram'] == (pack_base, capacity), 'PSRAM pack bounds'
-    assert pack_base + capacity + ring_bytes == pack_top, 'PSRAM pack + ring must end where the heap (or PSRAM) ends'
+    bench_base = pack_base + capacity
+    assert sections['.bench_psram'] == (bench_base, bench_bytes), 'D9b PSRAM bounds'
+    assert bench_base + bench_bytes + ring_bytes == pack_top, 'PSRAM pack/trace/ring boundary'
     if ring:
-        assert sections['.asset_ring'] == (pack_base + capacity, ring_bytes), 'X2 stream ring bounds'
+        assert sections['.asset_ring'] == (bench_base + bench_bytes, ring_bytes), 'X2 stream ring bounds'
     assert sections['.asset_save_request'] == (0x2807ffe0, 32), 'Save request must be high-DRAM NOINIT'
     assert dmem['origin'] + dmem['size'] == 0x2807ffe0, 'Ordinary DRAM must exclude handoff'
     pending = re.search(r'\.asset_save_request\s+\*?\s*0\s+[0-9a-f]{8}\s+[0-9a-f]{8}\s+(\S+)', allocation)
@@ -85,8 +89,9 @@ def audit():
     # zero or copy into them. The map marks NOINIT/NOLOAD sections UNINITIALIZED/NOLOAD
     # (no load image) and the authoritative boot-time list is the linker-generated
     # copy/zero-init tables: no record may touch the retained range.
-    retained_end = pack_base + capacity + ring_bytes
-    for name, owner in (('.asset_psram_hdr', 'asset_player.obj'), ('.asset_psram', 'asset_player.obj')) + (
+    retained_end = pack_top
+    for name, owner in (('.asset_psram_hdr', 'asset_player.obj'), ('.asset_psram', 'asset_player.obj'),
+                        ('.bench_psram', 'sys_stats.obj')) + (
             (('.asset_ring', 'asset_xflash.obj'),) if ring else ()):
         state = re.search(re.escape(name) + r'\s+\*?\s*0\s+[0-9a-f]{8}\s+[0-9a-f]{8}\s+(\S+)', allocation)
         assert state and state[1] in ('UNINITIALIZED', 'NOLOAD'), f'{name} must be NOINIT (no load image)'
@@ -97,13 +102,12 @@ def audit():
     assert records, 'Missing boot init records'
     for name, run, size in records:
         run, size = int(run, 16), int(size, 16)
-        assert name not in ('.asset_psram', '.asset_psram_hdr', '.asset_ring'), f'{name} is initialised at boot'
+        assert name not in ('.asset_psram', '.asset_psram_hdr', '.asset_ring', '.bench_psram'), f'{name} is initialised at boot'
         assert run + size <= 0x60001000 or run >= retained_end, f'Boot init record {name} overlaps the retained PSRAM region'
         assert run + size <= 0x2807ffe0 or run >= 0x28080000, f'Boot init record {name} overlaps save handoff'
     wifi_placements = {}
     if wifi:
         assert sections['.externalRAM.rtos_heap'] == (0x607b0000, 327680), 'Shared Wi-Fi heap overlaps pack'
-        assert sections['.asset_psram'][0] + capacity + ring_bytes == 0x607b0000, 'PSRAM pack/ring/heap boundary'
         wifi_address, wifi_size = sections['.wifi_ram']
         assert dmem['origin'] <= wifi_address and wifi_address + wifi_size <= dmem['origin'] + dmem['size'], 'Wi-Fi state must stay internal'
         for symbol, minimum, pattern in (
@@ -269,7 +273,8 @@ def audit():
               'asset_pack_bytes': pack_bytes,
               'wifi': wifi, 'wifi_placements': wifi_placements,
               'asset_psram_capacity': capacity,
-              'stream_ring': {'address': pack_base + capacity, 'bytes': ring_bytes, 'slots': 8 if ring else 0},
+              'stream_ring': {'address': bench_base + bench_bytes, 'bytes': ring_bytes, 'slots': 8 if ring else 0},
+              'bench_psram': {'address': bench_base, 'bytes': bench_bytes},
               'retained_header': {'address': 0x60001000, 'bytes': header_bytes, 'pack_address': pack_base},
               'signed_image_bytes': (build / 'toolbox/primary_vendor_image.sign.bin').stat().st_size,
               'lvgl_flash_bytes': sum(code + ro for name, (code, ro, rw) in modules.items() if name.startswith('lvgl_')),

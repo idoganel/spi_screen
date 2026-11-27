@@ -16,6 +16,7 @@ uint32_t sys_hist_percentile(const sys_hist_t *hist, unsigned percent);
  * 30 fps has periods jittering around 33,333 us, so about half land just above it (D9 board
  * matrix, 2026-11-27: B2 with 0 late frames counted ~70/149). Owner decision 2026-11-27. */
 #define SYS_FRAME_DROP_US 50000u
+#define SYS_FRAME_LONG_US 66667u
 typedef struct { uint32_t count, over33, over50; } sys_periods_t;
 static inline void sys_period_add(sys_periods_t *periods, uint32_t us)
 {
@@ -23,6 +24,18 @@ static inline void sys_period_add(sys_periods_t *periods, uint32_t us)
     periods->over33 += us > SYS_FRAME_PERIOD_US;
     periods->over50 += us > SYS_FRAME_DROP_US;
 }
+/* 256 us bins in [16384, 81920), with an underflow and overflow bin. */
+#define SYS_GAP_BINS 258u
+typedef struct {
+    uint32_t bins[SYS_GAP_BINS];
+    sys_periods_t periods;
+    uint32_t min, max, over66;
+    uint64_t sum, sum_sq;
+} sys_gaps_t;
+void sys_gaps_add(sys_gaps_t *gaps, uint32_t us);
+uint32_t sys_gaps_percentile(const sys_gaps_t *gaps, unsigned percent);
+/* Integer floor of the population standard deviation. Zero on square-sum overflow. */
+uint32_t sys_gaps_sd(const sys_gaps_t *gaps);
 typedef struct {
     uint32_t t, cpu_idle, frames, p50_us, p95_us, p99_us, max_us;
     uint32_t missed, gap_us, spi_pct, spi_bps, spi_errors, heap_min;
