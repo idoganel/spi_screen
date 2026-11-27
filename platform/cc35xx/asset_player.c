@@ -1,7 +1,4 @@
 #include "asset_player.h"
-#if CC35_SIV_OTA
-#include "ota_verify.h"
-#endif
 #include "asset_runtime.h"
 #include "asset_retain.h"
 #include "asset_flash_store.h"
@@ -22,6 +19,7 @@
 #include "prof.h"
 #include "idle.h"
 #include "sys_stats.h"
+#include "sys_metrics.h"
 #include "st7789.h"
 #include "ui_assets.h"
 #if CC35_WIFI
@@ -300,6 +298,8 @@ static int asset_player_play(const char *id, uint32_t loops)
 #endif
     uint64_t decode = 0, wait = 0, clock = 0, decoded = 0, sent = 0, compressed = 0;
     uint32_t maximum = 0, frames = 0, late = 0, errors = 0, previous = prof_cycles();
+    uint32_t completion = previous;
+    sys_periods_t periods = {0};
     uint32_t start_tick = (uint32_t)xTaskGetTickCount(), idle = cc35_idle_ticks();
     asset_pipeline_t pipeline;
     asset_pipeline_begin(&pipeline);
@@ -343,8 +343,11 @@ static int asset_player_play(const char *id, uint32_t loops)
             uint32_t now = prof_cycles();
             clock += (uint32_t)(now - previous); previous = now;
             uint64_t deadline = asset_frame_deadline(frames, e.fps_num, e.fps_den);
-            sys_stats_video(prof_cycles_to_us(prof_cycles() - frame_start),
-                prof_cycles_to_us(stats.decode), asset_player_us(clock) > deadline, 0);
+            uint32_t period = frames > 1 ? prof_cycles_to_us(now - completion) : 0u;
+            if (period) { sys_period_add(&periods, period); }
+            sys_stats_video(prof_cycles_to_us(now - frame_start),
+                prof_cycles_to_us(stats.decode), asset_player_us(clock) > deadline, 0, period);
+            completion = now;
             if (asset_player_us(clock) > deadline) { ++late; }
             while (asset_player_us(clock) < deadline) {
                 uint64_t remaining = deadline - asset_player_us(clock);
@@ -385,7 +388,8 @@ playback_done:
         used = strlen(text);
     }
 #endif
-    snprintf(text + used, sizeof(text) - used, "\r\n");
+    snprintf(text + used, sizeof(text) - used, " over33=%lu periods=%lu\r\n",
+        (unsigned long)periods.over33, (unsigned long)periods.count);
     cc35_console_write(text);
     return errors ? -1 : 0;
 }
@@ -615,15 +619,8 @@ int asset_player_command(const char *line)
     if (asset_player_reset_queued) { cc35_console_write("ASSET ERROR reset pending\r\n"); return 1; }
     if (count < 2) { asset_player_help(); return 1; }
     for (char *p = args[1]; *p; ++p) { *p = (char)toupper((unsigned char)*p); }
-#if CC35_SIV_OTA
-    int video = !strcmp(args[1], "PLAY");
-    if (video && !ota_verify_video_enter()) { cc35_console_write("ASSET ERROR OTA busy\r\n"); return 1; }
-#endif
     int was_paused = lvport_asset_pause();
     if (was_paused < 0) {
-#if CC35_SIV_OTA
-        if (video) { ota_verify_video_leave(); }
-#endif
         cc35_console_write("ASSET ERROR LVGL unavailable\r\n"); return 1;
     }
     int status = -1;
@@ -710,9 +707,6 @@ int asset_player_command(const char *line)
         }
     }
     lvport_asset_return(was_paused);
-#if CC35_SIV_OTA
-    if (video) { ota_verify_video_leave(); }
-#endif
     cc35_console_write(status ? "ASSET ERROR invalid command/id/source/size, decode or transfer; PSRAM may be invalid; ASSET SRC flash\r\n" : "ASSET OK\r\n");
     return 1;
 }

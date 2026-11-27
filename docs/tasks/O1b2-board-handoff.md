@@ -63,6 +63,9 @@ and `accept_reason:"no_trial"`.
 
 ## Measure 0.2.0.0 at three caps
 
+On D9 builds the boot cap is 250 KB/s. The commands below set each cap
+explicitly. `--rate 0` selects uncapped for one request.
+
 For each rate in 0, 250 and 125, send `AUDIO TONE 1000 60000` and
 `AUDIO STATUS` on UART immediately before the upload. From a second shell
 poll `--status` and sample `LV STATS` and `AUDIO STATUS` on UART during and

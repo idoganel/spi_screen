@@ -67,7 +67,7 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
         source.entry = track; source.position = 0;
         asset_audio_begin(&source.decoder, track, 0);
         if (audio_i2s_start(track->width, total, av_player_audio, &source)) { error = -1; }
-        uint32_t next = 0;
+        uint32_t next = 0, completion = 0;
         while (next < video->frames && !error) {
 #if CC35_WIFI
             if (asset_service_upload_pending()) { interrupted = 1; break; }
@@ -105,8 +105,11 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
             if (frame_decode > maximum) { maximum = frame_decode; }
             if (!error) { asset_av_present(&av, frame, audio_i2s_position()); }
             if (!error) {
-                sys_stats_video(prof_cycles_to_us(prof_cycles() - frame_start), prof_cycles_to_us(frame_decode),
-                    av.late - late_before, av.dropped - dropped_before);
+                uint32_t now = prof_cycles();
+                sys_stats_video(prof_cycles_to_us(now - frame_start), prof_cycles_to_us(frame_decode),
+                    av.late - late_before, av.dropped - dropped_before,
+                    next ? prof_cycles_to_us(now - completion) : 0u);
+                completion = now;
             }
             next = frame + 1U;
         }

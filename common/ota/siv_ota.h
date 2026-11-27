@@ -5,6 +5,7 @@
 
 #define SIV_OTA_CHUNK 4096u
 #define SIV_OTA_BURST 1460u
+#define SIV_OTA_STALL_US 33333u
 #define SIV_OTA_IMAGE_MAX (0x1bb000u - 8192u)
 #define SIV_OTA_BODY_MAX (SIV_HEADER_BYTES + SIV_OTA_IMAGE_MAX + \
                           SIV_BLOCK * ((SIV_OTA_IMAGE_MAX + SIV_OTA_CHUNK - 1u) / SIV_OTA_CHUNK))
@@ -19,6 +20,8 @@ typedef struct {
     const char *error;
 #if CC35_OTA_LITE
     const siv_fwu *fwu;
+#else
+    uint32_t stalls;
 #endif
 } siv_ota_stream;
 
@@ -38,6 +41,9 @@ typedef enum {
 
 const char *siv_ota_route_guard(siv_ota_route route, siv_ota_state state);
 #endif
+/* The product verify route shares the HTTP/pack writer, while video only
+ * reads pack data and has its own workspace. */
+const char *siv_ota_verify_guard(int active, int pack_upload, int wifi_joined);
 const char *siv_ota_feed(siv_ota_stream *stream, const siv_backend *backend,
                          const void *input, size_t size, uint32_t (*now_us)(void));
 const char *siv_ota_end(siv_ota_stream *stream, const char *reason);

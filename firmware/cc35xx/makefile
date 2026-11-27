@@ -195,6 +195,7 @@ endif
 ifeq ($(filter 0 1,$(CC35_SIV_OTA)),)
 $(error CC35_SIV_OTA must be 0 or 1)
 endif
+SIV_LINK_FLAGS := -Wl,--define=CC35_SIV_OTA=$(CC35_SIV_OTA)
 ifeq ($(CC35_SIV_OTA),1)
 ifneq ($(CC35_WIFI),1)
 $(error CC35_SIV_OTA=1 requires CC35_WIFI=1)
@@ -211,7 +212,6 @@ SIV_SOURCES := $(REPO_DIR)/common/ota/siv_ota.c $(REPO_DIR)/platform/cc35xx/ota/
 SIV_CFG_ARG := -SivOta 1
 SIV_PREPARE := python -B "$(FW_DIR)/prepare-siv-ota.py" "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" "$(BUILD_DIR)/ota_sdk"
 SIV_CMAC_CFLAGS := -DENABLE_KEY_STORAGE=1
-SIV_LINK_FLAGS := -Wl,--define=CC35_SIV_OTA=1
 ifeq ($(CC35_OTA_LITE),1)
 SIV_PREPARE += --install
 SIV_INSTALL_SOURCES := $(SIV_DEMO_DIR)/app/siv_fwu.c $(BUILD_DIR)/ota_sdk/psa_fwu.c $(REPO_DIR)/assets/asset_http.c

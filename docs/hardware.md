@@ -85,15 +85,15 @@ These relative links resolve from this worktree to the sibling reference repo.
 | SPI1 CS | 12 | 12 | active low, continuous hardware CS |
 | LCD DC | 15 | 11 | GPIO output |
 | SPI1 MISO | 33 | 9 | unused input; leave unconnected |
-| LCD RES | 18 | 3 | GPIO output |
+| LCD RES | 11 | 6 | GPIO output |
 | VCC / BLK | 3V3 | 1 | backlight always on |
 | GND | GND | 20 | common ground |
 | UART1 TX / RX | 5 / 6 | XDS110 | COM17, 115200, 8N1 |
 
 GPIO33 belongs to the ET's 1.8 V VIO2 bank. Do not connect a panel output
 or 3.3 V signal there. The SDK requires a MISO pin; moving it to GPIO33
-frees GPIO15 for DC. Reset uses GPIO18 because GPIO4/BP.25 is behind the
-LaunchPad ADC buffer. Set the UART jumpers toward XDS110. Keep the board's
+frees GPIO15 for DC. Reset uses GPIO11/BP.6 to free GPIO18 for fan PWM.
+Set the UART jumpers toward XDS110. Keep the board's
 PSRAM/VIO2 supply configuration at the proven ET settings.
 
 SPI uses host DMA TX/RX channels **0/1**, UART **2/3**; channel 11 stays unused
@@ -132,16 +132,46 @@ Console: `INPUT NAV|FUNC SHORT|LONG` pushes the same typed events as a physical 
 | EC11 common | GND | 20 | Common for the two phase contacts |
 | EC11 push | — | disconnected | A5 disables optional push; BP.4 is DAC DIN |
 
-EC11 is **disabled by default** (`CC35_ENCODER=0`); GPIO10/11 are not remuxed
-and GPT1 is not powered by the application. Enable only after removing the
-**J15/J18 shunts** and wiring A/B/common. Follow the shunt-removal instructions
-in [doom hardware-mods](../../../doom_cc35/docs/hardware-mods.md). GPT1 uses
+The EC11 wiring above is historical. The product uses GPIO10 and GPT1 for fan
+tach and GPIO11 for LCD reset. Follow the shunt-removal instructions in
+[doom hardware-mods](../../../doom_cc35/docs/hardware-mods.md). GPT1 uses
 IOSEL 9, not the contradictory summary-table value 10 (reference chip-limit #14).
 GPIO17/BP.4 is now I2S SD1 and must not also connect to the push switch.
 Leave GPIO0/BP.2 out of this wiring: it is not connected by default and shares
 the slow-clock pad. The reference's newer push plan supersedes its older GPIO0
 proposal. A5 takes the permitted drop-push alternative instead of moving push
 to that NC/slow-clock pad. Rotation, on-board buttons and console click remain.
+
+## Delta EFC0812DB fan
+
+| Fan signal | LaunchPad connection | Function |
+|---|---|---|
+| PWM | BP.3 / GPIO18, VIO1 3.3 V | GPT0 channel 2, nominal 25 kHz |
+| Tach | BP.5 / GPIO10, VIO1 3.3 V | GPT1 channel 0, falling-edge period capture, configured for two pulses/rev |
+| GND | LaunchPad GND and supply return | Common ground |
+| Power | Separate 12 V supply | Fan power |
+
+Power the fan from its own **12 V supply** with **common ground**. Pull tach
+up to **3.3 V only** at the VIO1 input, **never to 12 V**. BP.5 is shared
+with I2C1 SDA and connects to the on-board sensors through J18. A fitted
+J18 shunt can load the tach line. LCD RES now uses BP.6 / GPIO11.
+[Pin routing](spi-pinmux.md)
+
+- `FAN <0..100>` sets the duty. `FAN STATUS` shows commanded duty, assumed
+  timer rates, capture period, RPM, and observed timeout flags.
+- `FAN STATS` reports the 10 Hz window. `FAN STATS RESET` and `SYS RESET`
+  open a new window. A capture remains valid for up to 250 ms after it is
+  observed. The timeout count records sampled sticky flags, which can coalesce.
+- `FAN DIAG` shows pad transitions and GPT registers. `FAN PULLUP 0|1`
+  toggles the internal pull-up for bring-up.
+- `FAN CHECK [ms]` polls falling edges for 1,000 ms by default (100–5,000 ms).
+  `ratio` is capture RPM divided by pad RPM. It should be near 1.0. A repeatable
+  2.0 or 0.5 indicates a factor-of-two discrepancy. Check the GPT clock, edge
+  counting, and the fan's actual pulses/rev. Both RPM calculations use the
+  configured PPR, so an incorrect PPR alone scales both and cancels in the ratio.
+  Zero pad edges give `ratio=na`. Take the reading with Wi-Fi idle and video off.
+  Confirm the physical PWM frequency on GPIO18 at 50% duty. The printed
+  `pwm_hz` comes from the assumed clock, and 100% produces a steady level.
 
 ## A5 I2S audio
 
@@ -181,7 +211,7 @@ It has its own 3.3 V LDO and a 3/5 V level shifter.
 | SI | BP.13 | GPIO13 | spi1_mosi |
 | TCS | BP.12 | GPIO12 | spi1_cs1 |
 | D/C | BP.11 | GPIO15 | |
-| RST | BP.3 | GPIO18 | |
+| RST | BP.6 | GPIO11 | GPIO18 now drives fan PWM |
 | Lite | not connected | — | pulled high on the breakout: backlight on (H1: PWM later) |
 | SO (MISO) | **not connected** | — | 3.3 V output; the firmware's POCI is GPIO33 on the 1.8 V VIO2 bank |
 | CCS (SD CS), 3v3 (LDO out) | not connected | — | |

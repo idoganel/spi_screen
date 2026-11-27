@@ -5,6 +5,7 @@
 #include "audio_i2s.h"
 #include "idle.h"
 #include "asset_runtime.h"
+#include "fan.h"
 #include <FreeRTOS.h>
 #include <task.h>
 #include <queue.h>
@@ -35,6 +36,9 @@ static uint32_t sys_pool_total, sys_pool_free, sys_pool_high, sys_pool_frag;
 static uint32_t sys_pool_at;
 static uint32_t sys_audio_underruns, sys_audio_min;
 static int sys_have_refresh;
+static int sys_continuous_refresh;
+static sys_periods_t sys_frame_periods;
+static TickType_t sys_fan_at;
 #if CC35_FLASH_RADIO_TEST
 void sys_stats_health(sys_stats_health_t *out)
 {
@@ -64,15 +68,26 @@ void sys_stats_refresh(uint32_t us, uint32_t now_us)
     if (us > 16000) { ++sys_missed; }
     uint32_t gap = now_us - sys_last_refresh;
     if (sys_have_refresh && gap > sys_gap) { sys_gap = gap; }
+    if (sys_continuous_refresh) { sys_period_add(&sys_frame_periods, gap); }
     sys_last_refresh = now_us; sys_have_refresh = 1;
+    sys_continuous_refresh = 1;
     HwiP_restore(key);
 }
 
-void sys_stats_video(uint32_t frame_us, uint32_t decode_us, uint32_t late, uint32_t dropped)
+void sys_stats_refresh_pause(void)
+{
+    uintptr_t key = HwiP_disable();
+    sys_continuous_refresh = 0;
+    HwiP_restore(key);
+}
+
+void sys_stats_video(uint32_t frame_us, uint32_t decode_us, uint32_t late, uint32_t dropped,
+                     uint32_t period_us)
 {
     uintptr_t key = HwiP_disable();
     sys_hist_add(&sys_video_hist, frame_us); sys_hist_add(&sys_decode_hist, decode_us);
     sys_late += late; sys_dropped += dropped;
+    if (period_us) { sys_period_add(&sys_frame_periods, period_us); }
     HwiP_restore(key);
 }
 
@@ -155,7 +170,10 @@ static void sys_reset(void)
     if (sys_spi_pending) { sys_spi_start = sys_origin; }
     sys_spi_errors = sys_http_bytes = sys_missed = sys_gap = sys_late = sys_dropped = 0;
     sys_audio_underruns = 0; sys_audio_min = AUDIO_I2S_RING;
-    sys_have_refresh = 0; sys_idle_origin = cc35_idle_ticks();
+    sys_have_refresh = sys_continuous_refresh = 0; sys_idle_origin = cc35_idle_ticks();
+    sys_frame_periods = (sys_periods_t){0};
+    sys_fan_at = xTaskGetTickCount();
+    fan_stats_reset();
     taskEXIT_CRITICAL();
     cc35_console_write("SYS RESET OK\r\n");
 }
@@ -241,7 +259,8 @@ static void sys_stats_line(void)
     uint64_t now = prof_runtime_ticks(), wall = now - sys_origin;
     uint64_t spi = sys_spi_ticks + (sys_spi_pending ? now - sys_spi_start : 0);
     s.t = (uint32_t)(wall * 8 / 1000);
-    s.cpu_idle = s.t ? (uint32_t)((uint64_t)(cc35_idle_ticks() - sys_idle_origin) * 100 / s.t) : 0;
+    s.idle_ticks = cc35_idle_ticks() - sys_idle_origin;
+    s.cpu_idle = s.t ? (uint32_t)((uint64_t)s.idle_ticks * 100 / s.t) : 0;
     if (s.cpu_idle > 100) { s.cpu_idle = 100; }
     s.frames = sys_refresh_hist.count;
     s.p50_us = sys_hist_percentile(&sys_refresh_hist, 50);
@@ -260,6 +279,7 @@ static void sys_stats_line(void)
     s.decode_p99_us = sys_hist_percentile(&sys_decode_hist, 99); s.decode_max_us = sys_decode_hist.maximum;
     s.late = sys_late; s.dropped = sys_dropped;
     s.underruns = sys_audio_underruns; s.min_ring = sys_audio_min;
+    s.over33 = sys_frame_periods.over33; s.periods = sys_frame_periods.count;
     taskEXIT_CRITICAL();
     audio_i2s_stats_t audio; audio_i2s_stats(&audio);
     s.i2s_running = audio.running; s.heap_min = (uint32_t)xPortGetMinimumEverFreeHeapSize();
@@ -308,8 +328,12 @@ static void sys_task(void *arg)
     uint8_t done = 1;
     (void)arg;
     sys_reset();
+    const TickType_t fan_period = pdMS_TO_TICKS(100);
     for (;;) {
-        if (xQueueReceive(sys_requests, &request, pdMS_TO_TICKS(50)) == pdTRUE) {
+        TickType_t age = (TickType_t)(xTaskGetTickCount() - sys_fan_at);
+        TickType_t wait = age < fan_period ? fan_period - age : 0;
+        if (wait > pdMS_TO_TICKS(50)) { wait = pdMS_TO_TICKS(50); }
+        if (xQueueReceive(sys_requests, &request, wait) == pdTRUE) {
             if (request == 0) { sys_reset(); }
             else if (request == 1) { sys_cpu(); }
             else if (request == 2) { sys_mem(); }
@@ -321,6 +345,13 @@ static void sys_task(void *arg)
             xQueueSend(sys_replies, &done, portMAX_DELAY);
         }
         uint32_t now = (uint32_t)xTaskGetTickCount();
+        /* The existing 50 ms wakeup also runs during blocking console playback.
+         * A late wakeup produces one real sample, never synthetic catch-up samples. */
+        age = (TickType_t)(now - sys_fan_at);
+        if (age >= fan_period) {
+            sys_fan_at = now - age % fan_period;
+            fan_stats_sample();
+        }
 #if LV_TRACE
         if (sys_trace_enabled && (uint32_t)(now - sys_trace_at) >= pdMS_TO_TICKS(3000)) {
             taskENTER_CRITICAL(); sys_trace_enabled = 0; taskEXIT_CRITICAL();

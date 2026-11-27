@@ -306,6 +306,7 @@ static void lvport_execute(const lvport_request_t *r)
     case LVPORT_ASSET_PAUSE:
         lvport_asset_was_paused = lvport_paused;
         lvport_drain(); lvport_paused = 1;
+        sys_stats_refresh_pause();
         lcd_buffers_release(LCD_BUFFERS_LVGL); break;
     case LVPORT_ASSET_RETURN:
         if ((unsigned)lvport_scene == 2) { lvport_scene_create(); }
@@ -326,6 +327,7 @@ static void lvport_execute(const lvport_request_t *r)
         lvport_report(lvport_response, sizeof(lvport_response)); lvport_reset_counts(); break;
     case LVPORT_PAUSE:
         lvport_drain(); lvport_paused = 1;
+        sys_stats_refresh_pause();
         lcd_buffers_release(LCD_BUFFERS_LVGL); break;
     case LVPORT_RESUME:
         if (lvport_paused && lcd_buffers_claim(LCD_BUFFERS_LVGL) != 0) {

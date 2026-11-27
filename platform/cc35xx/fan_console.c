@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* FAN <0..100> | FAN STATUS. Returns 1 when the line was a FAN command (handled or
+/* Returns 1 when the line was a FAN command (handled or
  * rejected), 0 when it is not ours so the console chain continues. The line is only
  * read; matching is case-insensitive on a private copy. */
 int fan_console_command(const char *line)
@@ -42,6 +42,48 @@ int fan_console_command(const char *line)
                  (unsigned long)d.ctl, (unsigned long)d.c0cfg, (unsigned long)d.pullup,
                  (unsigned long)d.c0cc, (unsigned long)d.pc0cc, (unsigned long)d.tgt, (unsigned long)d.precfg);
         cc35_console_write(text);
+        return 1;
+    }
+    if (!strcmp(arg, "STATS RESET")) {
+        fan_stats_reset();
+        cc35_console_write("FAN STATS RESET OK\r\n");
+        return 1;
+    }
+    if (!strcmp(arg, "STATS")) {
+        fan_metrics_t s;
+        fan_stats_snapshot(&s);
+        snprintf(text, sizeof(text), "FAN STATS samples=%lu rpm_min=%lu rpm_avg=%lu rpm_max=%lu rpm_last=%lu "
+                 "zero=%lu timeouts=%lu duty=%u duty_changes=%lu\r\n",
+                 (unsigned long)s.samples, (unsigned long)s.rpm_min,
+                 (unsigned long)(s.samples ? s.rpm_sum / s.samples : 0),
+                 (unsigned long)s.rpm_max, (unsigned long)s.rpm_last, (unsigned long)s.zero,
+                 (unsigned long)s.timeouts, s.duty, (unsigned long)s.duty_changes);
+        cc35_console_write(text);
+        return 1;
+    }
+    if (!strncmp(arg, "CHECK", 5) && (!arg[5] || arg[5] == ' ')) {
+        char *end;
+        unsigned long ms = 1000;
+        if (arg[5]) {
+            ms = strtoul(arg + 6, &end, 10);
+            if (*end || ms < 100 || ms > 5000) { ms = 0; }
+        }
+        fan_check_t s;
+        if (!ms || fan_check((unsigned)ms, &s)) {
+            cc35_console_write("ERROR FAN CHECK [100..5000 ms]\r\n");
+        } else {
+            char ratio[24] = "na";
+            if (s.pad_rpm) {
+                uint32_t milli = (uint32_t)((uint64_t)s.capture_rpm * 1000u / s.pad_rpm);
+                snprintf(ratio, sizeof(ratio), "%lu.%03lu", (unsigned long)(milli / 1000u),
+                         (unsigned long)(milli % 1000u));
+            }
+            snprintf(text, sizeof(text),
+                     "FAN CHECK ms=%lu edges=%lu pad_rpm=%lu capture_rpm=%lu ratio=%s pwm_hz=%lu gpt_hz=%lu\r\n",
+                     (unsigned long)s.ms, (unsigned long)s.edges, (unsigned long)s.pad_rpm,
+                     (unsigned long)s.capture_rpm, ratio, (unsigned long)s.pwm_hz, (unsigned long)s.gpt_hz);
+            cc35_console_write(text);
+        }
         return 1;
     }
     if (strncmp(arg, "PULLUP ", 7) == 0 && (arg[7] == '0' || arg[7] == '1') && !arg[8]) {

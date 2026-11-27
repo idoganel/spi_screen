@@ -31,14 +31,15 @@ typedef struct {
     uint64_t flash_us;
     uint32_t start_us, write_us, data_kb_s;
     int install;
+#else
+    uint32_t stalls;
 #endif
 } ota_result;
 
 static struct {
     siv_ota_stream stream;
     ota_result last;
-    uint32_t rate;
-    int active, video, hsm_open;
+    int active, hsm_open;
 #if CC35_OTA_LITE
     siv_fwu_status slots;
     ota_lite_progress progress;
@@ -46,6 +47,7 @@ static struct {
     int control_busy, last_valid;
 #endif
 } ota_verify_state __attribute__((section(".internalRAM.bss.ota_verify"), aligned(8)));
+static uint32_t ota_rate = 250u;
 /* Absolute linker symbol includes the listener stack, HSM workspace and SDK state. */
 extern char ota_dmem_bytes;
 
@@ -113,22 +115,6 @@ static siv_ota_state ota_verify_mode(void)
     }
     return ota_verify_state.slots.trial ? OTA_TRIAL : OTA_IDLE;
 }
-#else
-int ota_verify_video_enter(void)
-{
-    taskENTER_CRITICAL();
-    int allowed = !ota_verify_state.active;
-    if (allowed) { ota_verify_state.video = 1; }
-    taskEXIT_CRITICAL();
-    return allowed;
-}
-
-void ota_verify_video_leave(void)
-{
-    taskENTER_CRITICAL();
-    ota_verify_state.video = 0;
-    taskEXIT_CRITICAL();
-}
 #endif
 
 static void ota_verify_json(char out[OTA_JSON_BYTES], const ota_result *r)
@@ -140,6 +126,8 @@ static void ota_verify_json(char out[OTA_JSON_BYTES], const ota_result *r)
 #if CC35_OTA_LITE
              ",\"mode\":\"%s\",\"staged\":%s,\"ms_start\":%" PRIu32 ",\"ms_fwu\":%" PRIu64
              ",\"max_write_us\":%" PRIu32 ",\"data_kb_s\":%" PRIu32
+#else
+             ",\"stalls\":%" PRIu32
 #endif
              "}",
              r->reason ? "false" : "true", r->reason ? r->reason : "none", r->chunks, r->bytes,
@@ -148,6 +136,8 @@ static void ota_verify_json(char out[OTA_JSON_BYTES], const ota_result *r)
              , r->install ? "install" : "verify", r->install && !r->reason ? "true" : "false",
              r->start_us / 1000u, r->flash_us / 1000u,
              r->write_us, r->data_kb_s
+#else
+             , r->stalls
 #endif
              );
 }
@@ -155,7 +145,7 @@ static void ota_verify_json(char out[OTA_JSON_BYTES], const ota_result *r)
 void ota_verify_reject(char out[OTA_JSON_BYTES], const char *reason, const asset_http_t *request)
 {
     taskENTER_CRITICAL();
-    uint32_t cap = request && request->has_rate ? request->rate : ota_verify_state.rate;
+    uint32_t cap = request && request->has_rate ? request->rate : ota_rate;
     taskEXIT_CRITICAL();
     ota_result result = {.reason = reason, .cap = cap};
 #if CC35_OTA_LITE
@@ -209,7 +199,7 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
     result.install = request->route == ASSET_HTTP_OTA_INSTALL;
 #endif
     taskENTER_CRITICAL();
-    result.cap = request->has_rate ? request->rate : ota_verify_state.rate;
+    result.cap = request->has_rate ? request->rate : ota_rate;
 #if CC35_OTA_LITE
     result.reason = siv_ota_route_guard(result.install ? OTA_ROUTE_INSTALL : OTA_ROUTE_VERIFY,
                                        ota_verify_mode());
@@ -223,13 +213,8 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
         ota_verify_state.progress = (ota_lite_progress){.phase = "verifying"};
     }
 #else
-    if (ota_verify_state.active || ota_verify_state.video || asset_service_upload_pending()) {
-        result.reason = "busy";
-    } else if (!wifi_joined()) {
-        result.reason = "wifi";
-    } else {
-        ota_verify_state.active = 1;
-    }
+    result.reason = siv_ota_verify_guard(ota_verify_state.active, asset_service_upload_pending(), wifi_joined());
+    if (!result.reason) { ota_verify_state.active = 1; }
 #endif
     taskEXIT_CRITICAL();
     if (result.reason) {
@@ -311,6 +296,8 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
         (uint64_t)result.bytes * 1000u / (result.total_us - result.start_us) : 0);
     siv_fwu_status slots;
     if (result.install) { siv_app_slots(&slots); }
+#else
+    result.stalls = s->stalls;
 #endif
     siv_wipe(input, SIV_OTA_BURST);
 
@@ -348,7 +335,7 @@ void ota_verify_status(char out[OTA_STATUS_BYTES])
     siv_fwu_status slots = ota_verify_state.slots;
     ota_lite_progress progress = ota_verify_state.progress;
     ota_result last = ota_verify_state.last;
-    uint32_t cap = ota_verify_state.rate, active_cap = ota_verify_state.active_cap;
+    uint32_t cap = ota_rate, active_cap = ota_verify_state.active_cap;
     uint32_t bytes = ota_verify_state.progress_bytes, total = ota_verify_state.progress_total;
     int active = ota_verify_state.active, busy = ota_verify_state.control_busy, valid = ota_verify_state.last_valid;
     taskEXIT_CRITICAL();
@@ -436,7 +423,7 @@ int ota_verify_command(const char *line)
         taskENTER_CRITICAL();
         ota_result last = ota_verify_state.last;
         int active = ota_verify_state.active;
-        uint32_t rate = ota_verify_state.rate;
+        uint32_t rate = ota_rate;
         taskEXIT_CRITICAL();
         ota_verify_json(json, &last);
         snprintf(out, sizeof(out), "OTA STATUS active=%d rate_cap=%" PRIu32 " dmem_bytes=%" PRIuPTR
@@ -454,21 +441,21 @@ int ota_verify_command(const char *line)
         strcat(out, "\r\n");
         cc35_console_write(out);
         if (code == 202) { ota_verify_reboot(); }
+#endif
     } else if (!strcmp(line, "OTA RATE")) {
         taskENTER_CRITICAL();
-        uint32_t rate = ota_verify_state.rate;
+        uint32_t rate = ota_rate;
         taskEXIT_CRITICAL();
         char out[48];
         snprintf(out, sizeof(out), "OTA RATE rate_cap=%" PRIu32 "\r\n", rate);
         cc35_console_write(out);
-#endif
     } else if (!strncmp(line, "OTA RATE ", 9)) {
         uint32_t rate;
         if (!siv_ota_parse_rate(line + 9, &rate)) {
             cc35_console_write("OTA ERROR rate\r\n");
         } else {
             taskENTER_CRITICAL();
-            ota_verify_state.rate = rate;
+            ota_rate = rate;
             taskEXIT_CRITICAL();
             char out[48];
             snprintf(out, sizeof(out), "OTA RATE rate_cap=%" PRIu32 "\r\n", rate);

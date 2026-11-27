@@ -243,6 +243,22 @@ and each task's `stack_free_min=<B>/<size>`, ending `SYS MEM END`. Require posit
 heap/pool free, useful stack margins, nonzero stack sizes and overflow=0.
 STATS does not reset counts. LV MEM shows/hides the memory overlay.
 
+D9 appends `over33`, `periods`, and `idle_ticks` to the existing SYS
+line. `over33` counts completion gaps strictly above 33,333 µs between
+successive LVGL frames or video frames. Deliberate display handoffs and
+the first completed frame of a segment have no measured period. `periods`
+is the denominator. Existing `missed` keeps counting LVGL refresh work
+above 16 ms. The benchmark uses differences of cumulative one-millisecond
+idle ticks to estimate peak load in one-second intervals.
+
+The existing priority-0 `sys_log` task samples fan capture at 10 Hz even
+while the console command task plays a clip. Its queue sleep is capped by
+the next sample deadline. It processes one short status and accumulator
+update per sample, with no new task, timer, allocation or output. A budget
+of 1,000 cycles per sample would use 0.00625% of the 160 MHz core. This is
+an estimate. Compare `SYS CPU task=sys_log` in matched board runs to measure
+the combined SYS service and sampling cost.
+
 Generate local fixtures, close the serial terminal, then run the full matrix:
 
 ```powershell

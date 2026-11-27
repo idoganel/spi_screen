@@ -16,7 +16,9 @@ void sys_stats_health(sys_stats_health_t *out);
 #define sys_stats_audio(underruns, fill) ((void)0)
 #else
 void sys_stats_refresh(uint32_t us, uint32_t now_us);
-void sys_stats_video(uint32_t frame_us, uint32_t decode_us, uint32_t late, uint32_t dropped);
+void sys_stats_refresh_pause(void);
+void sys_stats_video(uint32_t frame_us, uint32_t decode_us, uint32_t late, uint32_t dropped,
+                     uint32_t period_us);
 void sys_stats_pool(uint32_t total, uint32_t free_bytes, uint32_t high, uint32_t frag);
 void sys_stats_spi_begin(uint32_t bytes);
 void sys_stats_spi_end(int success);
