@@ -137,6 +137,17 @@ static void cc35_app(void *arg)
                 else if (sys_stats_command(line)) { }
                 else if (lcd_console_diagnostics(line)) { }
                 else if (fan_console_command(line)) { }
+                else if (!strcmp(line, "BENCH INFO")) {
+                    snprintf(banner, sizeof(banner), "BENCH build=%s variant=%s spi_hz=%lu\r\n",
+                             CC35_BUILD_ID,
+#if CC35_SIV_OTA
+                             "product-siv",
+#else
+                             "product",
+#endif
+                             (unsigned long)st7789_actual_hz());
+                    cc35_console_write(banner);
+                }
 #if CC35_SIV_OTA
                 else if (ota_verify_command(line)) { }
 #endif

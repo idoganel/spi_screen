@@ -446,7 +446,7 @@ static void test_siv_fwu(const siv_backend *b)
 }
 
 static void test_siv_file(const siv_backend *b, const char *verb, const char *input,
-                          const char *output, uint32_t chunk)
+                          const char *output, uint32_t chunk, const char *header_path)
 {
     uint8_t header[SIV_HEADER_BYTES], buffer[SIV_CHUNK_MAX], tag[SIV_BLOCK];
     int encrypt = !strcmp(verb, "encrypt");
@@ -458,7 +458,13 @@ static void test_siv_file(const siv_backend *b, const char *verb, const char *in
     uint64_t total = (uint64_t)len;
     if (encrypt) {
         total = test_siv_header(header, (uint32_t)len, chunk);
+        if (header_path) {
+            FILE *supplied = fopen(header_path, "rb");
+            CHECK(supplied && fread(header, 1, sizeof(header), supplied) == sizeof(header));
+            CHECK(fgetc(supplied) == EOF && !ferror(supplied) && !fclose(supplied));
+        }
     } else {
+        CHECK(!header_path);
         CHECK(fread(header, 1, sizeof(header), in) == sizeof(header));
     }
     siv_container c;
@@ -495,8 +501,9 @@ int main(int argc, char **argv)
 {
     siv_soft state = {0};
     siv_backend backend = siv_soft_backend(&state);
-    if (argc == 5) {
-        test_siv_file(&backend, argv[1], argv[2], argv[3], strtoul(argv[4], NULL, 10));
+    if (argc == 5 || argc == 6) {
+        test_siv_file(&backend, argv[1], argv[2], argv[3], strtoul(argv[4], NULL, 10),
+                      argc == 6 ? argv[5] : NULL);
     } else if (argc == 2 && !strcmp(argv[1], "core")) {
         test_siv_core(&backend);
     } else if (argc == 2 && !strcmp(argv[1], "constant")) {

@@ -1,4 +1,5 @@
 #include "fan.h"
+#include "prof.h"
 
 #include <FreeRTOS.h>
 #include <task.h>
@@ -29,6 +30,9 @@
 static int fan_ready;
 static uint8_t fan_duty;
 static uint32_t fan_pwm_hz, fan_tach_hz, fan_pwm_period, fan_timeouts;
+static uint32_t fan_capture_period, fan_capture_pulse, fan_capture_rpm;
+static TickType_t fan_capture_at;
+static fan_metrics_t fan_window;
 
 /* The GPT counter clock is half the CPU clock (SDK PWMTimerWFF3.c, GPTimerWFF3.h: 40 MHz).
  * UNVERIFIED on the bench: PRECFG says its tick source is "the system clock" and the old
@@ -154,35 +158,90 @@ int fan_set_duty(unsigned duty_pct)
     if (!fan_ready || duty_pct > 100u) { return -1; }
     /* CC > TGT gives a constant high, CC = 0 gives a constant low (hw_gptimer.h). */
     uint32_t compare = duty_pct >= 100u ? fan_pwm_period : (fan_pwm_period * duty_pct) / 100u;
+    taskENTER_CRITICAL();
     HWREG(FAN_PWM_BASE + GPTIMER_O_C2CC) = compare;
     fan_duty = (uint8_t)duty_pct;
+    fan_metrics_duty(&fan_window, duty_pct);
+    taskEXIT_CRITICAL();
     return 0;
+}
+
+static void fan_status_locked(fan_status_t *out)
+{
+    if (fan_ready) {
+        TickType_t now = xTaskGetTickCount();
+        uint32_t flags = HWREG(FAN_TACH_BASE + GPTIMER_O_RIS) & (GPTIMER_RIS_C0CC | GPTIMER_RIS_TGT);
+        if (flags & GPTIMER_RIS_C0CC) {
+            fan_capture_period = HWREG(FAN_TACH_BASE + GPTIMER_O_C0CC);
+            fan_capture_pulse = HWREG(FAN_TACH_BASE + GPTIMER_O_PC0CC);
+            fan_capture_at = now;
+            fan_capture_rpm = fan_capture_period ?
+                (fan_tach_hz * 60u) / fan_capture_period / FAN_TACH_PPR : 0u;
+        } else if ((TickType_t)(now - fan_capture_at) >= pdMS_TO_TICKS(FAN_TACH_TIMEOUT_MS)) {
+            /* STATUS can acknowledge an edge before the sampler reads it. Keep
+             * the last capture until it has aged out instead of reporting a false zero. */
+            fan_capture_period = fan_capture_pulse = fan_capture_rpm = 0;
+        }
+        if (flags & GPTIMER_RIS_TGT) { ++fan_timeouts; }
+        HWREG(FAN_TACH_BASE + GPTIMER_O_ICLR) = flags;
+    }
+    *out = (fan_status_t){.duty_pct = fan_duty, .pwm_hz = fan_pwm_hz, .tick_hz = fan_tach_hz,
+                          .period_ticks = fan_capture_period, .pulse_ticks = fan_capture_pulse,
+                          .rpm = fan_capture_rpm, .timeouts = fan_timeouts};
 }
 
 void fan_status(fan_status_t *out)
 {
-    out->duty_pct = fan_duty;
-    out->pwm_hz = fan_pwm_hz;
-    out->tick_hz = fan_tach_hz;
-    out->period_ticks = 0;
-    out->pulse_ticks = 0;
-    out->rpm = 0;
-    if (!fan_ready) { out->timeouts = 0; return; }
-    uint32_t ris = HWREG(FAN_TACH_BASE + GPTIMER_O_RIS);
-    int measured = (ris & GPTIMER_RIS_C0CC) != 0;
-    if (measured) {
-        out->period_ticks = HWREG(FAN_TACH_BASE + GPTIMER_O_C0CC);
-        out->pulse_ticks = HWREG(FAN_TACH_BASE + GPTIMER_O_PC0CC);
-        HWREG(FAN_TACH_BASE + GPTIMER_O_ICLR) = GPTIMER_RIS_C0CC;
-    }
-    if (ris & GPTIMER_RIS_TGT) {
-        /* A window ended without a period. Counted, but a period measured since the last
-         * sample still wins: a fast fan can set both flags between two status reads. */
-        ++fan_timeouts;
-        HWREG(FAN_TACH_BASE + GPTIMER_O_ICLR) = GPTIMER_RIS_TGT;
-    }
-    out->timeouts = fan_timeouts;
-    if (measured && out->period_ticks) {
-        out->rpm = (uint32_t)(((uint64_t)fan_tach_hz * 60u) / ((uint64_t)out->period_ticks * FAN_TACH_PPR));
-    }
+    taskENTER_CRITICAL();
+    fan_status_locked(out);
+    taskEXIT_CRITICAL();
+}
+
+void fan_stats_sample(void)
+{
+    fan_status_t status;
+    taskENTER_CRITICAL();
+    fan_status_locked(&status);
+    fan_metrics_sample(&fan_window, status.rpm, status.timeouts);
+    taskEXIT_CRITICAL();
+}
+
+void fan_stats_reset(void)
+{
+    fan_status_t status;
+    taskENTER_CRITICAL();
+    fan_status_locked(&status);
+    fan_metrics_reset(&fan_window, status.duty_pct, status.timeouts);
+    taskEXIT_CRITICAL();
+}
+
+void fan_stats_snapshot(fan_metrics_t *out)
+{
+    taskENTER_CRITICAL();
+    *out = fan_window;
+    taskEXIT_CRITICAL();
+}
+
+int fan_check(unsigned ms, fan_check_t *out)
+{
+    if (!fan_ready) { return -1; }
+    const uint32_t target = ms * 125u;
+    uint32_t start = (uint32_t)prof_runtime_ticks(), elapsed;
+    uint32_t last = GPIO_read(FAN_TACH_PIN), edges = 0;
+    /* Count falling edges only, as GPT1 does. Poll in the console task with
+     * interrupts enabled; a scheduling gap can miss an edge under load. */
+    do {
+        for (unsigned i = 0; i < 128; ++i) {
+            uint32_t level = GPIO_read(FAN_TACH_PIN);
+            edges += last != 0u && level == 0u;
+            last = level;
+        }
+        elapsed = (uint32_t)prof_runtime_ticks() - start;
+    } while (elapsed < target);
+    fan_status_t status;
+    fan_status(&status);
+    *out = (fan_check_t){.ms = elapsed / 125u, .edges = edges,
+                         .pad_rpm = (uint32_t)((uint64_t)edges * 7500000u / ((uint64_t)elapsed * FAN_TACH_PPR)),
+                         .capture_rpm = status.rpm, .pwm_hz = status.pwm_hz, .gpt_hz = fan_gpt_clock()};
+    return 0;
 }

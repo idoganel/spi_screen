@@ -19,6 +19,12 @@ const char *siv_ota_route_guard(siv_ota_route route, siv_ota_state state)
 }
 #endif
 
+const char *siv_ota_verify_guard(int active, int pack_upload, int wifi_joined)
+{
+    if (active || pack_upload) { return "busy"; }
+    return wifi_joined ? NULL : "wifi";
+}
+
 void siv_ota_begin(siv_ota_stream *s, uint32_t length)
 {
     memset(s, 0, sizeof(*s));
@@ -74,6 +80,9 @@ const char *siv_ota_feed(siv_ota_stream *s, const siv_backend *backend,
             const char *reason = siv_update_chunk(&s->update, s->update.next, s->tag, s->data, payload);
             uint32_t elapsed = now_us() - start;
             s->crypto_us += elapsed;
+#if !CC35_OTA_LITE
+            s->stalls += elapsed > SIV_OTA_STALL_US;
+#endif
             if (elapsed > s->slowest_us) {
                 s->slowest_us = elapsed;
             }

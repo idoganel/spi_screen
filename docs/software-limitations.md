@@ -337,6 +337,14 @@ FIFO are still unverified on screen; the board's own counters showed no errors.
   in capture mode, so QDEC filtering is unverified.
 - **Where:** `platform/cc35xx/encoder.c`, built with `CC35_ENCODER=1`.
 
+D9 uses the product's direct GPT capture path in `platform/cc35xx/fan.c`.
+The path reads GPT1 period and pulse-width registers and acknowledges
+sticky capture/target flags in a critical section so the sampler and console
+share one capture history. The diagnostic uses the SDK `GPIO_read()`, whose
+WFF3 implementation reads IOMUX `PADVAL` while GPT1 owns the mux. On an SDK
+upgrade, check that behavior and compare the timer clock calculation in
+`PWMTimerWFF3.c` with a GPIO18 scope reading and `FAN CHECK`.
+
 ## 13. Linker app-slot size
 
 - **SDK/Toolbox:** the generated `ti_build_linker.cmd.toolbox` keeps

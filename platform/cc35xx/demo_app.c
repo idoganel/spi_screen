@@ -1,12 +1,12 @@
 #include "demo_app.h"
+#include "fan.h"
 #include "ui_app.h"
 #include <stdio.h>
 #include <string.h>
 
 static demo_app_counts_t demo_counts;
 
-/* Placeholders: they only count. The real behaviour is added by D7 (video), D5 (melody),
- * D4 (fan PWM) and D6 (low-power profile); each replaces the body of one hook below. */
+/* Video, melody and the power profile still use counting hooks. */
 static void demo_video_start(void *ctx) { (void)ctx; ++demo_counts.video_start; demo_counts.video_active = 1; }
 static void demo_video_stop(void *ctx) { (void)ctx; ++demo_counts.video_stop; demo_counts.video_active = 0; }
 static void demo_melody_set(void *ctx, bool on)
@@ -19,6 +19,7 @@ static void demo_fan_set_speed(void *ctx, uint8_t pct)
     (void)ctx;
     ++demo_counts.fan_speed;
     demo_counts.last_fan_pct = pct;
+    (void)fan_set_duty(pct);
 }
 static void demo_power_profile(void *ctx, int active)
 {

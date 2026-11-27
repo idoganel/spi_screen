@@ -1,5 +1,24 @@
 # Memory map
 
+## D9 benchmark firmware
+
+Signed size, mapped RAM use and signed slot headroom in bytes. Deltas
+compare each variant against the same build flags at the starting commit
+`40576b4`.
+
+| Variant | Signed image (delta) | DMEM used (delta) | DTCM used (delta) | Signed slot headroom (delta) |
+|---|---:|---:|---:|---:|
+| Product default | 1,738,880 (+1,536) | 479,549 (0) | 53,877 (+80) | 67,456 (−1,536) |
+| Product SIV | 1,746,196 (+1,476) | 496,189 (+8) | 53,353 (+84) | 60,140 (−1,476) |
+| Lite SIV, variant B | 1,331,804 (−28) | 508,533 (−8) | 17,793 (+4) | 220,600 (+28) |
+
+The initialized rate setting uses four bytes of DTCM. Fan and timing
+statistics reuse existing task stacks and buffers. Product SIV remains
+5,396 B below the 65,536 B headroom floor and the existing audit rejects
+it. The default product and lite signed audits pass. Linker maps from
+before and after are in `build/bench/baseline/` and `build/bench/d9/`
+respectively. The generated map below is the D9 product SIV variant.
+
 ## O1b lite OTA on 4 MiB
 
 Physical ranges from `ti_flash_map_config.c` and Toolbox discovery data.
@@ -339,12 +358,10 @@ the existing pack `.incbin` step before linking. These are **object-only counts*
 not final image/region deltas or audited placements. The saved pre-M1 Wi-Fi map
 (`build/m1/before-wifi1.map`, parsed by memmap) has DTCM 50,721 B, DRAM 475,301 B,
 CRAM 14,072 B and PSRAM 8,388,608 B reserved; signed image was 1,701,832 B.
-Generated tables below remain the older baseline. Regenerate with
-`scripts/memmap.ps1 -Variant m1-wifi1 -Document` after a successful build; no
-replacement table has been fabricated from unlinked objects.
+The saved map above is the M1 reference for that comparison.
 
 Date: 2026-11-27
-Commit: `ea215d4` (working tree)
+Commit: `40576b4` (working tree)
 
 Generated from the TI linker map by `tools/memmap.py` (ported from doom_cc35,
 classifier adapted to this project). Regenerate after a firmware build:
@@ -371,8 +388,8 @@ the same 62,358-byte short fallback pack; large content is uploaded separately.
 No second pack buffer is allocated: boot copies a stored pack into the existing
 PSRAM pack buffer only when no valid retained pack was found.
 
-A5b validation note (2026-11-18): the generated tables below are the **pre-A5b
-baseline**, not a linked A5b result. Both clean firmware attempts compile the
+A5b validation note (2026-11-18): the comparison used the **pre-A5b
+baseline**. Both clean firmware attempts compile the
 changed sources but fail assembling the existing `build/assets-short.bin`
 `.incbin` before link/sign/audit, so no final map or signed-image delta is
 available. The compiler says "Could not find incbin file" even though the
@@ -453,15 +470,15 @@ by TI (some shared-region names are truncated). Reserved wireless/peripheral
 and off-target LOG regions are not application RAM. The 1-byte PSRAM region
 in `=0` is a linker placeholder, not usable memory.
 
-| Region | Origin | o1a-default size | o1a-default used | o1a-default free | o1a-default % used |
+| Region | Origin | d9-product-siv size | d9-product-siv used | d9-product-siv free | d9-product-siv % used |
 | --- | --- | --- | --- | --- | --- |
 | CRAM | 0x00000000 | 32,768 | 14,504 | 18,264 | 44.26% |
 | FLASH_INT_VEC | 0x14000000 | 9,216 | 8,468 | 748 | 91.88% **HIGH** |
-| FLASH | 0x14002400 | 1,805,312 | 1,730,644 | 74,668 | 95.86% **HIGH** |
-| TCM_DRAM_NON_SECURE | 0x20000000 | 65,535 | 53,797 | 11,738 | 82.09% |
+| FLASH | 0x14002400 | 1,805,312 | 1,739,496 | 65,816 | 96.35% **HIGH** |
+| TCM_DRAM_NON_SECURE | 0x20000000 | 65,535 | 53,353 | 12,182 | 81.41% |
 | CONNECTIVITY_SHARED_M | 0x28000000 | 256 | 132 | 124 | 51.56% |
 | BOOT_REPORT_SHARED_ME | 0x28000100 | 3,248 | 0 | 3,248 | 0.00% |
-| DRAM | 0x28000db0 | 520,752 | 479,549 | 41,203 | 92.09% **HIGH** |
+| DRAM | 0x28000db0 | 520,752 | 496,189 | 24,563 | 95.28% **HIGH** |
 | ASSET_HANDOFF | 0x2807ffe0 | 32 | 32 | 0 | 100.00% **HIGH** |
 | PSRAM | 0x60000000 | 8,388,608 | 8,388,608 | 0 | 100.00% **HIGH** |
 | LOG_DATA | 0x90000000 | 262,144 | 0 | 262,144 | 0.00% |
@@ -480,7 +497,7 @@ COPY logging sections are excluded. All parsed inputs and attributes are
 available through `--json`. Our objects are split into LVGL, UI, assets,
 display, wifi/app and platform by object name prefix.
 
-### o1a-default
+### d9-product-siv
 
 #### CRAM
 
@@ -510,12 +527,12 @@ display, wifi/app and platform by object name prefix.
 
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
-| output (load/run) | `.text` | 1,129,056 | LVGL: 108,928; RTOS: 11,812; SDK/driver: 62,508; SDK/network: 862,946; UI: 5,808; assets: 22,270; bench/test-only: 1,786; display: 10,496; platform: 21,142; runtime: 15,980; wifi/app: 5,380 |
-| output (load/run) | `.rodata` | 518,304 | LVGL: 134,188; RTOS: 81; SDK/driver: 5,474; SDK/network: 204,904; UI: 155,733; assets: 5,324; bench/test-only: 274; display: 3,935; platform: 5,942; runtime: 634; wifi/app: 1,815 |
+| output (load/run) | `.text` | 1,136,608 | LVGL: 108,928; RTOS: 11,952; SDK/driver: 62,614; SDK/network: 863,086; SIV OTA: 5,588; UI: 5,808; assets: 22,450; bench/test-only: 1,786; display: 10,500; platform: 22,186; runtime: 15,976; wifi/app: 5,734 |
+| output (load/run) | `.rodata` | 519,584 | LVGL: 134,188; RTOS: 81; SDK/driver: 5,492; SDK/network: 204,904; SIV OTA: 741; UI: 155,733; assets: 5,368; bench/test-only: 274; display: 3,935; platform: 6,366; runtime: 650; wifi/app: 1,852 |
 | output (load/run) | `.asset_flash` | 62,368 | assets: 62,358; runtime: 10 |
 | output (load) | `.TI.ramfunc` | 14,228 | LVGL: 12,280; SDK/driver: 1,882; display: 48; runtime: 18 |
 | output (load/run) | `.text.__TI` | 3,732 | runtime: 3,732 |
-| output (load/run) | `.cinit` | 2,940 | runtime: 2,940 |
+| output (load/run) | `.cinit` | 2,960 | runtime: 2,960 |
 | output (load/run) | `.binit` | 16 | runtime: 16 |
 | input | ui_fan_atlas.obj (.rodata.ui_fan_atlas) in .rodata [load/run] | 155,520 | UI |
 | input | lvgl_font_lv_font_montserrat_48.obj (.rodata.glyph_bitmap) in .rodata [load/run] | 91,912 | LVGL |
@@ -531,16 +548,16 @@ display, wifi/app and platform by object name prefix.
 | Kind | Contributor | Bytes | Classification |
 | --- | --- | ---: | --- |
 | output (load/run) | `.dtcm_dma` | 32,640 | display: 32,640 |
-| output (load/run) | `.bss` | 17,780 | LVGL: 28; RTOS: 1,860; SDK/driver: 9,102; SDK/network: 3,805; assets: 84; display: 1,037; platform: 1,700; runtime: 164 |
-| output (load/run) | `.data` | 3,373 | RTOS: 794; SDK/driver: 437; SDK/network: 497; UI: 288; assets: 136; bench/test-only: 32; display: 224; platform: 644; runtime: 321 |
+| output (load/run) | `.bss` | 17,256 | LVGL: 28; RTOS: 1,860; SDK/driver: 8,578; SDK/network: 3,805; assets: 84; display: 1,037; platform: 1,700; runtime: 164 |
+| output (load/run) | `.data` | 3,457 | RTOS: 794; SDK/driver: 437; SDK/network: 497; SIV OTA: 4; UI: 288; assets: 136; bench/test-only: 32; display: 224; platform: 724; runtime: 321 |
 | input | lcd_buffers.obj (.dtcm_dma) in .dtcm_dma [load/run] | 32,640 | display |
 | input | ti_drivers_config.obj (.bss.gl_PSA_Key) in .bss [load/run] | 3,304 | SDK/driver |
 | input | ti_drivers_config.obj (.bss.volatileAllocBuffer) in .bss [load/run] | 2,760 | SDK/driver |
 | input | hsmddk_cc35xx_its.a : tfm_internal_trusted_storage.c.obj (.bss.asset_data) in .bss [load/run] | 1,600 | SDK/network |
 | input | <linker> (.common:lv_global) in .bss [load/run] | 528 | SDK/driver |
 | input | ti_drivers_config.obj (.bss.SPIWFF3DMA_objects) in .bss [load/run] | 528 | SDK/driver |
-| input | secure_drivers_cc35xx_mbedtls.a : HSMXXF3.c.obj (.bss.operation) in .bss [load/run] | 524 | SDK/driver |
 | input | ti_freertos_config.obj (.bss.vApplicationGetIdleTaskMemory.uxIdleTaskStack) in .bss [load/run] | 512 | RTOS |
+| input | ti_freertos_config.obj (.bss.vApplicationGetTimerTaskMemory.uxTimerTaskStack) in .bss [load/run] | 512 | RTOS |
 
 #### CONNECTIVITY_SHARED_M
 
@@ -555,6 +572,7 @@ display, wifi/app and platform by object name prefix.
 | --- | --- | ---: | --- |
 | output (load/run) | `.internalRAM.bss` | 281,281 | LVGL: 65,536; SDK/driver: 21,509; SDK/network: 1,848; assets: 95,872; display: 65,568; platform: 27,945; runtime: 7; wifi/app: 2,996 |
 | output (load/run) | `.wifi_ram` | 177,221 | SDK/driver: 89,088; SDK/network: 5,643; assets: 40,044; runtime: 10; wifi/app: 42,436 |
+| output (load/run) | `.ota_ram` | 16,640 | SDK/driver: 716; SIV OTA: 15,924 |
 | output (load/run) | `.internalRAM` | 16,384 | platform: 16,384 |
 | output (load/run) | `.internalRAM.data` | 2,608 | SDK/driver: 14; SDK/network: 2,592; runtime: 2 |
 | output (load/run) | `.stack` | 2,048 | runtime: 2,048 |

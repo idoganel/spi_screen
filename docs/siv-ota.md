@@ -14,9 +14,10 @@ plaintext is 1,806,336 bytes, which gives up to 1,813,456 bytes on the wire.
 The parser rejects surplus data within the declared body and checks for bytes
 already queued behind it before reporting success. Each session wipes its
 header, tag, record workspace and socket scratch. A peer that supplies no body
-data for 10 seconds times out. A busy HTTP worker, running video, or missing
-Wi-Fi association yields HTTP 409. Active verification also excludes new video
-playback.
+data for 10 seconds times out. A busy HTTP worker, a pending PSRAM pack write,
+or missing Wi-Fi association yields HTTP 409. Video playback can start and
+continue during product verification. The video reader and the HSM use their
+own workspaces, and verify performs no flash or pack writes.
 
 The worker uses the existing priority-1 HTTP stack of 8 KiB. A separate
 priority-1 acceptor with a 3 KiB DMEM stack can return 409 while the worker is
@@ -25,14 +26,17 @@ the linker's DMEM footprint and both stack watermarks. The HSM uses two 4 KiB
 bounce arrays, with one additional 4 KiB record buffer. See the map comparison
 for the exact budget and board handoff for the stack measurement. [Memory map](memory-map.md#o1a-wi-fi-verification)
 
-The cap applies to request body reads, in decimal KB/s. `OTA RATE 0` selects
-the boot default of uncapped. `OTA RATE 125` sets the default for subsequent
-requests. `?rate=250` overrides it for one request. A token bucket accrues credit
+The product and lite images boot at a 250 decimal KB/s request-body cap.
+`OTA RATE 0` makes subsequent requests uncapped. `OTA RATE 125` changes the
+default for subsequent requests. `?rate=0` overrides it for one request.
+A token bucket accrues credit
 from the RTC microsecond counter and sleeps on FreeRTOS ticks before reading,
 letting TCP apply backpressure. The JSON result and `OTA DATA verify` console
 record share the same numbers. `bytes` counts authenticated plaintext and
 `kb_s` is that byte count divided by elapsed time. `ms_recv` includes pacing,
 and `ms_crypto` and `slowest_chunk_us` include elapsed time inside verification.
+Product verify also reports `stalls`, the number of chunk verification
+calls exceeding 33,333 µs.
 
 Wi-Fi verify checks the SIV2 structure and every record tag with the public
 RFC 5297 demo key. Its scope excludes TI signature checks, version policy,

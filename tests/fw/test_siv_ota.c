@@ -344,6 +344,12 @@ static asset_http_t test_request(const char *wire)
 
 static void test_http(void)
 {
+    /* Video has no exclusion bit: its reader does not own the HTTP worker or
+     * the pack writer. Those two states still exclude a second transfer. */
+    CHECK(!siv_ota_verify_guard(0, 0, 1));
+    CHECK(!strcmp(siv_ota_verify_guard(1, 0, 1), "busy"));
+    CHECK(!strcmp(siv_ota_verify_guard(0, 1, 1), "busy"));
+    CHECK(!strcmp(siv_ota_verify_guard(0, 0, 0), "wifi"));
     asset_http_t r = test_request("POST /ota/verify?rate=0 HTTP/1.1\r\nContent-Length: 81\r\n\r\n");
     CHECK(r.ready && r.route == ASSET_HTTP_OTA_VERIFY && r.length == 81 && r.has_rate && !r.rate);
     r = test_request("POST /ota/verify HTTP/1.1\r\nContent-Length: 81\r\n\r\n");
