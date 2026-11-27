@@ -254,10 +254,79 @@ to establish what caused a gap.
 Run a controlled V1/V3/V1 comparison using the
 [D9b board handoff](tasks/D9b-board-handoff.md).
 
+## A/B/A with per-frame metrics: V1 → V3 → V1 (board #2X, 2026-11-27, D9b)
+
+Session `build/bench/d9b-v1-v3-v1/`: steps 01-V1, 02-V3, 03-V1. Scenarios
+B2, T1 and T2 at 250 KB/s, 2 runs × 30 s each, 5 s `v_motion` clip every
+5 s, fan 60%, Tira at RSSI -23 to -33 dBm. Table:
+`build/bench/d9b-v1-v3-v1/head-to-head.md` (`tools/bench_compare.py`).
+Frame fps is 1e6 / frame gap: p5 and p1 are the 5% and 1% slowest frames,
+min is the single slowest. Jitter is the gap standard deviation.
+
+| Scenario | Variant (step) | Dropped (>50 ms) per run, of ~900 | >66 ms | Frame fps mean / p5 / p1 / min | Jitter SD | Gap p99−p50 | Late | Worst decode | Verify KB/s |
+|---|---|---:|---:|---|---:|---:|---:|---:|---:|
+| B2, no OTA | V1 (1) | 0 / 0 | 0 | 30.02 / 27.37 / 27.1 / 26.4–26.5 | 1.36 ms | 3.6 ms | 0 | 14 ms | — |
+| B2 | V3 (2) | 0 / 0 | 0 | 30.02 / 27.37 / 27.1–27.2 / 26.1–26.6 | 1.35 ms | 3.4–3.5 ms | 0 | 14 ms | — |
+| B2 | V1 (3) | 0 / 0 | 0 | 30.02 / 27.37 / 26.8–26.9 / 25.5–26.4 | 1.34–1.38 ms | 3.9–4.0 ms | 0 | 14 ms | — |
+| T1, 250 | V1 (1) | 107 / 107 | 0–1 | 30.0 / 19.2–19.3 / 17.8–17.9 / 14.8–15.4 | 9.8–10.0 ms | 27 ms | 572–576 | 45 ms | 246 |
+| T1 | V3 (2) | 16 / 33 | 0 | 30.0 / 20.3–20.6 / 19.4–19.7 / 17.5–17.9 | 9.3–9.8 ms | 21 ms | 246–275 | 30–32 ms | 240 |
+| T1 | V1 (3) | 113 / 103 | 0 | 30.0 / 19.2–19.4 / 17.8–17.9 / 15.2–15.5 | 9.8–9.9 ms | 27 ms | 557–565 | 45–51 ms | 246 |
+| T2, 250 | V1 (1) | 43 / 62 | 1 / 1 | 29.9 / 19.4–20.1 / 17.3–17.6 / 14.3–14.8 | 9.6–9.7 ms | 28–29 ms | 740–750 | 52 ms | 241–242 |
+| T2 | V3 (2) | 54 / 53 | 0 | 30.0 / 20.0 / 18.7–18.9 / 15.3–16.0 | 9.3–9.4 ms | 21–22 ms | 318–327 | 33–44 ms | 233 |
+| T2 | V1 (3) | 60 / 47 | 0 / 1 | 29.8–29.9 / 19.6–19.9 / 17.9–18.0 / 14.6–16.2 | 9.5–9.7 ms | 26–27 ms | 731–745 | 46–52 ms | 242 |
+
+**Drift is small.** V1 step 1 vs step 3: dropped frames ±1 per run, p1
+fps ±0.5, jitter ±60 µs. So the V3 differences below are real.
+
+**What per-frame metrics show that averages hid:**
+
+- **With no OTA (B2), playback is smooth but not perfect:** jitter 1.35 ms,
+  the slowest 5% of frames at 27.4 fps (36.5 ms gaps), the slowest frame at
+  ~26 fps. That's the player's pacing: it sleeps in whole 1 ms RTOS ticks,
+  then spins. This is the floor any OTA result is measured against.
+- **Under OTA at the cap, jitter grows 7×** (to 9.3–10 ms). The slowest 5%
+  of frames run at about 19–20 fps and the slowest at about 15 fps, while the
+  mean stays at 30.0. That's the stutter the per-second numbers hid.
+- **V3 (media priority) cuts drops in T1 4–6×** (107–113 → 16–33 per run),
+  late frames by about half, the worst decode from 45–51 to 30–32 ms, and gap
+  p99−p50 from 27 to 21 ms. **It doesn't narrow the jitter** (SD 9.3–9.8 vs
+  9.8–10.0 ms), and p5 fps rises only 19.3 → 20.5. Gaps move from just over
+  50 ms to the 40–50 ms band, with fewer crossing the line.
+- **In T2, V3 helps much less:** drops 43–62 → 53–54, p1 fps +1. Audio
+  (9% CPU) adds a third competitor.
+
+**Where the CPU goes** (`SYS CPU`, T1 at 250 KB/s, both variants alike):
+
+| Task | CPU | Priority |
+|---|---:|---|
+| Video player (`lcd_console`) | 33–35% | 1 (V1), 2 (V3) |
+| OTA verify (`http`: HTTP, SIV, HSM driver) | 23–25% | 1 |
+| Wi-Fi driver `transport` (CPU-bounce HIF copies) | 11% | **7** (SDK `TRANSPORT_THREAD_PRIORITY`, `init_host.h:136`) |
+| lwIP `tcpip` | 3.3% | **7** (`lwipopts.h:415`) |
+| Audio (T2 only) | 9% | 2 (V1), 3 (V3) |
+| Idle | 22–26% (T1), 16–19% (T2) | 0 |
+| Stats task `sys_log` | 0.3% | 4 |
+
+About **14% of CPU runs at priority 7**, above the media tasks in every
+variant. That's the receive path V3 can't move. Verify itself costs about
+**1% CPU per 10 KB/s** (24% at 250 KB/s).
+
+**Timeline:** every gap over 50 ms has about six chunk verifications and
+17 HTTP reads in the preceding 100 ms. At 250 KB/s that's just the steady
+rate (6 chunks of 4 KiB per 100 ms), so the trace doesn't single out one
+event. A useful next step for the trace report: compare those counts
+against normal frames, and show whether a verify call or a Wi-Fi burst
+overlaps the gap itself.
+
 ## Optimization backlog
 
 In expected order of value for fps (owner: "most of the things sound worth
 looking into", 2026-11-27). Each is one flag and one head-to-head against V3.
+After the D9b run, V10 (stock HIF: removes the 11% `transport` copy work
+at priority 7) and V5 (media above priority 7) target the receive path
+directly. V8 targets the 24% verify cost. A pacing fix (sleep to the
+deadline with a sub-tick timer instead of whole ticks) would tighten the
+1.35 ms B2 floor.
 
 | ID | Change | Why |
 |---|---|---|
