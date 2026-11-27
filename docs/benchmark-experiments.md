@@ -481,3 +481,56 @@ fallbacks. Steps and commands are in the [VP1 board handoff](tasks/VP1-board-han
 |---|---|---|---:|---|---|---|---|---:|---:|---:|
 | Synthetic | Stock / candidate | B2 / T1 | | | | | | | | |
 | Real 4-bit | Stock / candidate | B2 / T1 | | | | | | | | |
+
+### VP1 single-variant sweep (board #2X, 2026-11-28)
+
+`build/bench/vp1-sweep/`. One build per row: `CC35_SIV_OTA=1
+CC35_MEDIA_PRIO=2 CC35_VIDEO_PROFILE=1` plus the listed flag. No OTA, UI
+paused. Clips: synthetic `v_motion` (1.46 MB pack, 9.2 KB/frame compressed)
+and the owner's real clip `v_real` (YouTube cut, first 5 s, `--bits 4
+--denoise 6:4:9:7`, 4.10 MB, 27.2 KB/frame compressed). All plays: 150
+frames, 29.999–30.000 fps, 0 errors.
+
+**MEM BENCH, one 240×34 band (16,320 B out), stock decoder:**
+
+| Compressed source → output | LZ4 output MB/s, synthetic band | With SPI DMA running alongside |
+|---|---:|---:|
+| DTCM → DTCM | 9.47 | 9.47 |
+| DMEM → DTCM | 8.67 | 8.68 |
+| PSRAM → DTCM | 8.98 (cold) / 9.47 (warm) | 8.73 / 9.48 |
+| any → DMEM | 5.20–5.55 | 5.25–5.51 |
+
+- **The compressed source doesn't matter.** PSRAM is as fast as DTCM: the
+  input is small and cached. So prefetch has nothing to win.
+- **The SPI DMA doesn't slow the decoder** (identical with and without a
+  band in flight). Fewer DMA bus beats can't speed up decode.
+- **Writing into DMEM is ~40% slower** (80 MHz memory).
+- Real-clip band: stock 5.71 MB/s, `CC35_LZ4_FAST=1` 5.67 MB/s,
+  **`CC35_LZ4_FAST=2` 17.30 MB/s**, all with the same output CRC.
+
+**Per-frame decode in playback (`ASSET VP1`, average / max µs):**
+
+| Variant | Synthetic LZ4 | Real-clip LZ4 | Extra cost | Verdict |
+|---|---|---|---|---|
+| stock | 10,363 / 11,545 | 21,047 / 24,770 (≈63% CPU) | — | baseline |
+| `CC35_LZ4_FAST=1` (bundled at `-O2`) | 10,133 / 11,644 | 21,144 / 24,974 | — | no gain |
+| **`CC35_LZ4_FAST=2` (custom M33 decoder)** | **2,565 / 3,053** | **8,001 / 10,133 (≈24% CPU)** | — | **4× / 2.6× faster** |
+| `CC35_VIDEO_PREFETCH=cpu` | 10,571 / 11,898 | 22,647 / 26,120 | copy 1,125 / 3,190 µs | slower |
+| `CC35_VIDEO_PREFETCH=udma` | 10,660 / 11,980 | 22,784 / 26,773 | 304 / 439 µs | no gain. **Build fails the DMEM static-margin audit** ("Insufficient DMEM static margin"); flashed for this test only |
+| `CC35_VIDEO_XFER=host16dmem` | 17,428 / 19,339 | (not captured) | swap 2,347 µs | slower, and **frozen on screen**: see below |
+
+**host16dmem shows only the first frame.** With this build the panel kept
+the first video frame. The firmware reported 600 frames sent at 30.000 fps,
+0 errors and 0 LCD timeouts. The stock 8-bit build plays the same pack
+correctly on the same board (owner, 2026-11-28). Cause not investigated.
+Suspected: the per-band window commands (CASET/RASET/RAMWR) go out while the
+SPI is still in 16-bit frames, so the panel ignores the pixel data after
+the first frame. Rejected anyway on speed (decoding into DMEM is 40% slower
+than the DMA saves). **Lesson: display changes need a visual check; the
+logs can't see the panel.**
+
+**`CC35_LZ4_FAST=2` visual check:** real clip, 3 loops (450 frames), the
+owner watched: "very smooth". 8.0 ms decode average, 0 late.
+
+`hdr32` (`TXFHDR32`) wasn't run. The bench shows DMA bus traffic doesn't
+slow the decoder, so it has no CPU benefit to offer. Kept as a probe only.
