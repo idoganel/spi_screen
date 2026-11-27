@@ -276,3 +276,21 @@ Do not treat an offline build as a hardware measurement.
   may be inherited. The two blocks do share one interconnect initiator
   ID group on CC35xx ("I2S/HSM", TRM SWRU626 `ERRSTA2`), so bus contention
   isn't excluded. Not a rule until the board test in software-limitations #17.
+
+## 12. GPT1 period capture never fired on the fan tach (D9, cause not found)
+
+- **When / task:** 2026-11-27, D9 fan bring-up (board #2X).
+- **Scenario:** measure the Delta fan's tach on GPIO10 (BP.5) with GPT1 channel 0 in hardware period capture, so no CPU work is needed per pulse.
+- **Limit:**
+  - The pad carried a clean tach square wave: low 53% of the time, and the polled falling-edge count tracked duty (46, 104 and 162 edges/s at 30, 60 and 100%).
+  - GPT1 counted (CNTR moving, `RIS` = TGT and ZERO), but `RIS.C0CC` never set, and `C0CC`/`PC0CC` stayed 0.
+  - Setup used `C0CFG = PER_PULSE_WIDTH_MEAS | INPUT_IO | EDGE_FALL | OUT0_EN` (0x168), written while `CTL.MODE = DIS`, then `UP_PER`, with a 1 MHz tick (`PRECFG` 0x4f00) and the pad at IOSEL 9 (`gpt1_0`, `hw_iomux.h`).
+  - doom_cc35 read the same pad through GPT1 channel 0 at IOSEL 9 in QDEC mode (doom chip-limit #14), so the routing probably works. The fault is more likely in the capture setup than in the pad mux. The TRM's mux table also gives IOSEL 10 for GPIO10 `gpt1_0` (same entry). Neither was isolated.
+- **Cost:** one GPIO interrupt per tach edge, about 160/s at 4,900 RPM (well under 0.1% CPU). No pulse-width reading.
+- **What we did:**
+  - `platform/cc35xx/fan.c` muxes GPIO10 as a GPIO with a falling-edge interrupt and stamps each edge with `TimestampP` (125 kHz) into a 17-entry ring.
+  - RPM comes from the median interval and `round(span / median)`, which rejects glitch edges without state. An adaptive gate tried first locked at 1/3 speed on spin-up (`docs/hardware.md` fan section).
+  - The ISR and polled-edge RPM agree within 0.6%.
+  - This also removes the RPM's dependence on the unverified GPT clock.
+- **Evidence:** `FAN DIAG` before the change: `pad=1 low=254825/478465 ris=0x3 c0cfg=0x168 c0cc=0 pc0cc=0 tgt=250000 precfg=0x4f00`. `FAN CHECK` after: ratios 0.999, 0.996 and 0.998.
+- **Next check (optional):** try `C0CFG` without `OUT0_EN`, with `EDGE_RISE`, and with IOSEL 10, or the SDK `GPTimerWFF3` capture API on the same pad.

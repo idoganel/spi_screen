@@ -5,16 +5,18 @@
 #include "fan_metrics.h"
 
 /* 4-wire PWM fan (Delta EFC0812DB): 25 kHz PWM out on GPIO18 (GPT0 ch2), tach in on
- * GPIO10 (GPT1 ch0, hardware period capture, no CPU work per pulse). */
+ * GPIO10 (falling-edge GPIO interrupt timestamped at 125 kHz; the GPT1 period capture
+ * never fired on the board, see fan.c). */
 
 typedef struct {
     uint8_t duty_pct;       /* last commanded duty, 0..100 */
     uint32_t pwm_hz;        /* actual PWM frequency from the counter clock */
-    uint32_t period_ticks;  /* last tach period, GPT1 counter ticks; 0 = no signal */
-    uint32_t pulse_ticks;   /* last tach low/high width, counter ticks */
-    uint32_t tick_hz;       /* GPT counter clock used for the tach */
+    uint32_t period_ticks;  /* average tach edge period, tick_hz ticks; 0 = no signal */
+    uint32_t pulse_ticks;   /* always 0: edge timing gives no pulse width */
+    uint32_t tick_hz;       /* timestamp clock used for the tach (125 kHz) */
     uint32_t rpm;           /* from the period; 0 when no signal */
     uint32_t timeouts;      /* measurement windows that ended with no period */
+    uint32_t glitches;      /* extra (glitch) edges in the current 16-interval window */
 } fan_status_t;
 
 /* Pulses per revolution of the tach. Delta 4-wire fans give 2; verify on the bench. */

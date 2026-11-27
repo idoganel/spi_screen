@@ -45,7 +45,7 @@ void cc35_start(void (*task)(void *))
 {
     Board_init();
     GPIO_init();
-    if (xTaskCreate(task, "lcd_console", 4096 / sizeof(StackType_t), NULL, 1, NULL) != pdPASS) {
+    if (xTaskCreate(task, "lcd_console", 4096 / sizeof(StackType_t), NULL, CC35_PRIO_MEDIA, NULL) != pdPASS) {
         cc35_fail();
     }
     vTaskStartScheduler();

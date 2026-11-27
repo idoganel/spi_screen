@@ -24,7 +24,7 @@ FAN = ('FAN STATS samples=10 rpm_min=2000 rpm_avg=2010 rpm_max=2020 rpm_last=200
        'zero=0 timeouts=0 duty=60 duty_changes=0')
 CHECK = 'FAN CHECK ms=1000 edges=70 pad_rpm=2100 capture_rpm=2100 ratio=1.000 pwm_hz=25000 gpt_hz=80000000'
 PLAY = ('ASSET PLAY v_motion src=builtin frames=30 target_fps=30/1 achieved_fps=30.000 '
-        'late=0 decode_us_avg=10353 decode_us_max=11610 elapsed_us=1000000 errors=0 over33=0 periods=29')
+        'late=0 decode_us_avg=10353 decode_us_max=11610 elapsed_us=1000000 errors=0 over33=0 periods=29 over50=0')
 AUDIO = 'AUDIO rate=22050 running=0 underruns=0 errors=0 recoveries=0 timeouts=0 drain_timeouts=0'
 MEM = [
     'SYS MEM DTCM static=5000 size=65535 DMEM static=333 size=520752 PSRAM static=234 size=8388608 heap_free=1350 heap_min=1234',
@@ -56,7 +56,7 @@ class FakeSerial:
         t = round((self.now - self.zero_at) * 1000)
         return (f'SYS t={t} cpu_idle=75 fps=45.000 p95_ms=10.000 spi_pct=30 heap_min=1234 '
                 f'frames={45*t//1000} missed=0 spi_errors=0 video_frames={self.video_frames} '
-                f'over33=0 periods={45*t//1000} idle_ticks={3*t//4}')
+                f'over33=0 periods={45*t//1000} idle_ticks={3*t//4} over50=0')
 
     def write(self, data):
         command = data.decode('ascii').strip()
@@ -129,6 +129,7 @@ class BenchmarkTests(unittest.TestCase):
     def test_console_parsers(self):
         self.assertNotIn('over33', benchrun.parse_line(SYS))
         self.assertEqual(benchrun.parse_line(SYS + ' over33=2 periods=43 idle_ticks=750')['over33'], 2)
+        self.assertEqual(benchrun.parse_line(SYS + ' over33=2 periods=43 idle_ticks=750 over50=1')['over50'], 1)
         self.assertEqual(benchrun.fan_stats(FAN)['rpm_avg'], 2010)
         self.assertEqual(benchrun.fan_check(CHECK)['ratio'], 1.0)
         self.assertEqual(benchrun.fan_check(CHECK.replace('1.000', 'na'))['ratio'], 'na')
@@ -188,8 +189,9 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(fake.duty, 0)
 
     def test_grade_and_worst(self):
-        metrics = {'cpu_idle_min': 21, 'video': [{'achieved_fps': 30, 'errors': 0, 'over33': 0, 'periods': 59}],
-                   'periods': 80, 'over33': 0, 'display_fps_min': 30,
+        metrics = {'cpu_idle_min': 21, 'video': [{'achieved_fps': 30, 'errors': 0, 'over33': 0, 'periods': 59,
+                                                  'over50': 0}],
+                   'periods': 80, 'over33': 0, 'over50': 0, 'display_fps_min': 30,
                    'fan_deviation_pct': 2, 'fan': {'duty_changes': 0},
                    'overlapping_plays': 1, 'ota': [VERIFY], 'ota_failures': 0,
                    'audio': {'underruns': 0}}
@@ -197,8 +199,12 @@ class BenchmarkTests(unittest.TestCase):
         # LVGL gaps (window over33, low display fps during a demo hold) are not graded.
         lvgl_gaps = {**metrics, 'over33': 5, 'display_fps_min': 3}
         self.assertTrue(all(benchrun.grade('T2', lvgl_gaps).values()))
+        # Periods just over 33,333 us are jitter, not drops: only over50 is graded.
+        jitter = {**metrics, 'video': [{'achieved_fps': 30, 'errors': 0, 'over33': 70, 'periods': 149,
+                                        'over50': 0}]}
+        self.assertTrue(all(benchrun.grade('T2', jitter).values()))
         bumped = {**metrics, 'cpu_idle_min': 20, 'fan_deviation_pct': 2.01,
-                  'video': [{'achieved_fps': 30, 'errors': 0, 'over33': 1, 'periods': 59}]}
+                  'video': [{'achieved_fps': 30, 'errors': 0, 'over33': 1, 'periods': 59, 'over50': 1}]}
         self.assertEqual(sum(not passed for passed in benchrun.grade('T2', bumped).values()), 3)
         b2 = {**metrics, 'over33': 1, 'video': [benchrun.play_result(PLAY)]}
         self.assertTrue(all(benchrun.grade('B2', b2).values()))

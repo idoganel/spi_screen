@@ -360,8 +360,14 @@ Late frames are retained to preserve VIDEO SKIP dependencies. No output or
 allocation occurs in VIDEO frame paths. PLAY's end record is shaped as:
 
 ```text
-ASSET PLAY v_motion src=flash frames=150 target_fps=30/1 achieved_fps=... late=... decode_us_avg=... decode_us_max=... spi_wait_us/frame=... decoded_bytes/frame=... sent_bytes/frame=... compressed_bytes/frame=... elapsed_us=... errors=0
+ASSET PLAY v_motion src=flash frames=150 target_fps=30/1 achieved_fps=... late=... decode_us_avg=... decode_us_max=... spi_wait_us/frame=... decoded_bytes/frame=... sent_bytes/frame=... compressed_bytes/frame=... elapsed_us=... errors=0 ... over33=... periods=... over50=...
 ```
+
+`late` counts frames that finished after their cumulative 30 fps deadline,
+by any amount. The player catches up, so `achieved_fps` can stay at 30.
+`over50` counts dropped frames: frame periods over 50 ms, where the previous
+frame was shown for two slots. `over33` is informational
+([SYS fields](hardware-profile.md)).
 
 Decode timing covers non-SKIP decoder calls, including block lookup and CPU
 reads; SPI wait counts blocking completion waits separately. Command/DMA setup

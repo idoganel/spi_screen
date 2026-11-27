@@ -21,7 +21,7 @@
 #define AXF_STREAM_HZ 40000000U
 /* Same priority as the X1 bench task, which streamed 2.3 MB/s beside a 30 fps video
  * with no late frame. It only runs when the consumer sleeps or blocks on SPI DMA. */
-#define AXF_PRIORITY 1
+#define AXF_PRIORITY CC35_PRIO_MEDIA
 #define AXF_WAIT_MS 10000U
 
 static uint8_t axf_ring[ASSET_STREAM_RING_BYTES] __attribute__((section(".asset_ring"), aligned(32)));

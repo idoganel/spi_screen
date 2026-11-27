@@ -147,31 +147,76 @@ to that NC/slow-clock pad. Rotation, on-board buttons and console click remain.
 | Fan signal | LaunchPad connection | Function |
 |---|---|---|
 | PWM | BP.3 / GPIO18, VIO1 3.3 V | GPT0 channel 2, nominal 25 kHz |
-| Tach | BP.5 / GPIO10, VIO1 3.3 V | GPT1 channel 0, falling-edge period capture, configured for two pulses/rev |
+| Tach | BP.5 / GPIO10, VIO1 3.3 V | Falling-edge GPIO interrupt, timestamped at 125 kHz, two pulses/rev |
 | GND | LaunchPad GND and supply return | Common ground |
 | Power | Separate 12 V supply | Fan power |
 
 Power the fan from its own **12 V supply** with **common ground**. Pull tach
 up to **3.3 V only** at the VIO1 input, **never to 12 V**. BP.5 is shared
 with I2C1 SDA and connects to the on-board sensors through J18. A fitted
-J18 shunt can load the tach line. LCD RES now uses BP.6 / GPIO11.
+J18 shunt can load the tach line. Remove it while the fan is connected.
+LCD RES now uses BP.6 / GPIO11.
 [Pin routing](spi-pinmux.md)
 
-- `FAN <0..100>` sets the duty. `FAN STATUS` shows commanded duty, assumed
-  timer rates, capture period, RPM, and observed timeout flags.
+**Board bring-up, 2026-11-27 (#2X).** Without the common ground the fan
+ignored PWM and the tach pad stayed high with short glitches (low in about
+80 of 500,000 reads). The glitch edges came mostly from PWM crosstalk: more
+at 50–75% duty, where the PWM toggles, than at 0% or 100%. With ground
+connected and J18 removed, the pad shows a clean square wave (53% low), and
+0% duty stops the fan. The GPT1 period capture
+(`PER_PULSE_WIDTH_MEAS`, channel 0, IOSEL 9) still never set `RIS.C0CC`, so
+the tach now uses a GPIO falling-edge interrupt with `TimestampP` stamps
+instead.
+
+**Glitch edges.** The first benchmark matrix had RPM spikes about 10% high
+in roughly one 10 Hz sample in ten, in every scenario including the idle
+fan screen. The fan's inertia rules out real speed changes that fast, so
+the tach line carries occasional extra falling edges. The first fix
+rejected edges sooner than 3/4 of the current period. It **locked at 1/3
+speed** after a spin-up from stop: the fan accelerated faster than the
+gate assumed, real edges were rejected, and the gate never recovered. The
+current method keeps no state between readings:
+
+- The interrupt stores the last 17 edge stamps (16 intervals, 8 revolutions).
+- A reading takes the median interval. One glitch splits one interval in
+  two, which moves the median by at most one rank.
+- `round(span / median)` gives the true interval count, and RPM uses that
+  count over the exact span. A glitch changes the number of intervals, not
+  the span, so it cannot inflate the RPM.
+- `FAN STATUS glitches=` shows the extra edges in the current window.
+
+Results after the change, from a 0% start:
+
+| Duty | Interrupt RPM | Polled-edge RPM | Ratio | 10 s at fixed duty, min / avg / max |
+|---|---|---|---|---|
+| 30% | 1,408 | 1,409 | 0.999 | — |
+| 60% | 3,162 | 3,148 | 1.004 | 3,112 / 3,138 / 3,162 |
+| 100% | 4,831 | 4,859 | 0.994 | 4,820 / 4,850 / 4,887 |
+
+Both sources use PPR 2, so a wrong PPR would cancel in the ratio. Check
+the absolute RPM against the fan's rated speed or an optical tachometer.
+If the fan stops responding or `FAN CHECK` shows `edges=0`, check the fan's
+12 V supply first. On 2026-11-27 the adapter had failed.
+
+- `FAN <0..100>` sets the duty. `FAN STATUS` shows the commanded duty, the
+  edge period in 125 kHz ticks, RPM, timeouts and `glitches`.
+  `pulse_ticks` is always 0.
+- Any number of readers (console, 10 Hz sampler) can read without biasing
+  each other. A 250 ms gap with no edge reports 0 RPM, counts a timeout and
+  clears the ring, so a restart isn't averaged with stale stamps. A speed
+  needs at least 4 intervals, so the first reading after a start lags by a
+  few edges.
 - `FAN STATS` reports the 10 Hz window. `FAN STATS RESET` and `SYS RESET`
-  open a new window. A capture remains valid for up to 250 ms after it is
-  observed. The timeout count records sampled sticky flags, which can coalesce.
-- `FAN DIAG` shows pad transitions and GPT registers. `FAN PULLUP 0|1`
-  toggles the internal pull-up for bring-up.
+  open a new window.
+- `FAN DIAG` shows pad transitions and the (unused) GPT1 registers.
+  `FAN PULLUP 0|1` toggles the internal pull-up for bring-up.
 - `FAN CHECK [ms]` polls falling edges for 1,000 ms by default (100–5,000 ms).
-  `ratio` is capture RPM divided by pad RPM. It should be near 1.0. A repeatable
-  2.0 or 0.5 indicates a factor-of-two discrepancy. Check the GPT clock, edge
-  counting, and the fan's actual pulses/rev. Both RPM calculations use the
-  configured PPR, so an incorrect PPR alone scales both and cancels in the ratio.
-  Zero pad edges give `ratio=na`. Take the reading with Wi-Fi idle and video off.
-  Confirm the physical PWM frequency on GPIO18 at 50% duty. The printed
-  `pwm_hz` comes from the assumed clock, and 100% produces a steady level.
+  `ratio` is interrupt RPM divided by polled RPM and should be near 1.0. Both
+  sources now use the same 125 kHz clock, so the ratio checks for missed or
+  extra edges, not the GPT clock. Zero pad edges give `ratio=na`.
+  `pwm_hz` and `gpt_hz` still come from the assumed GPT clock (CPU/2). The fan
+  follows the duty, but a scope on GPIO18 at 50% is still needed to confirm
+  25 kHz.
 
 ## A5 I2S audio
 

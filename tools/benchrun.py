@@ -23,6 +23,7 @@ TOOLS = Path(__file__).resolve().parent
 SCENARIOS = ('fan-curve', 'B1', 'B2', 'B3', 'T1', 'T2')
 OTA = ('B3', 'T1', 'T2')
 VIDEO = ('B2', 'T1', 'T2')
+VIDEO_FPS_MIN = 29.7
 LV_SETUP = ('LV RESUME', 'LV PERF 0', 'LV MEM 0', 'LV MODE dtcm8s',
             'LV SCENE fan', 'LV DEMO realistic')
 ERRORS = ('ERROR ', 'ASSET ERROR', 'AUDIO ERROR', 'AUDIO BUSY', 'WIFI FAIL')
@@ -62,7 +63,7 @@ def fan_check(line):
 def play_result(line):
     clip, _, data = line.removeprefix('ASSET PLAY ').partition(' ')
     return {'clip': clip, **fields(data, '', ('frames', 'achieved_fps', 'late',
-            'decode_us_avg', 'decode_us_max', 'elapsed_us', 'errors', 'over33', 'periods'))}
+            'decode_us_avg', 'decode_us_max', 'elapsed_us', 'errors', 'over33', 'periods', 'over50'))}
 
 
 def audio_status(line):
@@ -296,7 +297,7 @@ def metric_windows(rows, plays):
 def collect_metrics(board, name, fan, mem, audio, lcd, transfers, setpoint):
     rows = [e for e in board.events if e['event'] == 'sys']
     final = rows[-1]
-    for key in ('over33', 'periods', 'idle_ticks'):
+    for key in ('over33', 'periods', 'idle_ticks', 'over50'):
         if key not in final:
             raise ValueError(f'D9 firmware required for SYS {key}')
     plays = [e for e in board.events if e['event'] == 'play']
@@ -316,6 +317,7 @@ def collect_metrics(board, name, fan, mem, audio, lcd, transfers, setpoint):
         'display_fps_min': min((row[1] for row in intervals), default=None) if name != 'B3' else None,
         'periods': final['periods'], 'over33': final['over33'],
         'over33_pct': 100 * final['over33'] / final['periods'] if final['periods'] else None,
+        'over50': final['over50'],
         'video': plays, 'audio': audio, 'fan': fan,
         'fan_deviation_rpm': deviation,
         'fan_deviation_pct': 100 * deviation / rpm if rpm and deviation is not None else None,
@@ -329,14 +331,18 @@ def collect_metrics(board, name, fan, mem, audio, lcd, transfers, setpoint):
 def grade(name, metrics, tone_covered=True):
     criteria = {'peak CPU below 80%': metrics['cpu_idle_min'] is not None and metrics['cpu_idle_min'] > 20}
     if name in VIDEO:
+        # A clean 30 fps play measures 29.994-29.999 (first matrix, B2), so 1% tolerance.
         criteria['video holds 30 fps'] = bool(metrics['video']) and all(
-            p['achieved_fps'] >= 30 and not p['errors'] for p in metrics['video'])
+            p['achieved_fps'] >= VIDEO_FPS_MIN and not p['errors'] for p in metrics['video'])
         # Only frame periods inside video plays are graded. The LVGL fan screen redraws on
         # change and the realistic demo holds the screen for up to 1 s, so LVGL gaps and
         # per-second display fps are reported for information, never graded.
+        # A dropped frame is a period over 50 ms (1.5 frame periods: the previous frame stayed
+        # up for two slots). Periods of a 30 fps video jitter around 33,333 us, so about half
+        # exceed it with no drop; over33 is reported, not graded (owner decision 2026-11-27).
         periods = sum(p['periods'] for p in metrics['video'])
-        over33 = sum(p['over33'] for p in metrics['video'])
-        criteria['zero frame periods over 33,333 us'] = bool(periods) and over33 == 0
+        over50 = sum(p['over50'] for p in metrics['video'])
+        criteria['zero dropped frames (period over 50 ms)'] = bool(periods) and over50 == 0
     if name in ('T1', 'T2'):
         deviation = metrics['fan_deviation_pct']
         within = deviation <= 2 if deviation is not None else (
@@ -399,7 +405,7 @@ def run_scenario(board, name, run, seconds, duty, clip, every, setpoint, cap=Non
                 if play is None:
                     play = {'clip': clip['id'], 'frames': 0, 'late': 0, 'achieved_fps': 0,
                             'decode_us_avg': None, 'decode_us_max': None, 'elapsed_us': 0,
-                            'errors': 1, 'over33': 0, 'periods': 0}
+                            'errors': 1, 'over33': 0, 'periods': 0, 'over50': 0}
                 if ack.startswith('ASSET ERROR') or play['frames'] != clip['frames']:
                     play['errors'] = max(1, play['errors'])
                 board.event('play', {'started_s': round(played_at - board.origin, 4), **play})
@@ -510,9 +516,9 @@ def write_reports(out, config, runs, failure=None):
                              f'{step["timeouts"]} | {ratio} | {clock} |')
         else:
             lines += ['| Run | Cap KB/s | Payload B | Result | Idle avg/min % | Peak CPU % | LVGL min/avg fps | '
-                      'Display min fps | >33.3 ms count/% | RPM min/avg/max and deviation % | '
+                      'Display min fps | >33.3 ms count/% | >50 ms (dropped) | RPM min/avg/max and deviation % | '
                       'OTA ok/failed/retried | Audio underruns/errors | LCD timeouts/SPI errors | Heap min B |',
-                      '|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
+                      '|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
             for run in group:
                 m = run['metrics']
                 fan, audio = m['fan'], m['audio']
@@ -522,7 +528,7 @@ def write_reports(out, config, runs, failure=None):
                              f'{"FAIL" if run["failed"] else "PASS"} | {fmt(m["cpu_idle_avg"])} / {fmt(m["cpu_idle_min"])} | '
                              f'{fmt(m["cpu_peak_pct"])} | '
                              f'{fmt(m["lvgl_fps_min"])} / {fmt(m["lvgl_fps_avg"])} | {fmt(m["display_fps_min"])} | '
-                             f'{m["over33"]} / {fmt(m["over33_pct"])} | {fan["rpm_min"]} / {fan["rpm_avg"]} / '
+                             f'{m["over33"]} / {fmt(m["over33_pct"])} | {m["over50"]} | {fan["rpm_min"]} / {fan["rpm_avg"]} / '
                              f'{fan["rpm_max"]}, {fmt(m["fan_deviation_pct"])} | '
                              f'{len(m["ota"])-m["ota_failures"]} / {m["ota_failures"]} / {m["ota_retries"]} | '
                              f'{audio["underruns"]} / {audio["errors"]} | {m["lcd_timeouts"]} / {m["spi_errors"]} | '
@@ -538,6 +544,7 @@ def write_reports(out, config, runs, failure=None):
                 for p in m['video']:
                     lines.append(f'- {tag}, play at {p["started_s"]:.2f} s, FPS {p["achieved_fps"]:.3f}, '
                                  f'late {p["late"]}, over 33,333 µs {p["over33"]}/{p["periods"]}, '
+                                 f'dropped (over 50 ms) {p["over50"]}, '
                                  f'decode avg/max {p["decode_us_avg"]}/{p["decode_us_max"]} µs.')
                 for t in m['ota']:
                     lines.append(f'- {tag}, OTA at {t["started_s"]:.2f} s, {t["reason"]}, '
@@ -552,7 +559,11 @@ def write_reports(out, config, runs, failure=None):
               'Minimum idle and display rates use adjacent ~1 s SYS snapshots. LVGL minimum uses intervals '
               'without playback. LVGL average uses window time minus reported playback duration.',
               '- Frame periods are measured between completed frames within a render or playback segment. '
-              'The first frame of each segment has no period. The cutoff is strictly above 33,333 µs.',
+              'The first frame of each segment has no period. A **dropped frame** is a period over '
+              '50,000 µs (1.5 frame periods at 30 fps, so the previous frame stayed on screen for two '
+              'slots); only drops inside video plays are graded. The count over 33,333 µs is reported '
+              'for information: a 30 fps video\'s periods jitter around 33,333 µs, so about half '
+              'exceed it with no visible drop.',
               '- T1/T2 use host timestamps to check play and transfer overlap. '
               'Fan min/max use the full measurement window, including the gaps between verifies. '
               'Zero-RPM setpoints have undefined percent deviation. At 0% duty every sample '

@@ -26,16 +26,20 @@ int main(void)
     sys_period_add(&periods, 33000);
     sys_period_add(&periods, 33333);
     sys_period_add(&periods, 33334);
-    CHECK(periods.count == 3 && periods.over33 == 1);
+    CHECK(periods.count == 3 && periods.over33 == 1 && periods.over50 == 0);
+    sys_period_add(&periods, 50000);
+    sys_period_add(&periods, 50001);
+    CHECK(periods.count == 5 && periods.over33 == 3 && periods.over50 == 1);
     periods = (sys_periods_t){0};
-    CHECK(!periods.count && !periods.over33);
+    CHECK(!periods.count && !periods.over33 && !periods.over50);
     sys_line_t s = {0}; char text[1024], tiny[4] = "xxx";
     s.t = 2000; s.frames = 125; s.p95_us = 12345; s.cpu_idle = 77;
     s.heap_min = UINT32_MAX; s.http_bytes = 123; s.over33 = 1; s.periods = 3; s.idle_ticks = 1540;
+    s.over50 = 2;
     size_t n = sys_line_format(text, sizeof(text), &s);
     CHECK(n == strlen(text) && strstr(text, "SYS t=2000 cpu_idle=77 fps=62.500 p95_ms=12.345 ") == text);
     CHECK(strstr(text, "heap_min=4294967295") &&
-          strstr(text, "http_bytes=123 video_fps=0.000 over33=1 periods=3 idle_ticks=1540\r\n"));
+          strstr(text, "http_bytes=123 video_fps=0.000 over33=1 periods=3 idle_ticks=1540 over50=2\r\n"));
     CHECK(!sys_line_format(tiny, sizeof(tiny), &s) && tiny[0] == 0);
     CHECK(!sys_line_format(NULL, 0, &s));
     memset(&s, 0xff, sizeof(s));

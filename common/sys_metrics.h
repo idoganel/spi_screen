@@ -11,11 +11,17 @@ uint64_t sys_counter_extend(sys_counter_t *counter, uint32_t now);
 void sys_hist_add(sys_hist_t *hist, uint32_t us);
 uint32_t sys_hist_percentile(const sys_hist_t *hist, unsigned percent);
 #define SYS_FRAME_PERIOD_US 33333u
-typedef struct { uint32_t count, over33; } sys_periods_t;
+/* A dropped frame at 30 fps: its period exceeds 1.5 frame periods, so the previous frame
+ * stayed on screen for two slots. over33 alone is not a drop count: a video paced at exactly
+ * 30 fps has periods jittering around 33,333 us, so about half land just above it (D9 board
+ * matrix, 2026-11-27: B2 with 0 late frames counted ~70/149). Owner decision 2026-11-27. */
+#define SYS_FRAME_DROP_US 50000u
+typedef struct { uint32_t count, over33, over50; } sys_periods_t;
 static inline void sys_period_add(sys_periods_t *periods, uint32_t us)
 {
     ++periods->count;
     periods->over33 += us > SYS_FRAME_PERIOD_US;
+    periods->over50 += us > SYS_FRAME_DROP_US;
 }
 typedef struct {
     uint32_t t, cpu_idle, frames, p50_us, p95_us, p99_us, max_us;
@@ -23,7 +29,7 @@ typedef struct {
     uint32_t video_frames, video_p50_us, video_p95_us, video_p99_us, video_max_us;
     uint32_t decode_p50_us, decode_p95_us, decode_p99_us, decode_max_us;
     uint32_t late, dropped, underruns, min_ring, i2s_running, http_bytes;
-    uint32_t over33, periods, idle_ticks;
+    uint32_t over33, periods, idle_ticks, over50;
 } sys_line_t;
 /* Returns zero on truncation; the caller must never emit a partial line. */
 size_t sys_line_format(char *out, size_t capacity, const sys_line_t *s);

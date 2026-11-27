@@ -457,7 +457,7 @@ int lvport_start(void)
     lvport_replies = xQueueCreateStatic(1, 1, lvport_reply_storage, &lvport_reply_state);
     if (!lvport_requests || !lvport_replies) { return -1; }
     lvport_task_handle = xTaskCreateStatic(lvport_task, "lvgl", sizeof(lvport_stack) / sizeof(StackType_t),
-        NULL, 1, lvport_stack, &lvport_task_state);
+        NULL, CC35_PRIO_MEDIA, lvport_stack, &lvport_task_state);
     if (!lvport_requests || !lvport_replies || !lvport_task_handle) { return -1; }
     lvport_pending = 1;
     if (xQueueReceive(lvport_replies, &done, pdMS_TO_TICKS(5000)) != pdTRUE) { return -1; }

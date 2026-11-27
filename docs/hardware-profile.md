@@ -243,20 +243,34 @@ and each task's `stack_free_min=<B>/<size>`, ending `SYS MEM END`. Require posit
 heap/pool free, useful stack margins, nonzero stack sizes and overflow=0.
 STATS does not reset counts. LV MEM shows/hides the memory overlay.
 
-D9 appends `over33`, `periods`, and `idle_ticks` to the existing SYS
-line. `over33` counts completion gaps strictly above 33,333 µs between
-successive LVGL frames or video frames. Deliberate display handoffs and
-the first completed frame of a segment have no measured period. `periods`
-is the denominator. Existing `missed` keeps counting LVGL refresh work
-above 16 ms. The benchmark uses differences of cumulative one-millisecond
-idle ticks to estimate peak load in one-second intervals.
+D9 appends `over33`, `periods`, `idle_ticks` and `over50` to the existing
+SYS line, in that order. `ASSET PLAY` report lines also end with
+`over33= periods= over50=`.
 
-The existing priority-0 `sys_log` task samples fan capture at 10 Hz even
+- `periods` counts completion gaps between successive LVGL frames or video
+  frames. Deliberate display handoffs and the first completed frame of a
+  segment have no measured period.
+- `over50` is the **dropped-frame count**: periods strictly above
+  50,000 µs. That is 1.5 frame periods at 30 fps, so the previous frame
+  stayed on screen for two slots. The benchmark grades this one (owner
+  decision, 2026-11-27).
+- `over33` counts periods strictly above 33,333 µs. It is kept for
+  information only and is not a drop count. A video paced at exactly 30 fps
+  has periods that jitter around 33,333 µs, so about half land just above it
+  with no visible drop. First D9 board matrix: B2 had 0 late frames and
+  30.0 fps but counted about 70 of 149 periods per play over 33,333 µs.
+- Existing `missed` keeps counting LVGL refresh work above 16 ms.
+- The benchmark uses differences of cumulative one-millisecond idle ticks to
+  estimate peak load in one-second intervals.
+
+The existing priority-0 `sys_log` task samples the fan tach at 10 Hz even
 while the console command task plays a clip. Its queue sleep is capped by
 the next sample deadline. It processes one short status and accumulator
-update per sample, with no new task, timer, allocation or output. A budget
-of 1,000 cycles per sample would use 0.00625% of the 160 MHz core. This is
-an estimate. Compare `SYS CPU task=sys_log` in matched board runs to measure
+update per sample, with no new task, timer, allocation or output. Each
+reading sorts the 16 most recent tach intervals to find the median (see
+the fan section in `hardware.md`). A budget of 1,000 cycles per sample
+would use 0.00625% of the 160 MHz core. The tach edge interrupt adds about
+160 short ISRs per second at 4,900 RPM. Both figures are estimates. Compare `SYS CPU task=sys_log` in matched board runs to measure
 the combined SYS service and sampling cost.
 
 Generate local fixtures, close the serial terminal, then run the full matrix:

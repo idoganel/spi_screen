@@ -262,8 +262,16 @@ const char *siv_hsm_open(void)
     }
     AESCTR_Params_init(&ctr);
     AESCMAC_Params_init(&mac);
+#if defined(CC35_HSM_BLOCKING) && CC35_HSM_BLOCKING
+    /* Benchmark experiment: the calling task sleeps on the driver semaphore and the HSM
+     * interrupt wakes it (HSMXXF3.c, BLOCKING), so other tasks run during each operation
+     * instead of the caller spinning on the HSM status. */
+    ctr.returnBehavior = AESCTR_RETURN_BEHAVIOR_BLOCKING;
+    mac.returnBehavior = AESCMAC_RETURN_BEHAVIOR_BLOCKING;
+#else
     ctr.returnBehavior = AESCTR_RETURN_BEHAVIOR_POLLING;
     mac.returnBehavior = AESCMAC_RETURN_BEHAVIOR_POLLING;
+#endif
     siv_hsm.ctr = AESCTR_open(CONFIG_SIV_CTR, &ctr);
     if (!siv_hsm.ctr) {
         return siv_hsm.error = "aesctr_open";

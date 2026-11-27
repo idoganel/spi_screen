@@ -44,6 +44,21 @@ installation, and FWU or fuse operations. A valid container can be replayed,
 and anyone with the public key can generate one. See the ordered board test
 for throughput, display FPS, LCD timeouts and I2S underruns. [O1a board handoff](tasks/O1a-board-handoff.md)
 
+Per 4 KiB chunk, verify does the following:
+1. Receives the sealed record `V(16) || C` over HTTP. lwIP TCP runs on the
+   CPU-bounce Wi-Fi HIF.
+2. Waits on the token-bucket rate cap.
+3. Copies the record into the DMEM HSM bounce buffer.
+4. Decrypts C with HSM AES-CTR under key 2, using V as the IV.
+5. Runs S2V, an HSM AES-CMAC under key 1, over AD0 (header), AD1 (index and
+   final flag) and the recovered plaintext.
+6. Compares the result with V and wipes the plaintext.
+
+The data passes through the HSM twice, and nothing is written. Measured speeds, CPU
+load and the reasons verify slows video (polling HSM drivers and an
+equal-priority worker) are in
+[benchmark experiments](benchmark-experiments.md).
+
 ## Wi-Fi installation in the lite image
 
 Build with `CC35_OTA_LITE=1 CC35_SIV_OTA=1 OTA_LITE_VARIANT=B` and a

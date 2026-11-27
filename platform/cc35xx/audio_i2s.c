@@ -353,7 +353,7 @@ int audio_i2s_start(uint32_t rate, uint32_t samples, audio_i2s_source_t source, 
     }
     if (!audio.task) {
         audio.ack = xSemaphoreCreateBinaryStatic(&audio.ack_storage);
-        audio.task = xTaskCreateStatic(audio_i2s_task, "audio", 768, NULL, 2, audio.stack, &audio.tcb);
+        audio.task = xTaskCreateStatic(audio_i2s_task, "audio", 768, NULL, CC35_PRIO_AUDIO, audio.stack, &audio.tcb);
         if (!audio.task || !audio.ack) { return -1; }
         I2S_init();
     }

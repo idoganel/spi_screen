@@ -24,10 +24,10 @@ int fan_console_command(const char *line)
         fan_status_t s;
         fan_status(&s);
         snprintf(text, sizeof(text),
-                 "FAN duty=%u%% pwm_hz=%lu tach_period_ticks=%lu pulse_ticks=%lu tick_hz=%lu rpm=%lu ppr=%u timeouts=%lu\r\n",
+                 "FAN duty=%u%% pwm_hz=%lu tach_period_ticks=%lu pulse_ticks=%lu tick_hz=%lu rpm=%lu ppr=%u timeouts=%lu glitches=%lu\r\n",
                  s.duty_pct, (unsigned long)s.pwm_hz, (unsigned long)s.period_ticks,
                  (unsigned long)s.pulse_ticks, (unsigned long)s.tick_hz, (unsigned long)s.rpm,
-                 FAN_TACH_PPR, (unsigned long)s.timeouts);
+                 FAN_TACH_PPR, (unsigned long)s.timeouts, (unsigned long)s.glitches);
         cc35_console_write(text);
         return 1;
     }

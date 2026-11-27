@@ -6,6 +6,7 @@
 #include <ti/drivers/GPIO.h>
 #include <ti/drivers/Power.h>
 #include <ti/drivers/dpl/ClockP.h>
+#include <ti/drivers/dpl/TimestampP.h>
 #include <ti/drivers/power/PowerWFF3.h>
 #include <ti/devices/DeviceFamily.h>
 #include DeviceFamily_constructPath(inc/hw_types.h)
@@ -26,13 +27,63 @@
 #define FAN_TACH_TICK_HZ 1000000u
 /* Capture window: if no period completes within it, the fan is stopped or unplugged. */
 #define FAN_TACH_TIMEOUT_MS 250u
+/* RPM source (board, 2026-11-27): the GPT1 period capture never set RIS.C0CC although the
+ * pad showed a clean tach square wave (low 53 %, edges tracking duty), so each falling edge
+ * is timestamped in a GPIO interrupt instead. TimestampP runs at 125 kHz (8 us), the same
+ * clock FAN CHECK and SYS use, so RPM no longer depends on the unverified GPT clock. At
+ * 4,900 RPM that is about 160 interrupts per second. */
+#define FAN_STAMP_HZ 125000u
+/* Last 17 edge stamps = 16 intervals (8 revolutions at PPR 2), and at least 4 intervals
+ * before reporting a speed. */
+#define FAN_RING 17u
+#define FAN_MIN_STAMPS 5u
 
 static int fan_ready;
 static uint8_t fan_duty;
 static uint32_t fan_pwm_hz, fan_tach_hz, fan_pwm_period, fan_timeouts;
-static uint32_t fan_capture_period, fan_capture_pulse, fan_capture_rpm;
-static TickType_t fan_capture_at;
+static uint32_t fan_capture_period, fan_capture_rpm, fan_extra_edges, fan_quiet_since;
+static volatile uint32_t fan_stamps[FAN_RING];
+static volatile uint32_t fan_stamp_head, fan_stamp_count;
 static fan_metrics_t fan_window;
+
+static void fan_tach_isr(uint_least8_t index)
+{
+    (void)index;
+    fan_stamps[fan_stamp_head] = TimestampP_getNative32();
+    fan_stamp_head = fan_stamp_head + 1u == FAN_RING ? 0u : fan_stamp_head + 1u;
+    if (fan_stamp_count < FAN_RING) { ++fan_stamp_count; }
+}
+
+/* RPM from the stamp ring, robust to glitch edges. D9 matrix (2026-11-27): about one
+ * 10 Hz sample in ten read ~10% high in every scenario, idle included, which the fan's
+ * inertia rules out, so the line carries occasional extra falling edges. A glitch splits
+ * one interval in two but leaves the total span unchanged. The median interval is barely
+ * moved by it, so round(span / median) is the true interval count, and the RPM uses that
+ * count over the exact span. An adaptive "reject edges sooner than 3/4 period" gate was
+ * tried first and locked at 1/3 speed during spin-up: it rejected real edges and never
+ * recovered. This method keeps no state between readings, so it cannot lock. */
+static void fan_tach_compute(uint32_t count, uint32_t head)
+{
+    uint32_t sorted[FAN_RING - 1u];
+    uint32_t first = (head + FAN_RING - count) % FAN_RING;
+    uint32_t intervals = count - 1u;
+    for (uint32_t i = 0; i < intervals; ++i) {
+        uint32_t a = fan_stamps[(first + i) % FAN_RING], b = fan_stamps[(first + i + 1u) % FAN_RING];
+        uint32_t d = b - a, j = i;
+        while (j > 0u && sorted[j - 1u] > d) { sorted[j] = sorted[j - 1u]; --j; }
+        sorted[j] = d;
+    }
+    uint32_t span = fan_stamps[(head + FAN_RING - 1u) % FAN_RING] - fan_stamps[first];
+    /* Even count: the middle pair averages the two poles' slightly different intervals. */
+    uint32_t median = intervals & 1u ? sorted[intervals / 2u]
+                                     : (sorted[intervals / 2u - 1u] + sorted[intervals / 2u]) / 2u;
+    if (!median || !span) { return; }
+    uint32_t n = (span + median / 2u) / median;
+    if (n == 0u) { n = 1u; }
+    fan_capture_period = span / n;
+    fan_capture_rpm = (uint32_t)((uint64_t)n * FAN_STAMP_HZ * 60u / ((uint64_t)span * FAN_TACH_PPR));
+    fan_extra_edges = intervals > n ? intervals - n : 0u;
+}
 
 /* The GPT counter clock is half the CPU clock (SDK PWMTimerWFF3.c, GPTimerWFF3.h: 40 MHz).
  * UNVERIFIED on the bench: PRECFG says its tick source is "the system clock" and the old
@@ -92,7 +143,11 @@ static void fan_tach_start(void)
     /* Channel 0, falling edge, input from the IO controller. hw_gptimer.h: configure INPUT and
      * CCACT while CTL.MODE is DIS, then start the timer. Edge-detection flushes on DIS -> run,
      * so the edge can be set up front without capturing a stale sample. */
-    (void)GPIO_setConfigAndMux(FAN_TACH_PIN, GPIO_CFG_INPUT | GPIO_CFG_IN_NOPULL, FAN_MUX_GPT);
+    /* GPT1 stays configured only so FAN DIAG can still show its registers; the pad is a
+     * GPIO with a falling-edge interrupt (see FAN_STAMP_HZ). */
+    GPIO_setCallback(FAN_TACH_PIN, fan_tach_isr);
+    (void)GPIO_setConfigAndMux(FAN_TACH_PIN, GPIO_CFG_INPUT | GPIO_CFG_IN_NOPULL | GPIO_CFG_IN_INT_FALLING |
+                               GPIO_CFG_INT_ENABLE, GPIO_MUX_GPIO);
     /* OUT0_EN as the SDK driver sets for every active channel (GPTimerWFF3_configureChannels:
      * `regVal |= GPTIMER_C0CFG_OUT0_EN << i`). The header says the capture "sets enabled outputs
      * and RIS.C0CC", so the flag may depend on it. Found by comparing with the SDK, unverified. */
@@ -107,9 +162,9 @@ int fan_tach_pullup(int on)
 {
     if (!fan_ready) { return -1; }
     fan_pullup_on = on ? 1 : 0;
-    /* Re-mux with the new pull so the timer keeps the pad; capture stays configured. */
-    return GPIO_setConfigAndMux(FAN_TACH_PIN, GPIO_CFG_INPUT | (on ? GPIO_CFG_IN_PU : GPIO_CFG_IN_NOPULL),
-                                FAN_MUX_GPT) < 0 ? -1 : 0;
+    /* Reconfigure with the new pull and keep the edge interrupt enabled. */
+    return GPIO_setConfigAndMux(FAN_TACH_PIN, GPIO_CFG_INPUT | (on ? GPIO_CFG_IN_PU : GPIO_CFG_IN_NOPULL) |
+                                GPIO_CFG_IN_INT_FALLING | GPIO_CFG_INT_ENABLE, GPIO_MUX_GPIO) < 0 ? -1 : 0;
 }
 
 void fan_diag(fan_diag_t *out)
@@ -169,25 +224,26 @@ int fan_set_duty(unsigned duty_pct)
 static void fan_status_locked(fan_status_t *out)
 {
     if (fan_ready) {
-        TickType_t now = xTaskGetTickCount();
-        uint32_t flags = HWREG(FAN_TACH_BASE + GPTIMER_O_RIS) & (GPTIMER_RIS_C0CC | GPTIMER_RIS_TGT);
-        if (flags & GPTIMER_RIS_C0CC) {
-            fan_capture_period = HWREG(FAN_TACH_BASE + GPTIMER_O_C0CC);
-            fan_capture_pulse = HWREG(FAN_TACH_BASE + GPTIMER_O_PC0CC);
-            fan_capture_at = now;
-            fan_capture_rpm = fan_capture_period ?
-                (fan_tach_hz * 60u) / fan_capture_period / FAN_TACH_PPR : 0u;
-        } else if ((TickType_t)(now - fan_capture_at) >= pdMS_TO_TICKS(FAN_TACH_TIMEOUT_MS)) {
-            /* STATUS can acknowledge an edge before the sampler reads it. Keep
-             * the last capture until it has aged out instead of reporting a false zero. */
-            fan_capture_period = fan_capture_pulse = fan_capture_rpm = 0;
+        /* Callers hold a critical section, so the ring and its indices are consistent. */
+        uint32_t now = TimestampP_getNative32();
+        uint32_t count = fan_stamp_count, head = fan_stamp_head;
+        const uint32_t timeout = FAN_STAMP_HZ / 1000u * FAN_TACH_TIMEOUT_MS;
+        if (count && now - fan_stamps[(head + FAN_RING - 1u) % FAN_RING] >= timeout) {
+            /* No edge for a whole window: stopped or unplugged. Drop the stale stamps so
+             * the next spin-up is not averaged with them. */
+            fan_stamp_count = count = 0;
+            fan_capture_period = fan_capture_rpm = fan_extra_edges = 0;
+            ++fan_timeouts;
+            fan_quiet_since = now;
+        } else if (!count && now - fan_quiet_since >= timeout) {
+            ++fan_timeouts;
+            fan_quiet_since = now;
         }
-        if (flags & GPTIMER_RIS_TGT) { ++fan_timeouts; }
-        HWREG(FAN_TACH_BASE + GPTIMER_O_ICLR) = flags;
+        if (count >= FAN_MIN_STAMPS) { fan_tach_compute(count, head); }
     }
-    *out = (fan_status_t){.duty_pct = fan_duty, .pwm_hz = fan_pwm_hz, .tick_hz = fan_tach_hz,
-                          .period_ticks = fan_capture_period, .pulse_ticks = fan_capture_pulse,
-                          .rpm = fan_capture_rpm, .timeouts = fan_timeouts};
+    *out = (fan_status_t){.duty_pct = fan_duty, .pwm_hz = fan_pwm_hz, .tick_hz = FAN_STAMP_HZ,
+                          .period_ticks = fan_capture_period, .pulse_ticks = 0u,
+                          .rpm = fan_capture_rpm, .timeouts = fan_timeouts, .glitches = fan_extra_edges};
 }
 
 void fan_status(fan_status_t *out)

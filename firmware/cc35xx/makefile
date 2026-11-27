@@ -106,6 +106,20 @@ endif
 ifeq ($(filter $(CC35_WIFI_BOUNCE_CPU),0 1),)
 $(error CC35_WIFI_BOUNCE_CPU must be 0 or 1)
 endif
+# Benchmark experiments (docs/benchmark-experiments.md). HSM_BLOCKING: SIV verify waits on the
+# HSM interrupt instead of spinning. MEDIA_PRIO: video, LVGL and stream producer run above
+# HTTP/Wi-Fi (priority 2, audio 3) so OTA only gets spare CPU.
+CC35_HSM_BLOCKING ?= 0
+CC35_MEDIA_PRIO ?= 0
+ifneq ($(words $(CC35_HSM_BLOCKING) $(CC35_MEDIA_PRIO)),2)
+$(error CC35_HSM_BLOCKING and CC35_MEDIA_PRIO must be 0 or 1)
+endif
+ifeq ($(filter $(CC35_HSM_BLOCKING),0 1),)
+$(error CC35_HSM_BLOCKING must be 0 or 1)
+endif
+ifeq ($(filter $(CC35_MEDIA_PRIO),0 1),)
+$(error CC35_MEDIA_PRIO must be 0 or 1)
+endif
 ifeq ($(CC35_FLASH_RADIO_TEST),1)
 ifneq ($(CC35_WIFI),1)
 $(error CC35_FLASH_RADIO_TEST=1 requires CC35_WIFI=1)
@@ -157,6 +171,7 @@ CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
     -DCC35_XFLASH=$(CC35_XFLASH) \
     -DCC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK) \
     -DCC35_DMA_TRACE=$(CC35_DMA_TRACE) -DCC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) -DCC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) \
+    -DCC35_HSM_BLOCKING=$(CC35_HSM_BLOCKING) -DCC35_MEDIA_PRIO=$(CC35_MEDIA_PRIO) \
     -include "$(REPO_DIR)/platform/cc35xx/idle.h" \
     -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
     -DSPI_TARGET_CC35=1 -DCC35_WIFI=$(CC35_WIFI) -DCC35_INPUT_BTN_EVENTS=$(CC35_INPUT_BTN_EVENTS) -DLV_PROF=$(LV_PROF) -DLV_TRACE=$(LV_TRACE) -I"$(REPO_DIR)/common" -I"$(REPO_DIR)" -DLV_CONF_PATH=\"$(if $(OTA_LITE_LVGL),firmware/cc35xx/ota_lite/lv_conf_lite.h,config/lv_conf.h)\" \

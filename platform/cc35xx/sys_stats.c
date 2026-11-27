@@ -280,6 +280,7 @@ static void sys_stats_line(void)
     s.late = sys_late; s.dropped = sys_dropped;
     s.underruns = sys_audio_underruns; s.min_ring = sys_audio_min;
     s.over33 = sys_frame_periods.over33; s.periods = sys_frame_periods.count;
+    s.over50 = sys_frame_periods.over50;
     taskEXIT_CRITICAL();
     audio_i2s_stats_t audio; audio_i2s_stats(&audio);
     s.i2s_running = audio.running; s.heap_min = (uint32_t)xPortGetMinimumEverFreeHeapSize();

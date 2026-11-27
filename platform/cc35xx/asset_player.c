@@ -388,8 +388,8 @@ playback_done:
         used = strlen(text);
     }
 #endif
-    snprintf(text + used, sizeof(text) - used, " over33=%lu periods=%lu\r\n",
-        (unsigned long)periods.over33, (unsigned long)periods.count);
+    snprintf(text + used, sizeof(text) - used, " over33=%lu periods=%lu over50=%lu\r\n",
+        (unsigned long)periods.over33, (unsigned long)periods.count, (unsigned long)periods.over50);
     cc35_console_write(text);
     return errors ? -1 : 0;
 }
