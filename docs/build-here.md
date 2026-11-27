@@ -123,3 +123,20 @@ The common-header touch uses the same file as the content check. Changing
 `SYS_FRAME_DROP_US` from 50000 to 50001 changes the loadable ELF bytes.
 Reverting it restores the serial FORCE build's loadable bytes at commit
 `140ea9d`.
+
+**Signed builds on master (Claude, 2026-11-27, same PC, merge `6eef309`):**
+
+| Build or change | Time (s) | Objects | Result |
+|---|---:|---:|---|
+| Product SIV, `-Clean`, signed | 149 | 562 | 0 project warnings. The audit stops on the accepted 64 KiB headroom exception |
+| Product SIV, unchanged | 17 | 0 | Signed image byte-identical (not re-signed) |
+| Touch `platform/cc35xx/fan.c` | 66 | 1 | Unsigned image byte-identical. The signed image differs only in its last 70 bytes |
+| Flip `CC35_HSM_BLOCKING` to 1, then back to 0 | 64 / 66 | 2 / 2 | The image changes, then matches again apart from the signature |
+| Default product after SIV | 96 | 554 | Audit passes |
+| Lite B 0.1.0.0, then unchanged | 131 / 18 | — | Audit passes, 0 project warnings |
+
+Signing isn't deterministic: each run of the Toolbox signer writes a
+different 70-byte signature at the end of `primary_vendor_image.sign.bin`.
+To compare builds, use `primary_vendor_image.unsign.bin` or the loadable
+ELF bytes. Most of the 64–66 s for a one-file change is relink plus
+signing.
