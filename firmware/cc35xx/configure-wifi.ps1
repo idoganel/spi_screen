@@ -60,4 +60,9 @@ scripting.addModule("/ti/drivers/AESCTR").addInstance().$name = "CONFIG_SIV_CTR"
 scripting.addModule("/ti/drivers/AESCMAC").addInstance().$name = "CONFIG_SIV_CMAC";
 '@
 }
-$text | Set-Content -LiteralPath (Join-Path $root "$output/spi_screen.syscfg") -Encoding ASCII
+$path = Join-Path $root "$output/spi_screen.syscfg"
+$text += [Environment]::NewLine
+if (-not (Test-Path -LiteralPath $path) -or [IO.File]::ReadAllText($path) -cne $text) {
+    [IO.File]::WriteAllText("$path.tmp", $text, [Text.Encoding]::ASCII)
+    Move-Item -LiteralPath "$path.tmp" -Destination $path -Force
+}
