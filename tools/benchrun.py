@@ -27,7 +27,7 @@ VIDEO = ('B2', 'T1', 'T2')
 VIDEO_FPS_MIN = 29.7
 LV_SETUP = ('LV RESUME', 'LV PERF 0', 'LV MEM 0', 'LV MODE dtcm8s',
             'LV SCENE fan', 'LV DEMO realistic')
-ERRORS = ('ERROR ', 'ASSET ERROR', 'AUDIO ERROR', 'AUDIO BUSY', 'WIFI FAIL')
+ERRORS = ('ERROR ', 'ASSET ERROR', 'AUDIO ERROR', 'AUDIO BUSY', 'WIFI FAIL', 'TRACE ERROR')
 SAFE_LINES = ('BENCH ', 'SYS ', 'FAN ', 'ASSET ', 'AUDIO ', 'LCD ', 'OTA DATA verify ',
               'LV OK', 'WIFI UP ', 'WIFI DOWN ', 'TRACE OK', *ERRORS)
 
@@ -655,9 +655,12 @@ def write_reports(out, config, runs, failure=None):
         lines.append(f'| {run["scenario"]} | {fmt(run.get("cap_kb_s"))} | {run["run"]} | '
                      f'{fmt(m.get("sys_samples"))} | {second} | {fmt(logger)} | {top_text} | '
                      f'{" / ".join(fmt(w["rssi"]) if w["wifi_up"] else "down" for w in wifi)} |')
-    lines += ['', '## Timeline before gaps over 50 ms', '',
-              'Each row counts events in the 100 ms before a frame completed. Rows in the '
-              'first 100 ms can have partial context.', '']
+    lines += ['', '## Timeline before gaps over 50 ms', '']
+    if config.get('trace') == 0:
+        lines += ['Trace capture skipped because firmware reports `trace=0`.', '']
+    else:
+        lines += ['Each row counts events in the 100 ms before a frame completed. Rows in the '
+                  'first 100 ms can have partial context.', '']
     for run in runs:
         trace = run.get('metrics', run).get('trace')
         if trace is None:
@@ -712,11 +715,13 @@ def write_reports(out, config, runs, failure=None):
     (out / 'report.md').write_text('\n'.join(lines), encoding='utf-8')
 
 
-def cleanup(board):
+def cleanup(board, trace_enabled):
     problems = []
-    for command, prefix in (('TRACE OFF', 'TRACE OK'),
-                            ('FAN 0', 'FAN OK duty=0%'), ('AUDIO STOP', 'AUDIO stopped'),
-                            ('SYS LOG off', 'SYS LOG OK')):
+    commands = [('FAN 0', 'FAN OK duty=0%'), ('AUDIO STOP', 'AUDIO stopped'),
+                ('SYS LOG off', 'SYS LOG OK')]
+    if trace_enabled:
+        commands.insert(0, ('TRACE OFF', 'TRACE OK'))
+    for command, prefix in commands:
         try:
             board.command(command, prefix, timeout=3)
         except (OSError, ValueError, RuntimeError, TimeoutError):
@@ -733,6 +738,10 @@ def session(board, args, sizes, stage_pack, sender=verify):
         board.command('AUDIO STOP', 'AUDIO stopped')
         info = fields(board.command('BENCH INFO', 'BENCH build=')[0], 'BENCH ',
                       ('build', 'variant', 'spi_hz'))
+        # D9b firmware has the timeline but predates the capability field.
+        trace_enabled = info.setdefault('trace', 1)
+        if type(trace_enabled) is not int or trace_enabled not in (0, 1):
+            raise ValueError('invalid BENCH trace field')
         config.update(info)
         config.update({'image_bytes': args.image.stat().st_size if args.image else None,
                        'cpu_hz': 160000000, 'flash_bytes': 4194304, 'psram_bytes': 8388608,
@@ -767,15 +776,17 @@ def session(board, args, sizes, stage_pack, sender=verify):
                     print(f'Running {current}', flush=True)
                     board.events = []
                     stem = f'{name}-{case}-{index}'
-                    trace_path = args.out / f'{stem}-trace.csv'
+                    trace_path = args.out / f'{stem}-trace.csv' if trace_enabled else None
                     try:
                         if name == 'fan-curve':
                             board.origin = board.clock()
                             wifi_start = read_wifi(board, 'start')
                             board.command('SYS RESET', 'SYS RESET OK')
-                            start_trace(board)
+                            if trace_path is not None:
+                                start_trace(board)
                             result = fan_curve(board)
-                            board.command('TRACE OFF', 'TRACE OK')
+                            if trace_path is not None:
+                                board.command('TRACE OFF', 'TRACE OK')
                             result.update(cpu=read_cpu(board), wifi=[wifi_start, read_wifi(board, 'end')],
                                           trace=finish_trace(board, trace_path))
                         else:
@@ -790,7 +801,7 @@ def session(board, args, sizes, stage_pack, sender=verify):
         detail = str(error) or type(error).__name__
         failure = f'{current}: {detail}. Last console lines: ' + ' / '.join(board.tail)
     finally:
-        problems = cleanup(board)
+        problems = cleanup(board, config.get('trace') == 1)
         if problems:
             failure = (failure or current) + '. Cleanup unconfirmed for ' + ', '.join(problems)
         write_reports(args.out, config, runs, failure)

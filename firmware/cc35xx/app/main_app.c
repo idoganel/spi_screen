@@ -139,7 +139,7 @@ static void cc35_app(void *arg)
                 else if (lcd_console_diagnostics(line)) { }
                 else if (fan_console_command(line)) { }
                 else if (!strcmp(line, "BENCH INFO")) {
-                    snprintf(banner, sizeof(banner), "BENCH build=%s variant=%s spi_hz=%lu hsm=%s prio=%s\r\n",
+                    snprintf(banner, sizeof(banner), "BENCH build=%s variant=%s spi_hz=%lu hsm=%s prio=%s trace=%u\r\n",
                              CC35_BUILD_ID,
 #if CC35_SIV_OTA
                              "product-siv",
@@ -148,7 +148,7 @@ static void cc35_app(void *arg)
 #endif
                              (unsigned long)st7789_actual_hz(),
                              CC35_HSM_BLOCKING ? "blocking" : "polling",
-                             CC35_MEDIA_PRIO ? "media" : "shared");
+                             CC35_MEDIA_PRIO ? "media" : "shared", (unsigned)CC35_BENCH_TRACE);
                     cc35_console_write(banner);
                 }
 #if CC35_SIV_OTA

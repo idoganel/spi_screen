@@ -391,7 +391,8 @@ python -B tools/assetpack.py build build/real-clip.bin --video real_clip C:/path
 FFmpeg seeks to 12.5 s before encoding and takes up to five seconds.
 Without `--no-audio`, extraction seeks to the same time on the source
 audio. For the default Wi-Fi + X2 product, keep the complete pack at
-or below **6,481,856 B**. The encoder prints its size. Shorten the
+or below **7,007,104 B** (**6,482,816 B** with the benchmark timeline).
+The encoder prints its size. Shorten the
 selection if it exceeds the board's `ASSET LIST` capacity. Use
 `--pack build/real-clip.bin --clip real_clip` with the benchmark.
 
@@ -940,13 +941,14 @@ Each source keeps its own byte budget; the format does not know about them:
 |---|---:|---|
 | Built-in (app slot, `ASSET_PACK`) | what fits the signed image (headroom audit >= 64 KiB) | `embed_assets.py`, link, `fw_audit.py` |
 | Internal store (P2) | 1,310,656 | `ASSET SAVE` |
-| PSRAM, Wi-Fi + X2 (default) | **6,481,856** | `ASSET LOAD`, `POST /pack` |
-| PSRAM, `CC35_WIFI=0` with X2 | 6,809,536 | `ASSET LOAD` |
-| PSRAM, `CC35_XFLASH=0` | 7,530,432 with Wi-Fi, 7,858,112 without it | `ASSET LOAD`, `POST /pack` with Wi-Fi |
+| PSRAM, Wi-Fi + X2 (default) | **7,007,104** | `ASSET LOAD`, `POST /pack` |
+| PSRAM, `CC35_WIFI=0` with X2 | 7,334,784 | `ASSET LOAD` |
+| PSRAM, `CC35_XFLASH=0` | 8,055,680 with Wi-Fi, 8,383,360 without it | `ASSET LOAD`, `POST /pack` with Wi-Fi |
 | External flash (X2) | 16,773,120 (device 16 MiB - 4 KiB) | `ASSET LOAD ... xflash`, `tools/packload.py --dest xflash` |
 
-X2 reserves 1,048,576 B for its streaming ring and D9b reserves 526,336 B
-for benchmark metrics. `ASSET LIST` prints the running build's
+X2 reserves 1,048,576 B for its streaming ring. The capacities above include
+1,088 B for the per-play histogram. `CC35_BENCH_TRACE=1` reduces each PSRAM
+capacity by 524,288 B for the timeline. `ASSET LIST` prints the running build's
 `capacity=` and `ring_bytes=`. A part larger than 16 MiB
 (`XF INFO limited=1`) is capped at its first 16 MiB.
 

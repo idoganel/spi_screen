@@ -121,8 +121,6 @@ SECTIONS
 #if CC35_WIFI
 #ifdef CC35_OTA_LITE_VENDOR_KIB
     .lite_rtos_heap : { *(.bss.ucHeap) } > DRAM, ALIGN(32)
-#else
-    .externalRAM.rtos_heap : { *(.bss.ucHeap) } > 0x607b0000, ALIGN(32), RUN_SIZE(sys_psram_heap_size)
 #endif
     .wifi_ram : {
         wifi*.obj(.bss* .data* .COMMON*)
@@ -178,29 +176,19 @@ SECTIONS
      * runtime touches them (tools/fw_audit.py checks the map). The 64-byte header
      * comes first, the pack follows it. */
 #ifndef CC35_OTA_LITE_VENDOR_KIB
-    .psram_boot_scratch : { . += 4096; } > 0x60000000, type = NOLOAD, RUN_SIZE(sys_psram_scratch_size)
-    .asset_psram_hdr : {} > 0x60001000, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_header_size)
-    .asset_psram : {} > 0x60001040, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_pack_size)
-#if CC35_XFLASH && CC35_WIFI
-    .bench_psram : {} > 0x6062f800, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_bench_size)
-#elif CC35_XFLASH
-    .bench_psram : {} > 0x6067f800, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_bench_size)
-#elif CC35_WIFI
-    .bench_psram : {} > 0x6072f800, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_bench_size)
-#else
-    .bench_psram : {} > 0x6077f800, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_bench_size)
-#endif
+    GROUP {
+        .psram_boot_scratch : { . += 4096; } type = NOLOAD, RUN_SIZE(sys_psram_scratch_size)
+        .asset_psram_hdr : {} type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_header_size)
+        .asset_psram : {} type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_pack_size)
+        .bench_psram : {} type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_bench_size)
 #if CC35_XFLASH
-    /* X2: 8 frame slots of 128 KiB for streaming playback from the external flash, the top
-     * 1 MiB of the pack region (right below the RTOS heap with Wi-Fi). NOINIT like the pack:
-     * nothing clears or copies into it at boot, and nothing retains it across a reset. The
-     * pack array in asset_player.c is that much smaller (ASSET_PSRAM_CAPACITY). */
+        /* The X2 slots stay below the heap, with no boot copy or clear. */
+        .asset_ring : {} type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_ring_size)
+#endif
 #if CC35_WIFI
-    .asset_ring : {} > 0x606b0000, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_ring_size)
-#else
-    .asset_ring : {} > 0x60700000, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_ring_size)
+        .externalRAM.rtos_heap : { *(.bss.ucHeap) } ALIGN(32), RUN_SIZE(sys_psram_heap_size)
 #endif
-#endif
+    } > PSRAM
 #endif
     .externalRAM : > PSRAM
     .externalRAM.bss : > PSRAM

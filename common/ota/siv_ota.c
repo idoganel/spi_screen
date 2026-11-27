@@ -76,15 +76,17 @@ const char *siv_ota_feed(siv_ota_stream *s, const siv_backend *backend,
                 return siv_ota_end(s, reason);
             }
         } else {
-#if !CC35_OTA_LITE
+#if CC35_BENCH_TRACE && !CC35_OTA_LITE
             if (s->observe_chunk) { s->observe_chunk(0, (uint32_t)payload); }
 #endif
             uint32_t start = now_us();
             const char *reason = siv_update_chunk(&s->update, s->update.next, s->tag, s->data, payload);
             uint32_t elapsed = now_us() - start;
             s->crypto_us += elapsed;
-#if !CC35_OTA_LITE
+#if CC35_BENCH_TRACE && !CC35_OTA_LITE
             if (s->observe_chunk) { s->observe_chunk(1, elapsed); }
+#endif
+#if !CC35_OTA_LITE
             s->stalls += elapsed > SIV_OTA_STALL_US;
 #endif
             if (elapsed > s->slowest_us) {

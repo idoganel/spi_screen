@@ -10,9 +10,11 @@
 #include <task.h>
 #include <queue.h>
 #include <ti/drivers/dpl/HwiP.h>
+#if CC35_BENCH_TRACE
 #include <ti/devices/cc35xx/inc/hw_memmap.h>
 #include <ti/devices/cc35xx/inc/hw_rtc.h>
 #include <ti/devices/cc35xx/inc/hw_types.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -44,12 +46,18 @@ static sys_periods_t sys_frame_periods;
 static TickType_t sys_fan_at;
 #define SYS_TIMELINE_ITEMS 65536U
 static struct {
+#if CC35_BENCH_TRACE
     uint64_t records[SYS_TIMELINE_ITEMS];
-    union { sys_gaps_t stats; uint8_t reserve[2048]; } gaps;
+#endif
+    union { sys_gaps_t stats; uint8_t reserve[ASSET_PSRAM_GAPS_RESERVE]; } gaps;
 } sys_bench __attribute__((section(".bench_psram"), aligned(32)));
-_Static_assert(sizeof(sys_bench) == ASSET_PSRAM_BENCH_RESERVE, "D9b PSRAM reservation");
-static uint32_t sys_timeline_written, sys_timeline_enabled;
+_Static_assert(((sizeof(sys_gaps_t) + 31u) & ~31u) == ASSET_PSRAM_GAPS_RESERVE,
+               "Histogram reservation is rounded to 32 bytes");
+_Static_assert(sizeof(sys_bench) == ASSET_PSRAM_BENCH_RESERVE, "Benchmark PSRAM reservation");
 static uint32_t sys_play_start, sys_play_end;
+
+#if CC35_BENCH_TRACE
+static uint32_t sys_timeline_written, sys_timeline_enabled;
 
 /* Call with IRQs masked so task and I2S callback producers share one order. */
 static void sys_timeline_store(unsigned type, uint32_t value)
@@ -69,6 +77,7 @@ void sys_timeline_event(unsigned type, uint32_t value)
     sys_timeline_store(type, value);
     HwiP_restore(key);
 }
+#endif
 
 static uint32_t sys_stats_elapsed_ms(void)
 {
@@ -103,6 +112,7 @@ void sys_stats_play_format(char *out, size_t capacity)
         (unsigned long)sys_play_start, (unsigned long)sys_play_end);
 }
 
+#if CC35_BENCH_TRACE
 static size_t sys_timeline_varint(uint8_t *out, uint32_t value)
 {
     size_t n = 0;
@@ -159,10 +169,12 @@ static void sys_timeline_dump(uint32_t written)
     }
     cc35_console_write("TRACE END\r\n");
 }
+#endif
 
 int sys_timeline_command(const char *line)
 {
     if (strncmp(line, "TRACE", 5) || (line[5] && line[5] != ' ')) { return 0; }
+#if CC35_BENCH_TRACE
     enum { off, on, reset, dump };
     const char *const commands[] = {"OFF", "ON", "RESET", "DUMP"};
     const char *arg = line + 5 + (line[5] == ' ');
@@ -179,6 +191,9 @@ int sys_timeline_command(const char *line)
     HwiP_restore(key);
     if (action == dump) { sys_timeline_dump(written); }
     else { cc35_console_write("TRACE OK\r\n"); }
+#else
+    cc35_console_write("TRACE ERROR disabled\r\n");
+#endif
     return 1;
 }
 
@@ -228,7 +243,9 @@ void sys_stats_video(uint32_t frame_us, uint32_t decode_us, uint32_t late, uint3
                      uint32_t period_us)
 {
     uintptr_t key = HwiP_disable();
+#if CC35_BENCH_TRACE
     sys_timeline_store(late ? SYS_TIMELINE_LATE_FRAME : SYS_TIMELINE_FRAME, period_us);
+#endif
     sys_hist_add(&sys_video_hist, frame_us); sys_hist_add(&sys_decode_hist, decode_us);
     sys_late += late; sys_dropped += dropped;
     if (period_us) { sys_period_add(&sys_frame_periods, period_us); }
@@ -270,14 +287,18 @@ void sys_stats_http(uint32_t bytes)
 {
     uintptr_t key = HwiP_disable();
     sys_http_bytes += bytes;
+#if CC35_BENCH_TRACE
     sys_timeline_store(SYS_TIMELINE_HTTP, bytes);
+#endif
     HwiP_restore(key);
 }
 void sys_stats_audio(uint32_t underruns, uint32_t fill)
 {
     uintptr_t key = HwiP_disable();
     sys_audio_underruns += underruns;
+#if CC35_BENCH_TRACE
     if (underruns) { sys_timeline_store(SYS_TIMELINE_AUDIO, underruns); }
+#endif
     if (fill < sys_audio_min) { sys_audio_min = fill; }
     HwiP_restore(key);
 }

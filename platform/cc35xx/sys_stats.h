@@ -15,7 +15,6 @@ void sys_stats_health(sys_stats_health_t *out);
 #define sys_stats_spi_error() ((void)0)
 #define sys_stats_http(bytes) ((void)(bytes))
 #define sys_stats_audio(underruns, fill) ((void)0)
-#define sys_timeline_event(type, value) ((void)0)
 #else
 void sys_stats_refresh(uint32_t us, uint32_t now_us);
 void sys_stats_refresh_pause(void);
@@ -30,8 +29,12 @@ void sys_stats_audio(uint32_t underruns, uint32_t fill);
 void sys_stats_play_begin(void);
 void sys_stats_play_end(void);
 void sys_stats_play_format(char *out, size_t capacity);
-void sys_timeline_event(unsigned type, uint32_t value);
 int sys_timeline_command(const char *line);
+#endif
+#if CC35_BENCH_TRACE && !CC35_OTA_LITE
+void sys_timeline_event(unsigned type, uint32_t value);
+#else
+#define sys_timeline_event(type, value) ((void)0)
 #endif
 enum {
     SYS_TIMELINE_FRAME, SYS_TIMELINE_LATE_FRAME, SYS_TIMELINE_VERIFY_START,

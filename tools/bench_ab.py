@@ -34,7 +34,8 @@ def variant(value):
     settings = dict(part.split('=', 1) for part in parts)
     if len(settings) != len(parts) or settings.get('CC35_OTA_LITE', '0') != '0':
         raise argparse.ArgumentTypeError('use unique assignments for a product variant')
-    for flag in FLAGS:
+    settings.setdefault('CC35_BENCH_TRACE', settings.get('CC35_SIV_OTA', '0'))
+    for flag in (*FLAGS, 'CC35_BENCH_TRACE'):
         settings.setdefault(flag, '0')
         if settings[flag] not in ('0', '1'):
             raise argparse.ArgumentTypeError(f'{flag} must be 0 or 1')
@@ -45,7 +46,8 @@ def variant(value):
 def expected_info(settings):
     return {'variant': 'product-siv' if settings['CC35_SIV_OTA'] == '1' else 'product',
             'hsm': 'blocking' if settings['CC35_HSM_BLOCKING'] == '1' else 'polling',
-            'prio': 'media' if settings['CC35_MEDIA_PRIO'] == '1' else 'shared'}
+            'prio': 'media' if settings['CC35_MEDIA_PRIO'] == '1' else 'shared',
+            'trace': int(settings['CC35_BENCH_TRACE'])}
 
 
 def accepted_build(result, settings):
@@ -66,7 +68,7 @@ def console_info(port_name, boot_timeout):
             with serial.Serial(port_name, 115200, timeout=0.05, write_timeout=3) as port:
                 board = benchrun.Board(port)
                 line, _ = board.command('BENCH INFO', 'BENCH build=', timeout=3)
-                return benchrun.fields(line, 'BENCH ', ('build', 'variant', 'hsm', 'prio'))
+                return benchrun.fields(line, 'BENCH ', ('build', 'variant', 'hsm', 'prio', 'trace'))
         except (OSError, RuntimeError, TimeoutError):
             time.sleep(1)
     raise RuntimeError('board did not answer BENCH INFO')
@@ -98,6 +100,8 @@ def run_step(args, bench_options, number, name, settings):
                                     '--out', str(out), *bench_options])
     expected = expected_info(settings)
     print(f'Step {number} {name}', flush=True)
+    if not expected['trace']:
+        print('Trace capture skipped for trace=0.', flush=True)
     if args.dry_run:
         for command in (build, flash):
             print(subprocess.list2cmdline(command))

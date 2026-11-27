@@ -85,6 +85,15 @@ Use `-Clean` for a cold build, to check reproducibility, or after replacing
 tools or headers in place while preserving their timestamps. Routine source,
 header and flag changes need no clean.
 
+### Benchmark timeline
+
+`CC35_BENCH_TRACE` takes `0` or `1` and defaults to `CC35_SIV_OTA`.
+Enable the timeline on the default product with `-MakeVariables CC35_BENCH_TRACE=1`.
+Disable it on the SIV product with `-MakeVariables "CC35_SIV_OTA=1 CC35_BENCH_TRACE=0"`.
+Product `BENCH INFO` reports the resulting capability. Per-play gap statistics
+are available either way. Lite omits the product timeline. Use `-Unsigned`
+for an offline link and PSRAM placement audit.
+
 ### BLD1 measurements
 
 Measured on the Core i7-14700K review PC with 28 logical CPUs, CCS GNU Make

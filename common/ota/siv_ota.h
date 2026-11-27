@@ -22,8 +22,10 @@ typedef struct {
     const siv_fwu *fwu;
 #else
     uint32_t stalls;
+#if CC35_BENCH_TRACE
     /* Optional observer: start at a complete input chunk (bytes), end after verification (us). */
     void (*observe_chunk)(int end, uint32_t value);
+#endif
 #endif
 } siv_ota_stream;
 

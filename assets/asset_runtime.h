@@ -20,8 +20,15 @@
 #else
 #define ASSET_PSRAM_RING_RESERVE 0U
 #endif
-/* D9b: CPU-only timeline and frame histogram between the pack and X2 ring/heap. */
-#define ASSET_PSRAM_BENCH_RESERVE (512U * 1024U + 2048U)
+/* Keep the CPU-only histogram in PSRAM to preserve internal RAM headroom.
+ * Its 1072 bytes on CC35xx round up to the next 32-byte section boundary. */
+#define ASSET_PSRAM_GAPS_RESERVE 1088U
+#if defined(CC35_BENCH_TRACE) && CC35_BENCH_TRACE
+#define ASSET_PSRAM_TRACE_RESERVE (512U * 1024U)
+#else
+#define ASSET_PSRAM_TRACE_RESERVE 0U
+#endif
+#define ASSET_PSRAM_BENCH_RESERVE (ASSET_PSRAM_GAPS_RESERVE + ASSET_PSRAM_TRACE_RESERVE)
 #if defined(CC35_WIFI) && CC35_WIFI
 #define ASSET_PSRAM_HEAP_RESERVE 327680U
 #else
