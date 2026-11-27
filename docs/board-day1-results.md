@@ -193,3 +193,33 @@ Image `CC35_SIV_OTA=1`, signed 1,744,720 B (3,920 B under the 64 KiB headroom fl
 | sweep | 125 | 124 | 14,011 | 3,560 | 25.1 ms | 46.6 fps (sweep baseline about 56.7) |
 
 Crypto is about 9-10 ms per 4 KiB chunk here (3.5 ms in the standalone demo's bench): the HSM path, not Wi-Fi, limits the uncapped rate. The cap is accurate (246/250, 124/125). Verify only: no flash writes yet, so the erase/write effect on audio is still open (O1b2).
+
+## Day 2: O1b2, firmware update over Wi-Fi on the lite image (2026-11-27)
+
+Lite variant B (`CC35_OTA_LITE=1 CC35_SIV_OTA=1`), signed 1,331,832 B, O1b layout (vendor slots 1,556,480 B), images built in the O1b2 worktree from the merged source. Erase and programming with the staged Toolbox (`scripts/flash-ota-lite.ps1`, absolute settings paths). Network `Tira`, RSSI -20 dBm. Containers 4 KiB chunks, 1,337,112 B (326 chunks). Raw output `build/o1b2-install-cap*.txt`.
+
+| Check | Result |
+|---|---|
+| Boot 0.1.0.0 | `SYS VERSION 0.1.0.0`, LCD status screen |
+| `WIFI SAVE`, reboot | `WIFI PROFILE saved`, `WIFI joining saved profile`, `WIFI UP` 7 s after boot |
+| Fuse baseline (`build/o1b2-fuses-before.txt`) | 231 table lines, every rollback counter 0 |
+| `--status` | slot 1 `UPDATED` running 0.1.0.0, slot 2 `FAILED`, `no_trial` |
+
+| Cap KB/s | ms total | Erase (`ms_start`) | Data KB/s | Max write | Audio (`AUDIO TONE 1000 60000`) |
+|---:|---:|---:|---:|---:|---|
+| none | 14,686 | 9,763 | 270 | 32,880 µs | **underruns 1**, min_ring 1, resumed after the erase |
+| 250 | 15,675 | 9,777 | 225 | 34,089 µs | underruns 0, min_ring 2 |
+| 125 | 20,475 | 9,767 | 124 | 25,066 µs | underruns 0, min_ring 2 |
+
+(An earlier uncapped run without tone: 14,211 ms, data 298 KB/s, max write 25,222 µs.) Status during each run: `erasing` about 10 s, then `writing n%`, then `staged`. Every install ended with slot 2 `STAGED`.
+
+| Check | Result |
+|---|---|
+| `--reboot` after install | `OTA TRIAL version=0.2.0.0`, saved-profile rejoin, slot 2 `TRIAL` running, `accept=true` |
+| `--reject`, `--reboot` (twice) | back to 0.1.0.0, slot 2 `FAILED` (reusable) |
+| `--accept`, `--reboot` | slot 2 `UPDATED` primary running 0.2.0.0, slot 1 `FAILED` |
+| Fuses after accept (`build/o1b2-fuses-after.txt`) | **231 lines identical** to the baseline |
+| 0.3.0.0 into slot 1 (cap 250), reboot, reject, reboot | slot 1 `TRIAL` → `FAILED`; 0.2.0.0 primary again |
+| Container with chunk 5 `C` flipped | `reason=tag` after 5 chunks, slot 1 cleaned to `READY`, nothing staged |
+
+Meaning: Wi-Fi OTA works end to end on 4 MB. Throttling to 250 KB/s (2 Mbit/s, twice the 1 Mbit/s requirement) keeps audio clean; uncapped writes underran once. Not run: power cycle of the committed image, Wi-Fi drop mid-transfer, the remaining negative cases. Board left on lite 0.2.0.0 (slot 2 primary, slot 1 `READY`), Wi-Fi profile saved.
