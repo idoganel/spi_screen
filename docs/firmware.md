@@ -1,5 +1,13 @@
 # F2/F2b firmware: built, host-measured; board confirmation pending
 
+## Product asset-pack LZ4
+
+Product playback defaults to the custom block decoder (`CC35_LZ4_FAST=2`).
+Use `CC35_LZ4_FAST=0` for the bundled baseline or `CC35_LZ4_FAST=1` for the
+bundled codec built at `-O2`. Check the effective value with `BENCH INFO`
+(`lz4_fast=`). The lite firmware has no asset-pack LZ4 decoder. The Windows
+simulator and asset encoder use the bundled codec.
+
 ## X2: video packs on the external flash, UART upload and streaming playback
 
 Offline implementation (host tests, both firmware variants build with 0 warnings and pass

@@ -19,8 +19,8 @@ POWERSHELL = ('powershell', '-ExecutionPolicy', 'Bypass', '-File')
 FLAGS = ('CC35_SIV_OTA', 'CC35_HSM_BLOCKING', 'CC35_MEDIA_PRIO')
 VIDEO_FLAGS = {
     'CC35_VIDEO_PROFILE': ('0', '1'),
-    'CC35_LZ4_FAST': ('0', '1', '2'),
-    'CC35_VIDEO_PREFETCH': ('0', 'cpu', 'udma'),
+    'CC35_LZ4_FAST': ('2', '0', '1'),
+    'CC35_VIDEO_PREFETCH': ('0', 'cpu'),
     'CC35_VIDEO_XFER': ('host8', 'host16dmem', 'hdr32'),
 }
 

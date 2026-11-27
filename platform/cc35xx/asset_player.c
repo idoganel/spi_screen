@@ -375,6 +375,14 @@ int asset_player_video_command(const char *line)
 }
 #endif
 
+static void asset_player_frame_stats(uint32_t frames, uint32_t *completion, uint32_t now,
+                                     uint32_t work, uint32_t decode, unsigned late)
+{
+    uint32_t period = frames > 1 ? prof_cycles_to_us(now - *completion) : 0u;
+    sys_stats_video(prof_cycles_to_us(work), prof_cycles_to_us(decode), late, 0, period);
+    *completion = now;
+}
+
 static int asset_player_play(const char *id, uint32_t loops)
 {
     asset_entry_t e;
@@ -474,13 +482,16 @@ static int asset_player_play(const char *id, uint32_t loops)
             uint32_t now = prof_cycles();
             clock += (uint32_t)(now - previous); previous = now;
             uint64_t deadline = asset_frame_deadline(frames, e.fps_num, e.fps_den);
-            uint32_t period = frames > 1 ? prof_cycles_to_us(now - completion) : 0u;
-            sys_stats_video(prof_cycles_to_us(now - frame_start),
-                prof_cycles_to_us(stats.decode), asset_player_us(clock) > deadline, 0, period);
-            completion = now;
-            if (asset_player_us(clock) > deadline) { ++late; }
-            while (asset_player_us(clock) < deadline) {
-                uint64_t remaining = deadline - asset_player_us(clock);
+            uint64_t elapsed = asset_player_us(clock);
+            uint32_t work = now - frame_start;
+            unsigned frame_late = elapsed > deadline;
+            late += frame_late;
+            int presented = asset_frame_presented(stats.sent, elapsed, deadline);
+            if (presented) {
+                asset_player_frame_stats(frames, &completion, now, work, stats.decode, frame_late);
+            }
+            while (elapsed < deadline) {
+                uint64_t remaining = deadline - elapsed;
                 if (remaining > 2000) {
 #if CC35_VIDEO_PROFILE
                     uint32_t sleep_start = prof_cycles();
@@ -491,6 +502,10 @@ static int asset_player_play(const char *id, uint32_t loops)
 #endif
                 }
                 now = prof_cycles(); clock += (uint32_t)(now - previous); previous = now;
+                elapsed = asset_player_us(clock);
+            }
+            if (!presented) {
+                asset_player_frame_stats(frames, &completion, now, work, stats.decode, frame_late);
             }
 #if CC35_VIDEO_PROFILE
             video_profile_record(stats.profile);

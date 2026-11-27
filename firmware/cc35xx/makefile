@@ -159,7 +159,11 @@ export CCS_HOST_OS := win32
 # for third_party/lvgl objects only. Flash has ample room (see docs/firmware.md).
 LVGL_OPT ?= -Oz
 CC35_VIDEO_PROFILE ?= 0
+ifeq ($(CC35_OTA_LITE),1)
 CC35_LZ4_FAST ?= 0
+else
+CC35_LZ4_FAST ?= 2
+endif
 CC35_VIDEO_PREFETCH ?= 0
 CC35_VIDEO_XFER ?= host8
 ifneq ($(words $(CC35_VIDEO_PROFILE) $(CC35_LZ4_FAST) $(CC35_VIDEO_PREFETCH) $(CC35_VIDEO_XFER)),4)
@@ -169,15 +173,18 @@ ifeq ($(filter 0 1,$(CC35_VIDEO_PROFILE)),)
 $(error CC35_VIDEO_PROFILE must be 0 or 1)
 endif
 ifeq ($(filter 0 1 2,$(CC35_LZ4_FAST)),)
-$(error CC35_LZ4_FAST must be 0, 1 (LVGL -O2) or 2 (custom -O2))
+$(error CC35_LZ4_FAST must be 0, 1 (LVGL -O2) or 2 (custom))
 endif
 ifeq ($(filter 0 cpu udma,$(CC35_VIDEO_PREFETCH)),)
-$(error CC35_VIDEO_PREFETCH must be 0, cpu or udma)
+$(error CC35_VIDEO_PREFETCH must be 0 or cpu)
+endif
+ifeq ($(CC35_VIDEO_PREFETCH),udma)
+$(error CC35_VIDEO_PREFETCH=udma rejected by the firmware audit: Insufficient DMEM static margin)
 endif
 ifeq ($(filter host8 host16dmem hdr32,$(CC35_VIDEO_XFER)),)
 $(error CC35_VIDEO_XFER must be host8, host16dmem or hdr32)
 endif
-VIDEO_PREFETCH := $(if $(filter cpu,$(CC35_VIDEO_PREFETCH)),1,$(if $(filter udma,$(CC35_VIDEO_PREFETCH)),2,0))
+VIDEO_PREFETCH := $(if $(filter cpu,$(CC35_VIDEO_PREFETCH)),1,0)
 VIDEO_XFER := $(if $(filter host16dmem,$(CC35_VIDEO_XFER)),1,$(if $(filter hdr32,$(CC35_VIDEO_XFER)),2,0))
 LV_PROF ?= 0
 LV_TRACE ?= 0
@@ -316,6 +323,9 @@ ifneq ($(FW_UNSIGNED),1)
 	$(MAKE) -f "$(FW_DIR)/makefile" images
 endif
 configure:
+ifeq ($(CC35_VIDEO_XFER),host16dmem)
+	@echo WARNING: host16dmem: panel shows only the first frame on board #2X, 2026-11-28, not usable
+endif
 	@echo CC35_XFLASH=$(CC35_XFLASH)
 	@echo CC35_BENCH_TRACE=$(CC35_BENCH_TRACE)
 	@echo CC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK)
@@ -347,7 +357,7 @@ source_cflags = $(if $(filter $(1),$(ID_SOURCES)),$(BUILD_ID_FLAG)) \
     $(if $(filter $(BUILD_DIR)/ota_sdk/AESCMACXXF3.c,$(1)),$(SIV_CMAC_CFLAGS)) \
     $(if $(findstring /third_party/lvgl/,$(1)),-w $(LVGL_OPT)) \
     $(if $(and $(filter 1,$(CC35_LZ4_FAST)),$(filter %/libs/lz4/lz4.c,$(1))),-O2) \
-    $(if $(and $(filter 2,$(CC35_LZ4_FAST)),$(filter %/asset_lz4.c,$(1))),-O2 -munaligned-access) \
+    $(if $(filter %/asset_lz4.c,$(1)),-munaligned-access) \
     $(if $(filter hif.c,$(notdir $(1))),-Wno-unknown-pragmas -DXMEMWFF3_read=wifi_xmem_read -DXMEMWFF3_write=wifi_xmem_write -DHIFRead=wifi_hif_read -DHIFWrite=wifi_hif_write) \
     $(if $(filter ti_drivers_config.c,$(notdir $(1))),-fno-common)
 # main_app reports a reproducible source timestamp alongside its commit ID.
