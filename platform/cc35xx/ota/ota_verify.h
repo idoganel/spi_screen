@@ -3,7 +3,24 @@
 
 #include "asset_http.h"
 
+#if CC35_OTA_LITE
+#include "siv_ota.h"
+#define OTA_JSON_BYTES 448u
+#define OTA_STATUS_BYTES 1152u
+
+typedef struct {
+    const char *phase, *reason;
+    uint32_t percent, kb_s;
+} ota_lite_progress;
+
+void ota_verify_boot(void);
+void ota_verify_progress(ota_lite_progress *progress);
+void ota_verify_status(char out[OTA_STATUS_BYTES]);
+int ota_verify_control(siv_ota_route route, char out[OTA_JSON_BYTES]);
+void ota_verify_reboot(void);
+#else
 #define OTA_JSON_BYTES 280u
+#endif
 
 int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
                     size_t offset, size_t count, char out[OTA_JSON_BYTES]);

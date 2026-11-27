@@ -17,9 +17,27 @@ typedef struct {
     uint64_t crypto_us;
     size_t used;
     const char *error;
+#if CC35_OTA_LITE
+    const siv_fwu *fwu;
+#endif
 } siv_ota_stream;
 
 void siv_ota_begin(siv_ota_stream *stream, uint32_t length);
+#if CC35_OTA_LITE
+#define SIV_OTA_LITE_IMAGE_MAX (0x17c000u - 4096u + 20u)
+#define SIV_OTA_LITE_BODY_MAX (SIV_HEADER_BYTES + SIV_OTA_LITE_IMAGE_MAX + \
+    SIV_BLOCK * ((SIV_OTA_LITE_IMAGE_MAX + SIV_OTA_CHUNK - 1u) / SIV_OTA_CHUNK))
+
+typedef enum {
+    OTA_ROUTE_VERIFY, OTA_ROUTE_INSTALL, OTA_ROUTE_STATUS,
+    OTA_ROUTE_ACCEPT, OTA_ROUTE_REJECT, OTA_ROUTE_REBOOT
+} siv_ota_route;
+typedef enum {
+    OTA_IDLE, OTA_TRANSFER, OTA_STAGED, OTA_PENDING, OTA_TRIAL
+} siv_ota_state;
+
+const char *siv_ota_route_guard(siv_ota_route route, siv_ota_state state);
+#endif
 const char *siv_ota_feed(siv_ota_stream *stream, const siv_backend *backend,
                          const void *input, size_t size, uint32_t (*now_us)(void));
 const char *siv_ota_end(siv_ota_stream *stream, const char *reason);

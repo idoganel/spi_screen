@@ -40,6 +40,69 @@ installation, and FWU or fuse operations. A valid container can be replayed,
 and anyone with the public key can generate one. See the ordered board test
 for throughput, display FPS, LCD timeouts and I2S underruns. [O1a board handoff](tasks/O1a-board-handoff.md)
 
+## Wi-Fi installation in the lite image
+
+Build with `CC35_OTA_LITE=1 CC35_SIV_OTA=1 OTA_LITE_VARIANT=B` and a
+major-zero `VERSION`. The combined build uses the demo's FWU adapter and
+the same SIV2 engine as UART. The product build with only `CC35_SIV_OTA=1`
+continues to verify. Variant B updates the version, Wi-Fi/IP, OTA state and
+progress display up to four times a second.
+
+| Request | Result |
+|---|---|
+| `POST /ota/verify[?rate=KB/s]` | Authenticate a 4 KiB-chunk SIV2 stream, without invoking FWU |
+| `POST /ota/install[?rate=KB/s]` | Authenticate and write the inactive slot, then return `staged:true` |
+| `GET /ota/status` | Inspect both physical slots, running slot, trial and accept eligibility, progress, rate cap and last result |
+| `POST /ota/accept` | Allow the running trial to become primary on OTA reboot, provided the previous primary has the same major |
+| `POST /ota/reject` | Schedule rollback of the running trial on OTA reboot |
+| `POST /ota/reboot` | Apply a staged install or a pending accept/reject, replying HTTP 202 before reset |
+
+Run `python -B tools/siv_push.py <IPv4> <image.siv> --install --rate 125`.
+The corresponding controls are `--status`, `--accept`, `--reject` and
+`--reboot` with the IPv4 address alone. Use `OTA STATUS`, `OTA ACCEPT`,
+`OTA REJECT`, `OTA REBOOT` and `OTA RATE [KB/s]` on UART. A busy
+transfer or pending reboot yields HTTP 409 for conflicting requests.
+Status stays readable while a transfer runs. A trial never auto-accepts.
+The Python uploader uses a 120-second socket timeout, including during
+the erase stall. The board starts its next 10-second read-idle interval
+after the erase returns. The board-side token bucket paces the body reads.
+
+The signed-file budget is 1,552,404 B. The installer checks file extent,
+chunk size, slot capacity, current major and strictly newer version
+before transfer-time PSA calls. It checks the manifest after the first
+authenticated tag and authenticates each record in the same DMEM
+workspace before handing plaintext to PSA. It finishes and stages only
+after the final authenticated record and exact body length. A transfer
+interruption triggers cancel/clean after start. If a peer disconnects
+during erase, the worker checks link and socket state before the first
+write, and also checks the remaining stream and connection before
+staging. TCP can expose buffered bytes before a queued close.
+
+The SDK's `psa_fwu_clean` erases an unprepared slot as part of the
+adapter's start sequence. Audio drains before the sequence, preserving
+the tone source and playback position, and resumes before data writes.
+The same pause covers cleanup erases. `ms_start` includes the erase,
+`max_write_us` is the RTC elapsed time of the longest PSA write call
+and bounds the interrupt-masked portion, and `data_kb_s` excludes
+`ms_start`. `slowest_chunk_us` includes that chunk's FWU work.
+The two saved-profile sectors at `0x0db000..0x0dcfff` lie outside both
+vendor slot erase ranges. Boot reads the same profile whether slot 1 or
+2 is running. The layout audit checks both slot ranges and the profile
+partition. [Flash geometry](memory-map.md#o1b-lite-ota-on-4-mib)
+
+| Metric | Offline evidence | Board #2X |
+|---|---|---|
+| Signed variant B, all three versions | 1,331,832 B each with 220,572 B slot headroom | board pending |
+| Verified-write order and complete-body staging | Fake FWU and 1,000 random HTTP partitions | board pending |
+| Abort during erase or partial chunk | Fake FWU cancel/clean, zeroed buffers and successful retry | board pending |
+| Start time in a 1,556,480 B slot | About 9.7 s estimated from Day 2 UART erase | board pending |
+| Data KB/s at caps 0, 250 and 125 | Fake-clock pacing and 65 s fake-server erase stall | board pending |
+| Longest 4 KiB PSA write, audio underruns and refresh FPS | RTC timing, audio drain and LVGL counters built in | board pending |
+| Trial rejoin, commit, reject and unchanged fuse values | Generated layout and vendor-only commit audit | board pending |
+
+Run the transfers, compare fuses and capture the board measurements in
+order. [O1b2 board handoff](tasks/O1b2-board-handoff.md)
+
 ## SIV2 container
 
 RFC 5297 `AEAD_AES_SIV_CMAC_256` splits the 32-byte key into two AES-128 keys. The first computes S2V using CMAC. The second runs CTR using the S2V tag with bits 31 and 63 cleared, counting from the right. Each chunk is `V(16) || C`. The plaintext is the byte-for-byte signed Toolbox `primary_vendor_image.sign.bin`.

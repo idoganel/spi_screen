@@ -16,6 +16,7 @@ static int asset_http_decimal(const char *s, uint32_t *out)
     }
     *out = n; return 1;
 }
+#if !CC35_OTA_LITE
 static int asset_http_query(asset_http_t *r, char *query)
 {
     unsigned seen = 0;
@@ -39,6 +40,7 @@ static int asset_http_query(asset_http_t *r, char *query)
     }
     return (seen & 1) != 0;
 }
+#endif
 static int asset_http_parse(asset_http_t *r, uint32_t capacity)
 {
     char *line = r->header, *end = strstr(line, "\r\n"), *target, *version;
@@ -50,18 +52,40 @@ static int asset_http_parse(asset_http_t *r, uint32_t capacity)
     if (strcmp(version, "HTTP/1.1") && strcmp(version, "HTTP/1.0")) { return 400; }
     char *query = strchr(target, '?');
     if (query) { *query++ = 0; }
-    if (!strcmp(line, "POST") && !strcmp(target, "/pack") && !query) { r->route = ASSET_HTTP_PACK; }
-    else if (!strcmp(line, "GET") && !strcmp(target, "/status") && !query) { r->route = ASSET_HTTP_STATUS; }
+#if !CC35_OTA_LITE
+    if (!strcmp(line, "POST") && !strcmp(target, "/pack") && !query) { r->route = ASSET_HTTP_PACK; } else
+#endif
+    if (!strcmp(line, "GET") && !strcmp(target, "/status") && !query) { r->route = ASSET_HTTP_STATUS; }
+#if !CC35_OTA_LITE
     else if (!strcmp(line, "POST") && !strcmp(target, "/save") && !query) { r->route = ASSET_HTTP_SAVE; }
     else if (!strcmp(line, "POST") && !strcmp(target, "/play") && asset_http_query(r, query)) { r->route = ASSET_HTTP_PLAY; }
+#endif
 #if CC35_SIV_OTA
-    else if (!strcmp(line, "POST") && !strcmp(target, "/ota/verify")) {
+    else if (!strcmp(line, "POST") && (!strcmp(target, "/ota/verify")
+#if CC35_OTA_LITE
+             || !strcmp(target, "/ota/install")
+#endif
+             )) {
         r->route = ASSET_HTTP_OTA_VERIFY;
+#if CC35_OTA_LITE
+        if (!strcmp(target, "/ota/install")) { r->route = ASSET_HTTP_OTA_INSTALL; }
+#endif
         if (query) {
             if (strncmp(query, "rate=", 5) || !siv_ota_parse_rate(query + 5, &r->rate)) { return 400; }
             r->has_rate = 1;
         }
     }
+#if CC35_OTA_LITE
+    else if (!query && !strcmp(line, "GET") && !strcmp(target, "/ota/status")) {
+        r->route = ASSET_HTTP_OTA_STATUS;
+    } else if (!query && !strcmp(line, "POST") && !strcmp(target, "/ota/accept")) {
+        r->route = ASSET_HTTP_OTA_ACCEPT;
+    } else if (!query && !strcmp(line, "POST") && !strcmp(target, "/ota/reject")) {
+        r->route = ASSET_HTTP_OTA_REJECT;
+    } else if (!query && !strcmp(line, "POST") && !strcmp(target, "/ota/reboot")) {
+        r->route = ASSET_HTTP_OTA_REBOOT;
+    }
+#endif
 #endif
     else { return !strcmp(target, "/play") ? 400 : 404; }
     unsigned has_length = 0;
@@ -90,9 +114,17 @@ static int asset_http_parse(asset_http_t *r, uint32_t capacity)
         if (r->length < ASSET_HEADER_SIZE) { return 400; }
     }
 #if CC35_SIV_OTA
-    else if (r->route == ASSET_HTTP_OTA_VERIFY) {
+    else if (r->route == ASSET_HTTP_OTA_VERIFY
+#if CC35_OTA_LITE
+             || r->route == ASSET_HTTP_OTA_INSTALL
+#endif
+             ) {
         if (!has_length) { return 411; }
-        if (r->length > SIV_OTA_BODY_MAX) { return 413; }
+        uint32_t limit = SIV_OTA_BODY_MAX;
+#if CC35_OTA_LITE
+        if (r->route == ASSET_HTTP_OTA_INSTALL) { limit = SIV_OTA_LITE_BODY_MAX; }
+#endif
+        if (r->length > limit) { return 413; }
         if (r->length < SIV_HEADER_BYTES + SIV_BLOCK + 1) { return 400; }
     }
 #endif
@@ -116,6 +148,7 @@ int asset_http_headers(asset_http_t *r, const void *data, size_t size, size_t *c
     }
     return 0;
 }
+#if !CC35_OTA_LITE
 int asset_http_begin(asset_http_cursor_t *c, void *data, uint32_t capacity, uint32_t size)
 {
     memset(c, 0, sizeof(*c));
@@ -135,3 +168,4 @@ asset_error_t asset_http_finish(asset_http_cursor_t *c, asset_pack_t *pack)
      * CRC, canonical bounds and every descriptor before publishing the view. */
     return asset_pack_open(pack, c->data, c->size);
 }
+#endif

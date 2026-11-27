@@ -20,6 +20,10 @@ typedef struct {
 } audio_i2s_stats_t;
 int audio_i2s_start(uint32_t rate, uint32_t samples, audio_i2s_source_t source, void *context);
 int audio_i2s_stop(void);
+#if CC35_OTA_LITE && CC35_SIV_OTA
+int audio_i2s_pause_for_flash(void);
+void audio_i2s_resume_after_flash(void);
+#endif
 uint32_t audio_i2s_position(void);
 /* Cheap atomic completion/failure snapshot; interpolation is never progress. */
 void audio_i2s_progress(uint32_t *completed, uint32_t *failed);

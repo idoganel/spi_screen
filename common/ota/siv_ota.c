@@ -2,6 +2,23 @@
 
 #include <string.h>
 
+#if CC35_OTA_LITE
+const char *siv_ota_route_guard(siv_ota_route route, siv_ota_state state)
+{
+    if (route == OTA_ROUTE_STATUS) { return NULL; }
+    if (state == OTA_TRANSFER) { return "busy"; }
+    if (route == OTA_ROUTE_REBOOT) {
+        return state == OTA_STAGED || state == OTA_PENDING ? NULL : "no_reboot_pending";
+    }
+    if (state == OTA_STAGED || state == OTA_PENDING) { return "reboot_pending"; }
+    if (route == OTA_ROUTE_INSTALL && state == OTA_TRIAL) { return "trial"; }
+    if (route == OTA_ROUTE_ACCEPT || route == OTA_ROUTE_REJECT) {
+        return state == OTA_TRIAL ? NULL : "no_trial";
+    }
+    return NULL;
+}
+#endif
+
 void siv_ota_begin(siv_ota_stream *s, uint32_t length)
 {
     memset(s, 0, sizeof(*s));
@@ -43,8 +60,12 @@ const char *siv_ota_feed(siv_ota_stream *s, const siv_backend *backend,
             if (siv_container_get32(s->header + 8) > SIV_OTA_IMAGE_MAX) {
                 return siv_ota_end(s, "size");
             }
+            const siv_fwu *fwu = NULL;
+#if CC35_OTA_LITE
+            fwu = s->fwu;
+#endif
             const char *reason = siv_update_begin(&s->update, s->header, sizeof(s->header), s->length,
-                                                   backend, siv_demo_key, s->data, sizeof(s->data), NULL);
+                                                   backend, siv_demo_key, s->data, sizeof(s->data), fwu);
             if (reason) {
                 return siv_ota_end(s, reason);
             }

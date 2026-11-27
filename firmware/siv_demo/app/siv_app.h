@@ -12,7 +12,32 @@ typedef struct {
     uint32_t inactive;
     uint32_t start_us;
     uint64_t flash_us;
+#if CC35_OTA_LITE
+    uint32_t slowest_write_us;
+    siv_version running_version;
+    const char *(*peer_error)(void *peer);
+    void *peer;
+    const char *transport_error;
+#endif
 } siv_fwu_target;
+
+#if CC35_OTA_LITE
+typedef struct {
+    struct {
+        const char *state;
+        siv_version version;
+        int primary, running;
+    } slot[2];
+    unsigned running;
+    int trial, pending;
+    const char *accept_reason;
+} siv_fwu_status;
+
+void siv_app_slots(siv_fwu_status *status);
+void siv_app_destination(siv_fwu_target *target, const siv_fwu_status *status);
+int siv_app_flash_pause(void);
+void siv_app_flash_resume(void);
+#endif
 
 uint32_t siv_app_time_us(void);
 siv_fwu siv_app_updater(siv_fwu_target *target);

@@ -25,7 +25,12 @@
 #include <stdatomic.h>
 #endif
 
-#if CC35_OTA_LITE
+#if CC35_OTA_LITE && CC35_SIV_OTA
+static char web_response[OTA_STATUS_BYTES];
+static char web_status_response[OTA_STATUS_BYTES];
+static uint8_t web_status_input[256];
+static asset_http_t web_status_request;
+#elif CC35_OTA_LITE
 static char web_response[640];
 #else
 static char web_response[ASSET_SERVICE_JSON + 1024U];
@@ -79,6 +84,75 @@ static void web_error(int socket, int code, const char *reason)
     snprintf(json, sizeof(json), "{\"ok\":false,\"reason\":\"%s\"}", reason); web_reply(socket, code, json);
 }
 #if CC35_OTA_LITE
+#if CC35_SIV_OTA
+static void web_ota_request(int socket, asset_http_t *request, uint8_t *input, size_t capacity,
+                            char response[OTA_STATUS_BYTES], int busy)
+{
+    asset_http_init(request);
+    uint32_t start = web_ms(), limit = busy ? 250 : 10000;
+    while (web_ms() - start < limit) {
+        int count = lwip_recv(socket, input, capacity, 0);
+        if (count <= 0) { break; }
+        size_t consumed;
+        int code = asset_http_headers(request, input, (size_t)count, &consumed, 0);
+        if (code) {
+            if (request->route == ASSET_HTTP_OTA_VERIFY || request->route == ASSET_HTTP_OTA_INSTALL) {
+                ota_verify_reject(response, code == 413 ? "size" : code == 411 ? "length" : "request", request);
+                web_reply(socket, code, response);
+            } else {
+                web_error(socket, code, "request");
+            }
+            return;
+        }
+        if (!request->ready) { continue; }
+        if (busy && request->route != ASSET_HTTP_OTA_STATUS) { break; }
+        if (request->route == ASSET_HTTP_OTA_VERIFY || request->route == ASSET_HTTP_OTA_INSTALL) {
+            code = ota_verify_http(socket, request, input, consumed, (size_t)count - consumed, response);
+            web_reply(socket, code, response);
+            return;
+        }
+        if (consumed != (size_t)count) { web_error(socket, 400, "unexpected body"); return; }
+        switch (request->route) {
+        case ASSET_HTTP_OTA_STATUS:
+            ota_verify_status(response);
+            web_reply(socket, 200, response);
+            return;
+        case ASSET_HTTP_STATUS: {
+            static const char prefix[] = "{\"version\":\"" CC35_IMAGE_VERSION "\",\"wifi\":";
+            memcpy(response, prefix, sizeof(prefix) - 1);
+            size_t n = wifi_json(response + sizeof(prefix) - 1, OTA_STATUS_BYTES - sizeof(prefix));
+            if (!n) { web_error(socket, 500, "wifi snapshot"); return; }
+            memcpy(response + sizeof(prefix) - 1 + n, "}", 2);
+            web_reply(socket, 200, response);
+            return;
+        }
+        default: {
+            siv_ota_route route = request->route == ASSET_HTTP_OTA_ACCEPT ? OTA_ROUTE_ACCEPT :
+                                  request->route == ASSET_HTTP_OTA_REJECT ? OTA_ROUTE_REJECT : OTA_ROUTE_REBOOT;
+            code = ota_verify_control(route, response);
+            web_reply(socket, code, response);
+            if (code == 202) {
+                (void)lwip_shutdown(socket, SHUT_WR);
+                ota_verify_reboot();
+            }
+            return;
+        }
+        }
+    }
+    if (busy) {
+        ota_verify_reject(response, "busy", NULL);
+        web_reply(socket, 409, response);
+    } else {
+        web_error(socket, 400, "incomplete request headers");
+    }
+}
+
+static void web_client(int socket)
+{
+    asset_http_t request;
+    web_ota_request(socket, &request, web_input, sizeof(web_input), web_response, 0);
+}
+#else
 static void web_client(int socket)
 {
     static const char request_10[] = "GET /status HTTP/1.0\r\n";
@@ -107,6 +181,7 @@ static void web_client(int socket)
     }
     web_error(socket, 400, "incomplete request headers");
 }
+#endif
 #else
 static void web_status(int socket)
 {
@@ -249,9 +324,17 @@ static void web_task(void *arg)
             /* One task owns the parser, asset scratch and HSM for the full request. */
             xTaskNotify(web_worker, (uint32_t)client, eSetValueWithOverwrite);
         } else {
+#if CC35_OTA_LITE
+            struct timeval short_timeout = {0, 100000};
+            if (!lwip_setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &short_timeout, sizeof(short_timeout))) {
+                web_ota_request(client, &web_status_request, web_status_input,
+                                sizeof(web_status_input), web_status_response, 1);
+            }
+#else
             char json[OTA_JSON_BYTES];
             ota_verify_reject(json, "busy", NULL);
             web_reply(client, 409, json);
+#endif
             web_close_reply(client);
         }
 #else

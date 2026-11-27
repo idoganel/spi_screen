@@ -6,8 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Only the host test intercepts begin. A regression that selects install
- * reaches this fake and fails before it can use any supplied FWU pointer. */
+/* Intercept begin to check the selected mode independently of FWU calls. */
 #define siv_update_begin siv_update_begin_real
 #include "siv_update.c"
 #undef siv_update_begin
@@ -31,12 +30,25 @@ static const char *test_fwu_trap(void *arg, const siv_container *container)
     return "fwu";
 }
 
+static int install_mode, disconnect_during_start;
+static char calls[16];
+static size_t call_count;
+
+static int test_call(char code)
+{
+    CHECK(call_count + 1 < sizeof(calls));
+    calls[call_count++] = code;
+    calls[call_count] = '\0';
+    return 0;
+}
+
 const char *siv_update_begin(siv_update *u, const uint8_t *header, size_t header_len, uint64_t file_len,
                              const siv_backend *backend, const uint8_t key[SIV_KEY],
                              uint8_t *buffer, size_t capacity, const siv_fwu *fwu)
 {
     static const siv_fwu fake = {.manifest_len = 1, .preflight = test_fwu_trap};
-    return siv_update_begin_real(u, header, header_len, file_len, backend, key, buffer, capacity, fwu ? &fake : NULL);
+    if (!install_mode && fwu) { fwu = &fake; }
+    return siv_update_begin_real(u, header, header_len, file_len, backend, key, buffer, capacity, fwu);
 }
 
 enum { CHUNK = SIV_OTA_CHUNK, RECORD = CHUNK + SIV_BLOCK, PLAIN = 2 * CHUNK + 17,
@@ -45,6 +57,58 @@ static uint8_t fixture[WIRE], other[WIRE], damaged[WIRE + RECORD];
 static siv_soft soft;
 static siv_backend backend;
 static siv_ota_stream stream;
+
+static const char *test_preflight(void *state, const siv_container *c)
+{
+    (void)state;
+    CHECK(c->plaintext_len == PLAIN);
+    test_call('p');
+    return NULL;
+}
+
+static const char *test_manifest(void *state, const siv_container *c, const uint8_t *manifest)
+{
+    (void)state;
+    CHECK(c->plaintext_len == PLAIN && !memcmp(manifest, "\0\1\2\3", 4));
+    test_call('v');
+    return NULL;
+}
+
+static int test_start(void *state, const uint8_t *manifest, size_t n)
+{
+    (void)state;
+    CHECK(n == 4 && !memcmp(manifest, "\0\1\2\3", n) && !strcmp(calls, "pv"));
+    test_call('s');
+    return disconnect_during_start;
+}
+
+static int test_write(void *state, size_t offset, const uint8_t *data, size_t n)
+{
+    (void)state;
+    CHECK(stream.update.next < 3 && n && data >= stream.data && data + n <= stream.data + CHUNK);
+    size_t chunk = stream.update.next;
+    CHECK(offset == (chunk ? chunk * CHUNK : 4));
+    CHECK(n == (chunk == 0 ? CHUNK - 4u : chunk == 1 ? CHUNK : 17u));
+    for (size_t i = 0; i < n; ++i) { CHECK(data[i] == (uint8_t)((offset + i) % CHUNK + chunk)); }
+    return test_call('w');
+}
+
+static int test_finish(void *state) { (void)state; CHECK(!strcmp(calls, "pvswww")); return test_call('f'); }
+static int test_install(void *state) { (void)state; CHECK(!strcmp(calls, "pvswwwf")); return test_call('i'); }
+static int test_cancel(void *state) { (void)state; return test_call('x'); }
+static int test_clean(void *state) { (void)state; return test_call('c'); }
+
+static void test_begin(uint32_t length)
+{
+    static const siv_fwu fwu = {NULL, 4, test_preflight, test_manifest, test_start, test_write,
+                                test_finish, test_install, test_cancel, test_clean};
+    siv_ota_begin(&stream, length);
+    stream.fwu = install_mode ? &fwu : NULL;
+    call_count = 0;
+    calls[0] = '\0';
+}
+
+static void test_calls(const char *expected) { CHECK(!strcmp(calls, install_mode ? expected : "")); }
 
 static uint32_t test_now(void)
 {
@@ -91,11 +155,16 @@ static void test_wiped(void)
 
 static void test_fail(const uint8_t *wire, size_t count, size_t length, const char *reason, uint32_t chunks)
 {
-    siv_ota_begin(&stream, (uint32_t)length);
+    test_begin((uint32_t)length);
     (void)test_feed(wire, count);
     const char *actual = siv_ota_end(&stream, NULL);
     CHECK(actual && (!reason || !strcmp(actual, reason)));
     CHECK(stream.update.next == chunks);
+    if (chunks) {
+        test_calls(chunks == 1 ? "pvswxc" : "pvswwxc");
+    } else if (call_count) {
+        test_calls("p"); /* Only the read-only preflight can precede chunk zero. */
+    }
     CHECK(test_feed(fixture, WIRE) == actual);
     test_wiped();
 }
@@ -104,18 +173,35 @@ static void test_split(void)
 {
     for (uint32_t seed = 0; seed <= 1000; ++seed) {
         uint32_t random = seed;
-        siv_ota_begin(&stream, WIRE);
-        for (size_t offset = 0; offset < WIRE;) {
+        uint8_t request_bytes[128 + WIRE];
+        int header = snprintf((char *)request_bytes, sizeof(request_bytes),
+                              "POST /ota/%s HTTP/1.1\r\nContent-Length: %u\r\n\r\n",
+                              install_mode ? "install" : "verify", (unsigned)WIRE);
+        CHECK(header > 0 && header < 128);
+        memcpy(request_bytes + header, fixture, WIRE);
+        size_t size = (size_t)header + WIRE;
+        asset_http_t request;
+        asset_http_init(&request);
+        for (size_t offset = 0; offset < size;) {
             random = random * 1664525u + 1013904223u;
             size_t n = seed ? 1 + random % (3 * RECORD) : offset == 0 ? SIV_HEADER_BYTES : RECORD;
             if (seed == 1) { n = 1; }
-            if (n > WIRE - offset) { n = WIRE - offset; }
-            CHECK(!test_feed(fixture + offset, n));
+            if (n > size - offset) { n = size - offset; }
+            size_t consumed = 0;
+            if (!request.ready) {
+                CHECK(!asset_http_headers(&request, request_bytes + offset, n, &consumed, 0));
+                if (request.ready) {
+                    CHECK(request.route == (install_mode ? ASSET_HTTP_OTA_INSTALL : ASSET_HTTP_OTA_VERIFY));
+                    test_begin(request.length);
+                }
+            }
+            if (request.ready) { CHECK(!test_feed(request_bytes + offset + consumed, n - consumed)); }
             offset += n;
         }
         CHECK(!siv_ota_end(&stream, NULL));
         CHECK(stream.bytes == PLAIN && stream.update.next == 3);
         CHECK(stream.crypto_us == 3 && stream.slowest_us == 1);
+        test_calls("pvswwwfi");
         test_wiped();
     }
 }
@@ -126,27 +212,33 @@ static void test_corruption(void)
      * original length. Reuse authenticated prefixes to avoid repeating AES. */
     for (size_t cut = 0; cut < WIRE; ++cut) { test_fail(fixture, cut, cut, NULL, 0); }
     siv_ota_stream checkpoint;
-    siv_ota_begin(&stream, WIRE);
+    test_begin(WIRE);
     for (size_t at = 0, n = SIV_HEADER_BYTES; at < WIRE; at += n, n = RECORD) {
         if (n > WIRE - at) { n = WIRE - at; }
         checkpoint = stream;
+        size_t checkpoint_calls = call_count;
         for (size_t tail = 0; tail < n; ++tail) {
             stream = checkpoint;
+            call_count = checkpoint_calls;
+            calls[call_count] = '\0';
             CHECK(!test_feed(fixture + at, tail));
             CHECK(!strcmp(siv_ota_end(&stream, NULL), "size"));
             CHECK(stream.update.next == checkpoint.update.next);
             test_wiped();
         }
         stream = checkpoint;
+        call_count = checkpoint_calls;
+        calls[call_count] = '\0';
         CHECK(!test_feed(fixture + at, n));
     }
     CHECK(!siv_ota_end(&stream, NULL));
     memcpy(damaged, fixture, WIRE);
     damaged[WIRE] = 0;
     test_fail(damaged, WIRE + 1, WIRE + 1, "container", 0);
-    siv_ota_begin(&stream, WIRE);
+    test_begin(WIRE);
     CHECK(!test_feed(damaged, WIRE));
     CHECK(!strcmp(test_feed(damaged + WIRE, 1), "size"));
+    test_calls("pvswwwxc");
     test_wiped();
 
     for (size_t i = 0; i < SIV_HEADER_BYTES; ++i) {
@@ -180,9 +272,32 @@ static void test_corruption(void)
     test_fail(damaged, WIRE + RECORD, WIRE + RECORD, "container", 0);
     size_t small = test_make(other, 37, 8192, 7);
     test_fail(other, small, small, "chunk", 0);
-    siv_ota_begin(&stream, WIRE);
+    test_begin(WIRE);
     CHECK(!test_feed(fixture, WIRE));
     CHECK(!siv_ota_end(&stream, NULL));
+    test_calls("pvswwwfi");
+    test_wiped();
+}
+
+static void test_disconnect(void)
+{
+    test_begin(WIRE);
+    CHECK(!test_feed(fixture, SIV_HEADER_BYTES + RECORD + 5));
+    CHECK(!strcmp(siv_ota_end(&stream, "disconnect"), "disconnect"));
+    test_calls("pvswxc");
+    test_wiped();
+
+    disconnect_during_start = 1;
+    test_begin(WIRE);
+    CHECK(!strcmp(test_feed(fixture, SIV_HEADER_BYTES + RECORD), "start"));
+    test_calls("pvsxc");
+    test_wiped();
+    disconnect_during_start = 0;
+
+    test_begin(WIRE);
+    CHECK(!test_feed(fixture, WIRE));
+    CHECK(!siv_ota_end(&stream, NULL));
+    test_calls("pvswwwfi");
     test_wiped();
 }
 
@@ -239,6 +354,41 @@ static void test_http(void)
     CHECK(test_request("POST /ota/verify HTTP/1.1\r\nContent-Length: 4294967295\r\n\r\n").error == 413);
     CHECK(test_request("POST /ota/verify HTTP/1.1\r\nContent-Length: 80\r\n\r\n").error == 400);
     CHECK(test_request("POST /ota/verify HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n").error == 400);
+    static const struct {
+        const char *request;
+        asset_http_route_t parsed;
+        siv_ota_route route;
+        const char *reason[5];
+    } routes[] = {
+        {"POST /ota/verify HTTP/1.1\r\nContent-Length: 81\r\n\r\n", ASSET_HTTP_OTA_VERIFY, OTA_ROUTE_VERIFY,
+         {NULL, "busy", "reboot_pending", "reboot_pending", NULL}},
+        {"POST /ota/install?rate=125 HTTP/1.1\r\nContent-Length: 81\r\n\r\n", ASSET_HTTP_OTA_INSTALL, OTA_ROUTE_INSTALL,
+         {NULL, "busy", "reboot_pending", "reboot_pending", "trial"}},
+        {"GET /ota/status HTTP/1.1\r\n\r\n", ASSET_HTTP_OTA_STATUS, OTA_ROUTE_STATUS,
+         {NULL, NULL, NULL, NULL, NULL}},
+        {"POST /ota/accept HTTP/1.1\r\nContent-Length: 0\r\n\r\n", ASSET_HTTP_OTA_ACCEPT, OTA_ROUTE_ACCEPT,
+         {"no_trial", "busy", "reboot_pending", "reboot_pending", NULL}},
+        {"POST /ota/reject HTTP/1.0\r\n\r\n", ASSET_HTTP_OTA_REJECT, OTA_ROUTE_REJECT,
+         {"no_trial", "busy", "reboot_pending", "reboot_pending", NULL}},
+        {"POST /ota/reboot HTTP/1.1\r\n\r\n", ASSET_HTTP_OTA_REBOOT, OTA_ROUTE_REBOOT,
+         {"no_reboot_pending", "busy", NULL, NULL, "no_reboot_pending"}},
+    };
+    for (size_t i = 0; i < sizeof(routes) / sizeof(*routes); ++i) {
+        r = test_request(routes[i].request);
+        CHECK(r.ready && r.route == routes[i].parsed);
+        for (unsigned state = OTA_IDLE; state <= OTA_TRIAL; ++state) {
+            const char *actual = siv_ota_route_guard(routes[i].route, (siv_ota_state)state);
+            const char *expected = routes[i].reason[state];
+            CHECK(expected ? actual && !strcmp(expected, actual) : !actual);
+        }
+    }
+    CHECK(test_request("GET /ota/install HTTP/1.1\r\n\r\n").error == 404);
+    CHECK(test_request("POST /ota/accept?rate=1 HTTP/1.1\r\n\r\n").error == 404);
+    CHECK(test_request("POST /ota/accept HTTP/1.1\r\nContent-Length: 1\r\n\r\n").error == 400);
+    CHECK(!siv_update_accept_guard(1, 0, 0, 0));
+    CHECK(!strcmp(siv_update_accept_guard(1, 0, 1, 0), "otp_major"));
+    CHECK(!strcmp(siv_update_accept_guard(0, 0, 0, 0), "no_trial"));
+    CHECK(!strcmp(siv_update_accept_guard(1, 1, 0, 0), "reboot_pending"));
 }
 
 int main(int argc, char **argv)
@@ -249,6 +399,8 @@ int main(int argc, char **argv)
     backend = siv_soft_backend(&soft);
     CHECK(test_make(fixture, PLAIN, CHUNK, 1) == WIRE);
     if (!strcmp(argv[1], "split")) { test_split(); }
+    else if (!strcmp(argv[1], "install")) { install_mode = 1; test_split(); }
+    else if (!strcmp(argv[1], "install_corrupt")) { install_mode = 1; test_corruption(); test_disconnect(); }
     else { CHECK(!strcmp(argv[1], "corrupt")); test_corruption(); }
     return 0;
 }
