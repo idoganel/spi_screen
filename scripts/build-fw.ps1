@@ -134,6 +134,9 @@ try {
     }
     if ($own_warnings -ne 0) { throw 'Warnings in project firmware sources.' }
     if ($Unsigned) {
+        $audit_args = @('--psram-only', (Join-Path $fw_build 'spi_screen.map'))
+        if ($lite) { $audit_args += '--lite' }
+        & python -B tools/fw_audit.py @audit_args
         Write-Host 'Unsigned link complete. Signed bundle audit requires a signed build.'
     } elseif ($lite) {
         $audit_args = @($fw_build, $version, $variant)
@@ -143,7 +146,7 @@ try {
     } else {
         & python -B tools/fw_audit.py
     }
-    if (-not $Unsigned -and $LASTEXITCODE -ne 0) { throw 'Firmware placement audit failed.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Firmware placement audit failed.' }
     $exit_code = 0
 }
 catch {

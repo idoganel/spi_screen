@@ -211,6 +211,14 @@ endif
 ifeq ($(filter 0 1,$(CC35_SIV_OTA)),)
 $(error CC35_SIV_OTA must be 0 or 1)
 endif
+CC35_BENCH_TRACE ?= $(CC35_SIV_OTA)
+ifneq ($(words $(CC35_BENCH_TRACE)),1)
+$(error CC35_BENCH_TRACE must be 0 or 1)
+endif
+ifeq ($(filter 0 1,$(CC35_BENCH_TRACE)),)
+$(error CC35_BENCH_TRACE must be 0 or 1)
+endif
+CFLAGS += -DCC35_BENCH_TRACE=$(CC35_BENCH_TRACE)
 SIV_LINK_FLAGS := -Wl,--define=CC35_SIV_OTA=$(CC35_SIV_OTA)
 ifeq ($(CC35_SIV_OTA),1)
 ifneq ($(CC35_WIFI),1)
@@ -280,6 +288,7 @@ ifneq ($(FW_UNSIGNED),1)
 endif
 configure:
 	@echo CC35_XFLASH=$(CC35_XFLASH)
+	@echo CC35_BENCH_TRACE=$(CC35_BENCH_TRACE)
 	@echo CC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK)
 	@echo CC35_DMA_TRACE=$(CC35_DMA_TRACE) CC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) CC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) CC35_WIFI=$(CC35_WIFI)
 	$(if $(filter 1,$(FW_UNSIGNED)),,powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)")

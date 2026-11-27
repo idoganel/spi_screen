@@ -64,8 +64,9 @@ def trace_lines(rows, first=1000):
 
 
 class FakeSerial:
-    def __init__(self):
+    def __init__(self, trace=1):
         self.now = 0
+        self.trace = trace
         self.zero_at = self.fan_zero_at = self.log_at = None
         self.duty = 0
         self.pending = deque()
@@ -89,7 +90,7 @@ class FakeSerial:
         assert self.play_until is None, f'console blocked by ASSET PLAY when receiving {command}'
         self.pending.append(command)
         if command == 'BENCH INFO':
-            self.pending.append('BENCH build=fixture variant=product-siv spi_hz=40000000')
+            self.pending.append(f'BENCH build=fixture variant=product-siv spi_hz=40000000 trace={self.trace}')
         elif command == 'WIFI STATUS':
             self.pending.extend(('WIFI UP ip=192.0.2.1 rssi=-42 channel=6',
                                  'WIFI STACK wifi_free_min=4500/8192 http_free_min=4400/8192',
@@ -135,6 +136,8 @@ class FakeSerial:
                                  'SYS CPU window_ms=3010 other_pct=unavailable unaccounted_us=0 registry_overflow=0 idle_pct=60'))
         elif command == 'SYS MEM':
             self.pending.extend(MEM)
+        elif command.startswith('TRACE ') and not self.trace:
+            self.pending.append('TRACE ERROR disabled')
         elif command == 'TRACE DUMP':
             rows = [(0, 0, 0)] + [(33333, 0, 33333)] * 29
             self.pending.extend(trace_lines(rows + [(1033343, 0, 0)] + rows[1:]))
@@ -229,6 +232,23 @@ class BenchmarkTests(unittest.TestCase):
             self.assertIn('| 1 / A / 1 | PASS | 0 / 0 | 30.00 / 30.00 / 30.00 / 30.00 |', report)
             self.assertIn('**A repeated**, step 1 → 3', report)
 
+    def test_session_without_trace(self):
+        fake = FakeSerial(trace=0)
+        BUILD.mkdir(exist_ok=True, parents=True)
+        with TemporaryDirectory(dir=BUILD) as scratch:
+            out = Path(scratch)
+            args = SimpleNamespace(image=None, duty=60, caps=[250], window=3,
+                                   video_every=2, ip='192.0.2.1', pack=None, clip='v_motion',
+                                   scenarios=['B2'], sizes=None, runs=1, out=out)
+            runs = benchrun.session(benchrun.Board(fake, fake.clock), args, [], lambda: None)
+            self.assertEqual(runs[0]['failed'], [])
+            self.assertEqual(len(runs[0]['metrics']['video']), 2)
+            self.assertIsNone(runs[0]['metrics']['trace'])
+            self.assertFalse(any(command.startswith('TRACE ') for command in fake.commands))
+            self.assertFalse(list(out.glob('*-trace.csv')))
+            self.assertIn('Trace capture skipped', (out / 'report.md').read_text(encoding='utf-8'))
+            self.assertEqual(fake.duty, 0)
+
     def test_trace_and_aligned_seconds(self):
         lines = list(trace_lines([(0, 0, 33333), (1460, 4, 1460), (55, 2, 4096),
                                   (9000, 3, 8964), (55666, 1, 66181)], first=0xfffffff0))
@@ -254,7 +274,8 @@ class BenchmarkTests(unittest.TestCase):
     def test_ab_dry_run_and_audit_exception(self):
         ab = Path(bench_ab.__file__)
         result = subprocess.run([sys.executable, '-B', str(ab), '--dry-run', '--session', 'fixture',
-                                 '--variant', 'A=CC35_SIV_OTA=1', '--variant', 'B=CC35_SIV_OTA=1 CC35_MEDIA_PRIO=1',
+                                 '--variant', 'A=CC35_SIV_OTA=1',
+                                 '--variant', 'B=CC35_SIV_OTA=1 CC35_MEDIA_PRIO=1 CC35_BENCH_TRACE=0',
                                  '--order', 'A', 'B', 'A', '--port', 'offline-port', '--serial', 'fixture',
                                  '--credentials', 'build/fixture.json', '--scenarios', 'B2', 'T1', 'T2',
                                  '--caps', '250', '--siv', 'build/fixture.siv'],
@@ -262,6 +283,10 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIn('03-A', result.stdout)
         self.assertEqual(result.stdout.count('scripts/flash.ps1 -Serial fixture'), 3)
         self.assertIn('--scenarios B2 T1 T2 --caps 250', result.stdout)
+        self.assertEqual(result.stdout.count('Trace capture skipped for trace=0.'), 1)
+        self.assertEqual(result.stdout.count('CC35_BENCH_TRACE=1'), 2)
+        self.assertEqual(bench_ab.expected_info(bench_ab.variant('A=CC35_SIV_OTA=0')[1])['trace'], 0)
+        self.assertEqual(bench_ab.expected_info(bench_ab.variant('A=CC35_BENCH_TRACE=1')[1])['trace'], 1)
         failure = SimpleNamespace(returncode=1, stdout=bench_ab.AUDIT_EXCEPTION +
                                   '\nBUILD-FW error: Firmware placement audit failed.\n')
         self.assertTrue(bench_ab.accepted_build(failure, bench_ab.variant('A=CC35_SIV_OTA=1')[1]))

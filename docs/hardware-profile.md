@@ -278,14 +278,20 @@ different workload. The matched D9/D9b measurement is in the board procedure.
 
 ### D9b media and OTA timeline
 
+Product firmware reports the timeline capability as `trace=0|1` in `BENCH INFO`.
+`CC35_BENCH_TRACE` defaults to 0 for the default product and 1 for the
+SIV product. With `trace=0`, the console replies `TRACE ERROR disabled`
+and benchmark runners skip trace capture. Both builds report the per-play
+gap statistics on `ASSET PLAY`.
+
 `TRACE RESET` clears the logical history, `TRACE ON` starts or resumes
 recording, `TRACE OFF` freezes it, and `TRACE DUMP` freezes and prints it.
 Tracing starts off at boot. The independent LVGL profiler's `SYS TRACE`
-commands continue to use their own buffer. The product reserves
-526,336 B of PSRAM, reported as `trace_PSRAM` in `SYS MEM`. That covers
-65,536 × 8-byte trace records and a 2 KiB reservation for the play
-histogram. The CPU owns this region and the linker keeps it out of boot
-initialization. Lite omits the reservation.
+commands use their own buffer. `SYS MEM` reports the combined reservation
+as `trace_PSRAM`. It covers 1,088 B for the play histogram and, with the
+timeline enabled, an additional 524,288 B for 65,536 × 8-byte records.
+The CPU owns this region and the linker keeps it out of boot
+initialization. Lite omits the product benchmark commands and reservation.
 
 An in-memory record holds the low 32 bits of RTC microseconds, an 8-bit
 type and a 24-bit value. One frame record carries gap µs and marks

@@ -1,9 +1,72 @@
 """Fail a firmware build if DMA placement/configuration differs from board #2X."""
+import argparse
 from pathlib import Path
 import json
 import re
 
+from memmap import allocations, parse_map
+
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def boot_records(text):
+    tables = text.split('LINKER GENERATED COPY TABLES', 1)[1].split('LINKER GENERATED HANDLER TABLE', 1)[0]
+    records = re.findall(r'^\s+(\S+): load addr=[0-9a-f]+, load size=[0-9a-f]+(?: bytes)?, run addr=([0-9a-f]{8}), run size=([0-9a-f]{8})', tables, re.M)
+    assert records, 'Missing boot init records'
+    return [(name, int(run, 16), int(size, 16)) for name, run, size in records]
+
+
+def audit_psram(text, *, lite=False):
+    report = parse_map(text, 'psram-audit')
+    region = next(r for r in report['regions'] if r['name'] == 'PSRAM')
+    begin = region['origin']
+    end = begin + region['size']
+    assert (begin, region['size']) == (0x60000000, 8 * 1024 * 1024), 'Unexpected PSRAM region'
+    entries = sorted((section for section, _ in allocations(report, 'PSRAM')), key=lambda s: s['origin'])
+    trace = bool(re.search(r'\bsys_timeline_event\b', text))
+    if lite:
+        assert not entries and not region['used'] and not trace, 'Lite must omit benchmark/asset PSRAM'
+        return {}
+
+    xflash = bool(re.search(r'\bxflash\.obj\b', text))
+    wifi = any(s['name'] == '.wifi_ram' for s in report['sections'])
+    expected = ['.psram_boot_scratch', '.asset_psram_hdr', '.asset_psram', '.bench_psram']
+    if xflash:
+        expected.append('.asset_ring')
+    if wifi:
+        expected.append('.externalRAM.rtos_heap')
+    assert [s['name'] for s in entries] == expected, 'Unexpected PSRAM sections or order'
+    sections = {}
+    cursor = begin
+    for section in entries:
+        name, address, size = (section[k] for k in ('name', 'origin', 'size'))
+        assert section['run_origin'] == address == cursor and address % 32 == 0 and address + size <= end, \
+            f'{name} overlaps another reservation, leaves a gap or escapes PSRAM'
+        sections[name] = (address, size)
+        cursor += size
+    assert cursor == end and region['used'] == region['size'], 'PSRAM reservations must cover the region'
+    assert sections['.psram_boot_scratch'][1] == 4096, 'Boot scratch size changed'
+    assert sections['.asset_psram_hdr'][1] == 64, 'Retained header size changed'
+    assert sections['.bench_psram'][1] == 1088 + (512 * 1024 if trace else 0), 'Benchmark PSRAM size differs from linked trace capability'
+    if xflash:
+        assert sections['.asset_ring'][1] == 8 * 128 * 1024, 'X2 stream ring size changed'
+    if wifi:
+        assert sections['.externalRAM.rtos_heap'][1] == 327680, 'Shared Wi-Fi heap size changed'
+    owners = {'.asset_psram_hdr': 'asset_player.obj', '.asset_psram': 'asset_player.obj',
+              '.bench_psram': 'sys_stats.obj', '.asset_ring': 'asset_xflash.obj'}
+    for section in entries:
+        name = section['name']
+        if name not in owners:
+            continue
+        assert section['attributes'].split()[0] in ('UNINITIALIZED', 'NOLOAD'), f'{name} has a load image'
+        # asset_player's .asset_psram input is the array declared with ASSET_PSRAM_CAPACITY.
+        assert [(i['owner'], i['section'], i['origin'], i['size']) for i in section['inputs']] == [
+            (owners[name], name, *sections[name])], f'{name} reservation differs from the compiled array'
+    retained_start = sections['.asset_psram_hdr'][0]
+    heap_start = sections['.externalRAM.rtos_heap'][0] if wifi else end
+    for name, run, size in boot_records(text):
+        assert run + size <= retained_start or run >= heap_start, f'Boot init record {name} overlaps retained PSRAM'
+    return sections
 
 
 def audit_siv_ota(text, allocation, dmem):
@@ -39,31 +102,24 @@ def audit():
     for match in re.finditer(r'^\s*(\w+)\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+([0-9a-f]{8})', memory, re.M):
         regions[match[1]] = dict(zip(('origin', 'size', 'used', 'free'), (int(match[i], 16) for i in range(2, 6))))
     assert regions['TCM_DRAM_NON_SECURE']['size'] == 0xffff, 'Unexpected ET DTCM size'
-    assert regions['PSRAM']['size'] == 8 * 1024 * 1024, 'Unexpected PSRAM size'
-    assert regions['PSRAM']['used'] == 8 * 1024 * 1024, 'Asset reservation changed'
+    sections = audit_psram(text)
     wifi = bool(re.search(r'^\s*\.wifi_ram\s', text, re.M))
-    header_bytes = 64  # retained-pack header (asset_retain.h), first object of the PSRAM pack region
-    pack_base = 0x60001000 + header_bytes
-    # X2 adds eight streaming slots. D9b keeps its CPU-only metrics below them.
+    header_base, header_bytes = sections['.asset_psram_hdr']
+    pack_base, capacity = sections['.asset_psram']
+    bench_base, bench_bytes = sections['.bench_psram']
     xflash = bool(re.search(r'\bxflash\.obj\b', text))
-    ring = bool(re.search(r'^\s*\.asset_ring\s', text, re.M))
-    assert ring == xflash, 'The X2 stream ring must exist exactly when the xflash code is linked'
+    ring = '.asset_ring' in sections
+    ring_base, ring_bytes = sections.get('.asset_ring', (bench_base + bench_bytes, 0))
     x2_objects = re.findall(r'\b(asset_xflash|asset_xpack|asset_xstore|asset_stream)\.obj\b', text)
     assert bool(x2_objects) == xflash and (not xflash or set(x2_objects) == {'asset_xflash', 'asset_xpack', 'asset_xstore', 'asset_stream'}), \
         'X2 code must be linked completely with CC35_XFLASH=1 and absent with CC35_XFLASH=0'
-    ring_bytes = 8 * 128 * 1024 if ring else 0
-    bench_bytes = 512 * 1024 + 2048
-    capacity = 8 * 1024 * 1024 - 4096 - header_bytes - (327680 if wifi else 0) - ring_bytes - bench_bytes
-    pack_top = 0x607b0000 if wifi else 0x60800000
     assert not re.search(r'(doom\w*|mixer|sfx_queue)\.(?:a|obj)', text, re.I), 'Unwanted game/mixer objects'
     if not wifi:
         assert not re.search(r'(lwip|wifi_stack|wifi_host_driver|hostap|nimble)\.a', text, re.I), 'Wi-Fi in disabled build'
     # TI map's output section header may span a newline and contain a * marker.
     allocation = text.split('SECTION ALLOCATION MAP', 1)[1].split('GLOBAL SYMBOLS', 1)[0]
-    sections = {}
-    for name in ('.dtcm_dma', '.internalRAM.bss', '.asset_flash', '.asset_psram_hdr', '.asset_psram',
-                 '.bench_psram', '.asset_save_request') + (('.asset_ring',) if ring else ()) + (
-                 ('.wifi_ram', '.externalRAM.rtos_heap') if wifi else ()):
+    for name in ('.dtcm_dma', '.internalRAM.bss', '.asset_flash', '.asset_save_request') + (
+            ('.wifi_ram',) if wifi else ()):
         match = re.search(re.escape(name) + r'\s+\*?\s*0\s+([0-9a-f]{8})\s+([0-9a-f]{8})', allocation)
         assert match, f'Missing section {name}'
         sections[name] = (int(match[1], 16), int(match[2], 16))
@@ -73,41 +129,15 @@ def audit():
         address, size = sections[name]
         assert region['origin'] <= address and address + size <= region['origin'] + region['size'], f'{name} misplaced'
     assert sections['.dtcm_dma'][1] == 32640, 'DTCM ping-pong size changed'
-    assert sections['.asset_psram_hdr'] == (0x60001000, header_bytes), 'Retained header bounds'
-    assert sections['.asset_psram'] == (pack_base, capacity), 'PSRAM pack bounds'
-    bench_base = pack_base + capacity
-    assert sections['.bench_psram'] == (bench_base, bench_bytes), 'D9b PSRAM bounds'
-    assert bench_base + bench_bytes + ring_bytes == pack_top, 'PSRAM pack/trace/ring boundary'
-    if ring:
-        assert sections['.asset_ring'] == (bench_base + bench_bytes, ring_bytes), 'X2 stream ring bounds'
     assert sections['.asset_save_request'] == (0x2807ffe0, 32), 'Save request must be high-DRAM NOINIT'
     assert dmem['origin'] + dmem['size'] == 0x2807ffe0, 'Ordinary DRAM must exclude handoff'
     pending = re.search(r'\.asset_save_request\s+\*?\s*0\s+[0-9a-f]{8}\s+[0-9a-f]{8}\s+(\S+)', allocation)
     assert pending and pending[1] in ('UNINITIALIZED', 'NOLOAD'), 'Save request has a load image'
     assert re.search(r'asset_flash_store\.obj\s+\(\.asset_save_request\)', allocation), 'Missing request owner'
-    # P1: the header and the pack must survive a soft reset, so nothing at boot may
-    # zero or copy into them. The map marks NOINIT/NOLOAD sections UNINITIALIZED/NOLOAD
-    # (no load image) and the authoritative boot-time list is the linker-generated
-    # copy/zero-init tables: no record may touch the retained range.
-    retained_end = pack_top
-    for name, owner in (('.asset_psram_hdr', 'asset_player.obj'), ('.asset_psram', 'asset_player.obj'),
-                        ('.bench_psram', 'sys_stats.obj')) + (
-            (('.asset_ring', 'asset_xflash.obj'),) if ring else ()):
-        state = re.search(re.escape(name) + r'\s+\*?\s*0\s+[0-9a-f]{8}\s+[0-9a-f]{8}\s+(\S+)', allocation)
-        assert state and state[1] in ('UNINITIALIZED', 'NOLOAD'), f'{name} must be NOINIT (no load image)'
-        inputs = re.findall(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+(\S+)\s+\(' + re.escape(name) + r'\)', allocation, re.M)
-        assert len(inputs) == 1 and inputs[0][2] == owner, f'{name} must hold only the {owner} object'
-    tables = text.split('LINKER GENERATED COPY TABLES', 1)[1].split('LINKER GENERATED HANDLER TABLE', 1)[0]
-    records = re.findall(r'^\s+(\S+): load addr=[0-9a-f]+, load size=[0-9a-f]+(?: bytes)?, run addr=([0-9a-f]{8}), run size=([0-9a-f]{8})', tables, re.M)
-    assert records, 'Missing boot init records'
-    for name, run, size in records:
-        run, size = int(run, 16), int(size, 16)
-        assert name not in ('.asset_psram', '.asset_psram_hdr', '.asset_ring', '.bench_psram'), f'{name} is initialised at boot'
-        assert run + size <= 0x60001000 or run >= retained_end, f'Boot init record {name} overlaps the retained PSRAM region'
+    for name, run, size in boot_records(text):
         assert run + size <= 0x2807ffe0 or run >= 0x28080000, f'Boot init record {name} overlaps save handoff'
     wifi_placements = {}
     if wifi:
-        assert sections['.externalRAM.rtos_heap'] == (0x607b0000, 327680), 'Shared Wi-Fi heap overlaps pack'
         wifi_address, wifi_size = sections['.wifi_ram']
         assert dmem['origin'] <= wifi_address and wifi_address + wifi_size <= dmem['origin'] + dmem['size'], 'Wi-Fi state must stay internal'
         for symbol, minimum, pattern in (
@@ -273,9 +303,9 @@ def audit():
               'asset_pack_bytes': pack_bytes,
               'wifi': wifi, 'wifi_placements': wifi_placements,
               'asset_psram_capacity': capacity,
-              'stream_ring': {'address': bench_base + bench_bytes, 'bytes': ring_bytes, 'slots': 8 if ring else 0},
+              'stream_ring': {'address': ring_base, 'bytes': ring_bytes, 'slots': 8 if ring else 0},
               'bench_psram': {'address': bench_base, 'bytes': bench_bytes},
-              'retained_header': {'address': 0x60001000, 'bytes': header_bytes, 'pack_address': pack_base},
+              'retained_header': {'address': header_base, 'bytes': header_bytes, 'pack_address': pack_base},
               'signed_image_bytes': (build / 'toolbox/primary_vendor_image.sign.bin').stat().st_size,
               'lvgl_flash_bytes': sum(code + ro for name, (code, ro, rw) in modules.items() if name.startswith('lvgl_')),
               'font_flash_bytes': fonts,
@@ -288,4 +318,13 @@ def audit():
 
 
 if __name__ == '__main__':
-    audit()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--psram-only', type=Path, metavar='MAP', help='audit PSRAM without a signed bundle')
+    parser.add_argument('--lite', action='store_true', help='expect the lite PSRAM layout')
+    args = parser.parse_args()
+    if args.psram_only:
+        sections = audit_psram(args.psram_only.read_text(), lite=args.lite)
+        print('PSRAM placement audit passed' + (f': {sections[".asset_psram"][1]:,} B pack, '
+              f'{sections[".bench_psram"][1]:,} B benchmark metrics' if sections else ': no lite reservations'))
+    else:
+        audit()

@@ -56,7 +56,7 @@ static uint32_t ota_verify_now(void)
     return HWREG(RTC_BASE + RTC_O_TIME1U);
 }
 
-#if !CC35_OTA_LITE
+#if CC35_BENCH_TRACE && !CC35_OTA_LITE
 static void ota_verify_trace(int end, uint32_t value)
 {
     sys_timeline_event(end ? SYS_TIMELINE_VERIFY_END : SYS_TIMELINE_VERIFY_START, value);
@@ -234,7 +234,7 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
     siv_ota_begin(s, request->length);
 #if CC35_OTA_LITE
     s->fwu = result.install ? &fwu : NULL;
-#else
+#elif CC35_BENCH_TRACE
     s->observe_chunk = ota_verify_trace;
 #endif
     uint32_t start = ota_verify_now(), last_read = start, sample = start;
