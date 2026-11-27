@@ -245,10 +245,7 @@ def verify(ip, container, cap, size, stop):
         return {'ok': False, 'reason': 'invalid_response', 'rate_cap': cap}
 
 
-def fan_setpoint(board, duty, window=4):
-    board.command('LV PAUSE', 'LV OK')
-    board.command(f'FAN {duty}', 'FAN OK duty=')
-    board.wait(board.clock() + 4)
+def fan_window(board, window):
     board.command('FAN STATS RESET', 'FAN STATS RESET OK')
     samples = {}
     until = board.clock() + window
@@ -260,8 +257,28 @@ def fan_setpoint(board, duty, window=4):
         board.wait(min(until, started + 0.05))
     if not samples:
         raise RuntimeError('no settled tach samples')
-    return {'duty': duty, 'rpm': median(samples.values()), 'samples': len(samples),
-            'window_s': window, 'missing_samples': max(round(window * 10), max(samples)) - len(samples)}
+    return median(samples.values()), samples
+
+
+def fan_setpoint(board, duty, window=4, tolerance=0.005, max_settle=24):
+    # A single window right after a reflash read 4% low (V5 session, 2026-11-27): the fan
+    # was still settling. Repeat windows until two consecutive medians agree.
+    board.command('LV PAUSE', 'LV OK')
+    board.command(f'FAN {duty}', 'FAN OK duty=')
+    start = board.clock()
+    board.wait(start + 4)
+    previous, settled = None, False
+    while True:
+        rpm, samples = fan_window(board, window)
+        if previous and abs(rpm - previous) <= tolerance * previous:
+            settled = True
+            break
+        if board.clock() - start >= max_settle:
+            break
+        previous = rpm
+    return {'duty': duty, 'rpm': rpm, 'samples': len(samples), 'window_s': window,
+            'missing_samples': max(round(window * 10), max(samples)) - len(samples),
+            'settled': settled, 'settle_s': round(board.clock() - start, 1)}
 
 
 def fan_curve(board):
@@ -575,7 +592,10 @@ def write_reports(out, config, runs, failure=None):
     setpoint = config.get('setpoint')
     if setpoint:
         lines += [f'Setpoint is the median of {setpoint["samples"]} distinct 10 Hz tach samples '
-                  f'over {setpoint["window_s"]} s at {setpoint["duty"]}% duty after 4 s settling, '
+                  f'over {setpoint["window_s"]} s at {setpoint["duty"]}% duty, taken once two consecutive '
+                  f'{setpoint["window_s"]} s medians agree within 0.5% '
+                  f'(settled after {setpoint.get("settle_s", "?")} s'
+                  f'{"" if setpoint.get("settled", True) else ", **NOT settled within 24 s**"}), '
                   f'with LVGL paused, audio stopped and Wi-Fi joined but idle. '
                   f'Setpoint **{setpoint["rpm"]} RPM**. '
                   f'Missed host reads {setpoint["missing_samples"]}.', '']
