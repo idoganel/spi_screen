@@ -13,10 +13,11 @@ int main(void)
     CHECK(!asset_region_fits(ASSET_PSRAM_BASE - 1, 1));
     CHECK(!asset_region_fits(ASSET_PSRAM_BASE + 1, ASSET_PSRAM_CAPACITY));
     CHECK(!asset_region_fits(UINT32_MAX, 4));
-    CHECK(asset_region_fits(0x60800000, 0));
-    /* X2: without the external-flash code (this host build, CC35_XFLASH=0) the pack
-     * capacity is what it was before the stream ring existed. */
-    CHECK(ASSET_PSRAM_RING_RESERVE == 0U && ASSET_PSRAM_CAPACITY == 8U * 1024U * 1024U - 4096U - 64U);
+    CHECK(asset_region_fits(ASSET_PSRAM_BASE + ASSET_PSRAM_CAPACITY, 0));
+    CHECK(!asset_region_fits(ASSET_PSRAM_BASE + ASSET_PSRAM_CAPACITY + 1, 0));
+    /* The host layout has no X2 or Wi-Fi reservation. */
+    CHECK(ASSET_PSRAM_RING_RESERVE == 0U &&
+          ASSET_PSRAM_CAPACITY == 8U * 1024U * 1024U - 4096U - 64U - ASSET_PSRAM_BENCH_RESERVE);
     asset_pipeline_t pipeline;
     asset_pipeline_begin(&pipeline);
     CHECK(!pipeline.pending && asset_pipeline_buffer(&pipeline) == 0);

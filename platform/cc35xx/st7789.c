@@ -477,6 +477,7 @@ int st7789_wait(void)
                 st7789_async.left = st7789_remaining = 0;
                 st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_TIMEOUT);
                 HwiP_restore(key);
+                sys_timeline_event(SYS_TIMELINE_LCD, st7789_recovery.timeouts);
                 sys_stats_spi_end(0);
                 if (latch) { return st7789_error(); }
                 sys_stats_spi_error();

@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 
+import bench_trace
 from perfrun import parse_line
 from siv_pack import read_container
 from siv_push import checked_path
@@ -28,7 +29,7 @@ LV_SETUP = ('LV RESUME', 'LV PERF 0', 'LV MEM 0', 'LV MODE dtcm8s',
             'LV SCENE fan', 'LV DEMO realistic')
 ERRORS = ('ERROR ', 'ASSET ERROR', 'AUDIO ERROR', 'AUDIO BUSY', 'WIFI FAIL')
 SAFE_LINES = ('BENCH ', 'SYS ', 'FAN ', 'ASSET ', 'AUDIO ', 'LCD ', 'OTA DATA verify ',
-              'LV OK', 'WIFI UP ', 'WIFI DOWN ', *ERRORS)
+              'LV OK', 'WIFI UP ', 'WIFI DOWN ', 'TRACE OK', *ERRORS)
 
 
 def fields(line, prefix, required=()):
@@ -62,8 +63,16 @@ def fan_check(line):
 
 def play_result(line):
     clip, _, data = line.removeprefix('ASSET PLAY ').partition(' ')
-    return {'clip': clip, **fields(data, '', ('frames', 'achieved_fps', 'late',
+    play = {'clip': clip, **fields(data, '', ('frames', 'achieved_fps', 'late',
             'decode_us_avg', 'decode_us_max', 'elapsed_us', 'errors', 'over33', 'periods', 'over50'))}
+    play.update(gap_fps(play))
+    return play
+
+
+def gap_fps(gaps):
+    names = {'mean': 'avg', 'p5': 'p95', 'p1': 'p99', 'min': 'max'}
+    return {f'frame_fps_{name}': 1e6 / gaps[f'gap_us_{key}'] if gaps.get(f'gap_us_{key}') else None
+            for name, key in names.items()}
 
 
 def audio_status(line):
@@ -258,7 +267,6 @@ def fan_setpoint(board, duty, window=4):
 def fan_curve(board):
     board.command('LV PAUSE', 'LV OK')
     origin = board.clock()
-    board.origin = origin
     results = []
     for duty in range(0, 101, 10):
         board.command(f'FAN {duty}', 'FAN OK duty=')
@@ -361,8 +369,69 @@ def read_audio(board):
     return audio_status(next((line for line in lines if line.startswith('AUDIO rate=')), ''))
 
 
+def read_wifi(board, phase):
+    _, lines = board.command('WIFI STATUS', 'WIFI STATS ')
+    status = next((line for line in lines if line.startswith(('WIFI UP ', 'WIFI DOWN '))), '')
+    up = status.startswith('WIFI UP ')
+    row = {'phase': phase, 'wifi_up': up, **fields(status, 'WIFI UP ' if up else 'WIFI DOWN ',
+           ('ip', 'rssi', 'channel'))}
+    for prefix, required in (('WIFI STACK ', ()), ('WIFI HIF ', ()),
+                             ('WIFI STATS ', ('rx_packets', 'rx_failed'))):
+        line = next((line for line in lines if line.startswith(prefix)), '')
+        row.update(fields(line, prefix, required))
+    board.event('wifi', row)
+    return row
+
+
+def read_cpu(board):
+    end, lines = board.command('SYS CPU', 'SYS CPU window_ms=')
+    tasks = [fields(line, 'SYS CPU ', ('task', 'id', 'pct', 'runtime_us'))
+             for line in lines if line.startswith('SYS CPU task=')]
+    if not tasks:
+        raise ValueError('missing SYS CPU task rows')
+    window = fields(end, 'SYS CPU ', ('window_ms',))
+    for task in tasks:
+        board.event('cpu', task)
+    board.event('cpu_window', window)
+    return {'tasks': tasks, **window}
+
+
+def start_trace(board):
+    board.command('TRACE RESET', 'TRACE OK')
+    board.command('TRACE ON', 'TRACE OK')
+
+
+def finish_trace(board, path):
+    if path is None:
+        return None
+    _, lines = board.command('TRACE DUMP', 'TRACE END', timeout=120)
+    trace, records = bench_trace.decode(lines)
+    bench_trace.write_csv(path, records)
+    return {**trace, 'file': path.name, 'long_gaps': bench_trace.gap_context(records)}
+
+
+def video_second_rates(rows, plays):
+    windows = []
+    for play in plays:
+        if 'play_t_ms' in play:
+            begin, end = map(int, play['play_t_ms'].split('/'))
+            # Match SYS's millisecond clock and exclude ambiguous boundary ticks.
+            windows.append(('t', begin + 1, end - 1))
+        else:
+            windows.append(('host_s', play['started_s'], play['host_s']))
+    rates = []
+    for left, right in zip(rows, rows[1:]):
+        elapsed = right['t'] - left['t']
+        # A missing or partial SYS interval should not hide or create a slow second.
+        if not 750 <= elapsed <= 1250:
+            continue
+        if any(begin <= left[key] <= right[key] <= end for key, begin, end in windows):
+            rates.append((right['video_frames'] - left['video_frames']) * 1000 / elapsed)
+    return rates
+
+
 def run_scenario(board, name, run, seconds, duty, clip, every, setpoint, cap=None,
-                 container=None, sender=None):
+                 container=None, sender=None, trace_path=None):
     board.command('SYS LOG off', 'SYS LOG OK')
     board.command('AUDIO STOP', 'AUDIO stopped')
     board.command(f'FAN {0 if name == "B3" else duty}', 'FAN OK duty=')
@@ -371,9 +440,12 @@ def run_scenario(board, name, run, seconds, duty, clip, every, setpoint, cap=Non
     lcd_before = fields(board.command('LCD STATS', 'LCD TIMEOUTS count=')[0], 'LCD TIMEOUTS ', ('count',))
     audio_before = read_audio(board)
     board.wait(board.clock() + 4)
-    board.command('SYS RESET', 'SYS RESET OK')
     board.events = []
     board.origin = board.clock()
+    wifi_start = read_wifi(board, 'start')
+    board.command('SYS RESET', 'SYS RESET OK')
+    if trace_path is not None:
+        start_trace(board)
     board.command('SYS LOG 1000', 'SYS LOG OK')
     if name == 'T2':
         board.command('AUDIO TONE 1000 60000', 'AUDIO tone;')
@@ -413,8 +485,11 @@ def run_scenario(board, name, run, seconds, duty, clip, every, setpoint, cap=Non
             else:
                 board.read()
         elapsed = board.clock() - start
+        if trace_path is not None:
+            board.command('TRACE OFF', 'TRACE OK')
         board.command('SYS LOG off', 'SYS LOG OK')
         board.command('SYS STATS', 'SYS t=')
+        cpu = read_cpu(board)
         fan = fan_stats(board.command('FAN STATS', 'FAN STATS samples=')[0])
         audio = read_audio(board)
         if name == 'T2':
@@ -422,6 +497,7 @@ def run_scenario(board, name, run, seconds, duty, clip, every, setpoint, cap=Non
         else:
             for key in ('underruns', 'errors', 'timeouts', 'recoveries', 'drain_timeouts'):
                 audio[key] = (audio[key] - audio_before[key]) & 0xffffffff
+        wifi_end = read_wifi(board, 'end')
         _, lines = board.command('SYS MEM', 'SYS MEM END')
         mem = memory_status(lines)
         lcd_after = fields(board.command('LCD STATS', 'LCD TIMEOUTS count=')[0], 'LCD TIMEOUTS ', ('count',))
@@ -433,6 +509,10 @@ def run_scenario(board, name, run, seconds, duty, clip, every, setpoint, cap=Non
             board.events.append({'event': 'ota', **transfer})
         metrics = collect_metrics(board, name, fan, mem, audio, lcd_after['count'] - lcd_before['count'],
                                   transfers, setpoint)
+        rows = [e for e in board.events if e['event'] == 'sys']
+        rates = video_second_rates(rows, metrics['video'])
+        metrics.update(cpu=cpu, wifi=[wifi_start, wifi_end], video_second_fps=rates,
+                       sys_samples=len(rows), trace=finish_trace(board, trace_path))
         return {'scenario': name, 'run': run, 'cap_kb_s': cap, 'container': container,
                 'duration_s': elapsed, 'metrics': metrics,
                 'criteria': grade(name, metrics, bool(audio['running']) and elapsed < 59.5)}
@@ -546,11 +626,53 @@ def write_reports(out, config, runs, failure=None):
                                  f'late {p["late"]}, over 33,333 µs {p["over33"]}/{p["periods"]}, '
                                  f'dropped (over 50 ms) {p["over50"]}, '
                                  f'decode avg/max {p["decode_us_avg"]}/{p["decode_us_max"]} µs.')
+                    if p.get('gap_us_p99'):
+                        sd = None if p.get('gap_sq_overflow') else p['gap_us_sd']
+                        lines.append(f'  Gap FPS mean/p5/p1/min {fmt(p["frame_fps_mean"])} / '
+                                     f'{fmt(p["frame_fps_p5"])} / {fmt(p["frame_fps_p1"])} / '
+                                     f'{fmt(p["frame_fps_min"])}, jitter SD {fmt(sd)} µs, '
+                                     f'p99−p50 {p["gap_us_p99"] - p["gap_us_p50"]} µs, '
+                                     f'over 66,667 µs {p["over66"]}.')
                 for t in m['ota']:
                     lines.append(f'- {tag}, OTA at {t["started_s"]:.2f} s, {t["reason"]}, '
                                  f'{fmt(t.get("kb_s"))} KB/s, total/crypto {fmt(t.get("ms_total"))}/'
                                  f'{fmt(t.get("ms_crypto"))} ms, slowest chunk {fmt(t.get("slowest_chunk_us"))} µs, '
                                  f'stalls {fmt(t.get("stalls"))}.')
+        lines.append('')
+    lines += ['## Per-task CPU and Wi-Fi', '',
+              '| Scenario | Cap | Run | SYS samples | Video 1 s fps min/mean (samples) | sys_log CPU % | Top tasks by CPU % | RSSI start/end dBm |',
+              '|---|---:|---:|---:|---|---:|---|---|']
+    for run in runs:
+        m = run.get('metrics', {})
+        cpu = m.get('cpu', run.get('cpu', {}))
+        tasks = cpu.get('tasks', [])
+        top = sorted(tasks, key=lambda task: task['pct'], reverse=True)[:5]
+        logger = next((task['pct'] for task in tasks if task['task'] == 'sys_log'), None)
+        wifi = m.get('wifi', run.get('wifi', []))
+        rates = m.get('video_second_fps', [])
+        second = f'{fmt(min(rates))} / {fmt(sum(rates) / len(rates))} ({len(rates)})' if rates else fmt(None)
+        top_text = ', '.join(f'{task["task"]} {fmt(task["pct"])}%' for task in top)
+        lines.append(f'| {run["scenario"]} | {fmt(run.get("cap_kb_s"))} | {run["run"]} | '
+                     f'{fmt(m.get("sys_samples"))} | {second} | {fmt(logger)} | {top_text} | '
+                     f'{" / ".join(fmt(w["rssi"]) if w["wifi_up"] else "down" for w in wifi)} |')
+    lines += ['', '## Timeline before gaps over 50 ms', '',
+              'Each row counts events in the 100 ms before a frame completed. Rows in the '
+              'first 100 ms can have partial context.', '']
+    for run in runs:
+        trace = run.get('metrics', run).get('trace')
+        if trace is None:
+            continue
+        missing = trace['written'] - trace['retained']
+        lines += [f'### {trace["file"]}', '',
+                  f'{trace["retained"]:,} records retained, {missing:,} overwritten.', '']
+        if trace['long_gaps']:
+            lines += ['| End s from first retained event | Gap ms | Events in preceding 100 ms |',
+                      '|---:|---:|---|']
+            for gap in trace['long_gaps']:
+                counts = ', '.join(f'{k} {v}' for k, v in sorted(gap['counts'].items()))
+                lines.append(f'| {gap["at_us"] / 1e6:.6f} | {gap["gap_us"] / 1000:.3f} | {counts} |')
+        else:
+            lines.append('No retained frame gaps over 50 ms.')
         lines.append('')
     lines += ['## Measurement and configuration', '',
               '- B3 sets fan duty to zero and pauses the LVGL refresh loop with `LV PAUSE`. '
@@ -592,7 +714,8 @@ def write_reports(out, config, runs, failure=None):
 
 def cleanup(board):
     problems = []
-    for command, prefix in (('FAN 0', 'FAN OK duty=0%'), ('AUDIO STOP', 'AUDIO stopped'),
+    for command, prefix in (('TRACE OFF', 'TRACE OK'),
+                            ('FAN 0', 'FAN OK duty=0%'), ('AUDIO STOP', 'AUDIO stopped'),
                             ('SYS LOG off', 'SYS LOG OK')):
         try:
             board.command(command, prefix, timeout=3)
@@ -617,8 +740,8 @@ def session(board, args, sizes, stage_pack, sender=verify):
                        'buffers': '2 x 34-row bands, 16320 bytes each', 'duty': args.duty,
                        'caps_kb_s': args.caps, 'window_s': args.window,
                        'video_every_s': args.video_every, 'containers': [info for _, info in sizes]})
-        wifi, _ = board.command('WIFI STATUS', ('WIFI UP ', 'WIFI DOWN '))
-        if not wifi.startswith('WIFI UP ') or fields(wifi, 'WIFI UP ').get('ip') != args.ip:
+        wifi = read_wifi(board, 'setup')
+        if not wifi['wifi_up'] or wifi['ip'] != args.ip:
             raise ValueError('board is not joined at --ip')
         if any(name in OTA for name in args.scenarios) and config['variant'] != 'product-siv':
             raise ValueError('OTA scenarios require the CC35_SIV_OTA=1 product firmware')
@@ -643,16 +766,26 @@ def session(board, args, sizes, stage_pack, sender=verify):
                     current = f'{name} case {case} run {index}'
                     print(f'Running {current}', flush=True)
                     board.events = []
+                    stem = f'{name}-{case}-{index}'
+                    trace_path = args.out / f'{stem}-trace.csv'
                     try:
                         if name == 'fan-curve':
+                            board.origin = board.clock()
+                            wifi_start = read_wifi(board, 'start')
+                            board.command('SYS RESET', 'SYS RESET OK')
+                            start_trace(board)
                             result = fan_curve(board)
+                            board.command('TRACE OFF', 'TRACE OK')
+                            result.update(cpu=read_cpu(board), wifi=[wifi_start, read_wifi(board, 'end')],
+                                          trace=finish_trace(board, trace_path))
                         else:
                             result = run_scenario(board, name, index, args.window, args.duty,
                                                   clip, args.video_every, setpoint, cap, info,
-                                                  lambda stop: sender(args.ip, path, cap, info['bytes'], stop))
-                        runs.append(result)
+                                                  lambda stop: sender(args.ip, path, cap, info['bytes'], stop),
+                                                  trace_path)
+                        runs.append({**result, 'csv': f'{stem}.csv'})
                     finally:
-                        write_csv(args.out / f'{name}-{case}-{index}.csv', board.events)
+                        write_csv(args.out / f'{stem}.csv', board.events)
     except (OSError, ValueError, RuntimeError, TimeoutError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         detail = str(error) or type(error).__name__
         failure = f'{current}: {detail}. Last console lines: ' + ' / '.join(board.tail)
@@ -666,7 +799,7 @@ def session(board, args, sizes, stage_pack, sender=verify):
     return runs
 
 
-def main(argv=None):
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', required=True)
     parser.add_argument('--ip', required=True, type=ipaddress.IPv4Address)
@@ -702,6 +835,11 @@ def main(argv=None):
         parser.error('check duty, runs, caps, window, scenario list, video cadence and clip ID')
     if 'T2' in args.scenarios and args.window >= 59:
         parser.error('T2 needs a window below 59 s because AUDIO TONE is limited to 60 s')
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
     try:
         sizes = [(path, container_info(path)) for path in args.sizes or ([args.siv] if args.siv else [])]
         for path in (args.wifi, args.pack, args.image, args.out):

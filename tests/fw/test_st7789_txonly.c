@@ -145,6 +145,10 @@ uint32_t prof_cycles_to_us(uint32_t cycles) { return cycles / 160; }
 void sys_stats_spi_begin(uint32_t bytes) { CHECK(bytes); }
 void sys_stats_spi_end(int success) { (void)success; ++test_ends; }
 void sys_stats_spi_error(void) { ++test_errors; }
+void sys_timeline_event(unsigned type, uint32_t value)
+{
+    CHECK(type == SYS_TIMELINE_LCD && value == st7789_recovery.timeouts);
+}
 void cc35_delay_ms(uint32_t ms) { (void)ms; }
 
 static void test_setup(void)

@@ -13,6 +13,7 @@
 #define CC35_PRIO_MEDIA 1
 #define CC35_PRIO_AUDIO 2
 #endif
+#define CC35_PRIO_SYS_LOG 4
 void cc35_start(void (*task)(void *));
 void cc35_console_init(void);
 #if CC35_FLASH_RADIO_TEST

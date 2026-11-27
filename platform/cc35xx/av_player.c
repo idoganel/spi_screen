@@ -15,8 +15,6 @@
 #include <task.h>
 
 typedef struct { asset_audio_t decoder; const asset_entry_t *entry; uint32_t position; } av_player_source_t;
-/* A/V playback has one console owner; keep its report off the 4 KiB stack. */
-static char av_player_text[640] __attribute__((section(".internalRAM.bss.assets")));
 static uint32_t av_player_ms(void) { return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS; }
 static int av_player_check(asset_av_watch_t *watch, uint32_t *completed)
 {
@@ -49,7 +47,7 @@ static void av_player_audio(void *context, uint32_t position, int16_t *stereo, u
     if (n < frames) { memset(stereo + n * 2U, 0, (frames - n) * 4U); }
 }
 int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
-                   uint32_t loops, const asset_playback_io_t *io)
+                   uint32_t loops, const asset_playback_io_t *io, char *text, size_t capacity)
 {
     int error = 0, interrupted = 0;
     uint32_t start_tick = (uint32_t)xTaskGetTickCount(), idle = cc35_idle_ticks();
@@ -130,15 +128,16 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
         underruns += s.underruns; errors += s.errors; recoveries += s.recoveries;
         if (s.min_fill < minimum) { minimum = s.min_fill; }
         if (error) {
-            snprintf(av_player_text, sizeof(av_player_text), "AUDIO ERROR play error=%d completed=%lu failed_recoveries=%lu failed=%lu; device RESET required if failed=1\r\n",
+            snprintf(text, capacity, "AUDIO ERROR play error=%d completed=%lu failed_recoveries=%lu failed=%lu; device RESET required if failed=1\r\n",
                 error, (unsigned long)s.completed, (unsigned long)s.failed_recoveries, (unsigned long)s.failed);
-            cc35_console_write(av_player_text);
+            cc35_console_write(text);
         }
     }
+    sys_stats_play_end();
     uint32_t ticks = (uint32_t)xTaskGetTickCount() - start_tick;
     uint32_t idle_pct = ticks ? (cc35_idle_ticks() - idle) * 100U / ticks : 0;
     st7789_window_stats_t windows = st7789_window_stats();
-    snprintf(av_player_text, sizeof(av_player_text), "ASSET AV %s frames=%lu late=%lu dropped=%lu underruns=%lu min_ring=%lu offset_ms_min/avg/max=%ld/%ld/%ld video_decode_us_avg/max=%llu/%llu audio_decode_us_per_video_frame=%llu audio_refill_us_max=%llu i2s_errors=%lu recoveries=%lu idle_pct=%lu interrupted=%u error=%d windows_cmd=%lu windows_continued=%lu spi_wait_us/frame=%llu\r\n",
+    snprintf(text, capacity, "ASSET AV %s frames=%lu late=%lu dropped=%lu underruns=%lu min_ring=%lu offset_ms_min/avg/max=%ld/%ld/%ld video_decode_us_avg/max=%llu/%llu audio_decode_us_per_video_frame=%llu audio_refill_us_max=%llu i2s_errors=%lu recoveries=%lu idle_pct=%lu interrupted=%u error=%d windows_cmd=%lu windows_continued=%lu spi_wait_us/frame=%llu",
         video->name, (unsigned long)av.presented, (unsigned long)av.late, (unsigned long)av.dropped,
         (unsigned long)underruns, (unsigned long)minimum, (long)(av.offset_min_us / 1000),
         (long)(av.presented ? av.offset_sum_us / av.presented / 1000 : 0), (long)(av.offset_max_us / 1000),
@@ -149,6 +148,8 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
         (unsigned long)errors, (unsigned long)recoveries, (unsigned long)idle_pct, interrupted != 0, error,
         (unsigned long)windows.windows_cmd, (unsigned long)windows.windows_continued,
         (unsigned long long)(av.presented ? wait * 1000000U / prof_hz() / av.presented : 0));
-    cc35_console_write(av_player_text);
+    size_t used = strlen(text);
+    sys_stats_play_format(text + used, capacity - used);
+    cc35_console_write(text);
     return error;
 }

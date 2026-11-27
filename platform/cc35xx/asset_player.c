@@ -19,7 +19,6 @@
 #include "prof.h"
 #include "idle.h"
 #include "sys_stats.h"
-#include "sys_metrics.h"
 #include "st7789.h"
 #include "ui_assets.h"
 #if CC35_WIFI
@@ -35,6 +34,8 @@
 #include <task.h>
 
 #define ASSET_FRAME_CAPACITY (120U * 120U * 3U)
+/* Both play modes have one console owner and leave room for the xflash fields. */
+static char asset_player_play_text[896] __attribute__((section(".internalRAM.bss.assets")));
 extern const uint8_t asset_flash_begin[], asset_flash_end[];
 /* Both PSRAM objects live in NOINIT linker sections (cc35xx_freertos.cmd): the C
  * runtime must never clear them or a soft reset would lose the retained pack.
@@ -299,7 +300,6 @@ static int asset_player_play(const char *id, uint32_t loops)
     uint64_t decode = 0, wait = 0, clock = 0, decoded = 0, sent = 0, compressed = 0;
     uint32_t maximum = 0, frames = 0, late = 0, errors = 0, previous = prof_cycles();
     uint32_t completion = previous;
-    sys_periods_t periods = {0};
     uint32_t start_tick = (uint32_t)xTaskGetTickCount(), idle = cc35_idle_ticks();
     asset_pipeline_t pipeline;
     asset_pipeline_begin(&pipeline);
@@ -307,8 +307,10 @@ static int asset_player_play(const char *id, uint32_t loops)
                               (uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, 0, 1)},
         asset_player_clock, asset_player_wait, asset_player_send, NULL};
     asset_entry_t audio;
+    sys_stats_play_begin();
     if (!stream && !asset_audio_find(asset_player_pack(), &e, &audio)) {
-        int result = av_player_play(&e, &audio, loops, &io);
+        int result = av_player_play(&e, &audio, loops, &io, asset_player_play_text,
+                                     sizeof(asset_player_play_text));
         lcd_buffers_release(LCD_BUFFERS_BENCH);
         return result;
     }
@@ -344,7 +346,6 @@ static int asset_player_play(const char *id, uint32_t loops)
             clock += (uint32_t)(now - previous); previous = now;
             uint64_t deadline = asset_frame_deadline(frames, e.fps_num, e.fps_den);
             uint32_t period = frames > 1 ? prof_cycles_to_us(now - completion) : 0u;
-            if (period) { sys_period_add(&periods, period); }
             sys_stats_video(prof_cycles_to_us(now - frame_start),
                 prof_cycles_to_us(stats.decode), asset_player_us(clock) > deadline, 0, period);
             completion = now;
@@ -360,6 +361,7 @@ static int asset_player_play(const char *id, uint32_t loops)
 #if CC35_WIFI
 playback_done:
 #endif
+    sys_stats_play_end();
     (void)st7789_wait();
     lcd_buffers_release(LCD_BUFFERS_BENCH);
 #if CC35_XFLASH
@@ -368,12 +370,12 @@ playback_done:
 #endif
     uint64_t us = asset_player_us(clock);
     uint32_t fps = us ? (uint32_t)((uint64_t)frames * 1000000000U / us) : 0;
-    /* This caller remains on the stack during the A/V dispatch above. */
-    static char text[640] __attribute__((section(".internalRAM.bss.assets")));
+    char *text = asset_player_play_text;
+    const size_t capacity = sizeof(asset_player_play_text);
     st7789_window_stats_t windows = st7789_window_stats();
     uint32_t ticks = (uint32_t)xTaskGetTickCount() - start_tick;
     uint32_t idle_pct = ticks ? (cc35_idle_ticks() - idle) * 100U / ticks : 0;
-    snprintf(text, sizeof(text), "ASSET PLAY %s src=%s frames=%lu target_fps=%lu/%lu achieved_fps=%lu.%03lu late=%lu decode_us_avg=%llu decode_us_max=%llu spi_wait_us/frame=%llu decoded_bytes/frame=%llu sent_bytes/frame=%llu compressed_bytes/frame=%llu elapsed_us=%llu errors=%lu windows_cmd=%lu windows_continued=%lu idle_pct=%lu",
+    snprintf(text, capacity, "ASSET PLAY %s src=%s frames=%lu target_fps=%lu/%lu achieved_fps=%lu.%03lu late=%lu decode_us_avg=%llu decode_us_max=%llu spi_wait_us/frame=%llu decoded_bytes/frame=%llu sent_bytes/frame=%llu compressed_bytes/frame=%llu elapsed_us=%llu errors=%lu windows_cmd=%lu windows_continued=%lu idle_pct=%lu",
         e.name, asset_player_source_name(), (unsigned long)frames, (unsigned long)e.fps_num, (unsigned long)e.fps_den,
         (unsigned long)(fps / 1000), (unsigned long)(fps % 1000), (unsigned long)late,
         (unsigned long long)(frames ? asset_player_us(decode) / frames : 0),
@@ -384,12 +386,11 @@ playback_done:
     size_t used = strlen(text);
 #if CC35_XFLASH
     if (stream) {
-        asset_xflash_play_format(xplay, us, text + used, sizeof(text) - used);
+        asset_xflash_play_format(xplay, us, text + used, capacity - used);
         used = strlen(text);
     }
 #endif
-    snprintf(text + used, sizeof(text) - used, " over33=%lu periods=%lu over50=%lu\r\n",
-        (unsigned long)periods.over33, (unsigned long)periods.count, (unsigned long)periods.over50);
+    sys_stats_play_format(text + used, capacity - used);
     cc35_console_write(text);
     return errors ? -1 : 0;
 }

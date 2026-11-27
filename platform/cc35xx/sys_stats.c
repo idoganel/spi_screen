@@ -10,6 +10,9 @@
 #include <task.h>
 #include <queue.h>
 #include <ti/drivers/dpl/HwiP.h>
+#include <ti/devices/cc35xx/inc/hw_memmap.h>
+#include <ti/devices/cc35xx/inc/hw_rtc.h>
+#include <ti/devices/cc35xx/inc/hw_types.h>
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -39,6 +42,146 @@ static int sys_have_refresh;
 static int sys_continuous_refresh;
 static sys_periods_t sys_frame_periods;
 static TickType_t sys_fan_at;
+#define SYS_TIMELINE_ITEMS 65536U
+static struct {
+    uint64_t records[SYS_TIMELINE_ITEMS];
+    union { sys_gaps_t stats; uint8_t reserve[2048]; } gaps;
+} sys_bench __attribute__((section(".bench_psram"), aligned(32)));
+_Static_assert(sizeof(sys_bench) == ASSET_PSRAM_BENCH_RESERVE, "D9b PSRAM reservation");
+static uint32_t sys_timeline_written, sys_timeline_enabled;
+static uint32_t sys_play_start, sys_play_end;
+
+/* Call with IRQs masked so task and I2S callback producers share one order. */
+static void sys_timeline_store(unsigned type, uint32_t value)
+{
+    if (!sys_timeline_enabled) { return; }
+    if (value > 0xffffffu) { value = 0xffffffu; }
+    uint32_t now = HWREG(RTC_BASE + RTC_O_TIME1U);
+    uint32_t packed = (value << 8) | type;
+    uint64_t *slot = &sys_bench.records[sys_timeline_written++ & (SYS_TIMELINE_ITEMS - 1u)];
+    /* TI Clang splits a C uint64_t assignment into two stores here. */
+    __asm volatile("strd %1, %2, [%0]" : : "r"(slot), "r"(now), "r"(packed) : "memory");
+}
+
+void sys_timeline_event(unsigned type, uint32_t value)
+{
+    uintptr_t key = HwiP_disable();
+    sys_timeline_store(type, value);
+    HwiP_restore(key);
+}
+
+static uint32_t sys_stats_elapsed_ms(void)
+{
+    return (uint32_t)((prof_runtime_ticks() - sys_origin) / 125);
+}
+
+void sys_stats_play_begin(void)
+{
+    /* Only the console's playback path uses this histogram. No IRQ mask
+     * is needed, and NOINIT avoids clearing PSRAM on every boot. */
+    memset(&sys_bench.gaps.stats, 0, sizeof(sys_bench.gaps.stats));
+    sys_play_start = sys_stats_elapsed_ms();
+}
+
+void sys_stats_play_end(void)
+{
+    sys_play_end = sys_stats_elapsed_ms();
+}
+
+void sys_stats_play_format(char *out, size_t capacity)
+{
+    const sys_gaps_t *g = &sys_bench.gaps.stats;
+    const sys_periods_t *p = &g->periods;
+    snprintf(out, capacity, " over33=%lu periods=%lu over50=%lu gap_us_min=%lu gap_us_avg=%lu"
+        " gap_us_p50=%lu gap_us_p95=%lu gap_us_p99=%lu gap_us_max=%lu gap_us_sd=%lu over66=%lu"
+        " gap_sq_overflow=%u play_t_ms=%lu/%lu\r\n",
+        (unsigned long)p->over33, (unsigned long)p->count, (unsigned long)p->over50,
+        (unsigned long)g->min, (unsigned long)(p->count ? g->sum / p->count : 0),
+        (unsigned long)sys_gaps_percentile(g, 50), (unsigned long)sys_gaps_percentile(g, 95),
+        (unsigned long)sys_gaps_percentile(g, 99), (unsigned long)g->max,
+        (unsigned long)sys_gaps_sd(g), (unsigned long)g->over66, (unsigned)(g->sum_sq == UINT64_MAX),
+        (unsigned long)sys_play_start, (unsigned long)sys_play_end);
+}
+
+static size_t sys_timeline_varint(uint8_t *out, uint32_t value)
+{
+    size_t n = 0;
+    while (value >= 128u) {
+        out[n++] = (uint8_t)(value | 128u);
+        value >>= 7;
+    }
+    out[n++] = (uint8_t)value;
+    return n;
+}
+
+static void sys_timeline_base64(char *out, uint8_t *data, size_t n)
+{
+    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    data[n] = data[n + 1] = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        unsigned a = data[i], b = data[i + 1], c = data[i + 2];
+        *out++ = alphabet[a >> 2];
+        *out++ = alphabet[((a & 3u) << 4) | (b >> 4)];
+        *out++ = alphabet[((b & 15u) << 2) | (c >> 6)];
+        *out++ = alphabet[c & 63u];
+    }
+    if (n % 3) { out[-1] = '='; }
+    if (n % 3 == 1) { out[-2] = '='; }
+    memcpy(out, "\r\n", 3);
+}
+
+static void sys_timeline_dump(uint32_t written)
+{
+    /* Fit each line in one UART staging buffer, even with maximum varints. */
+    enum { batch = 16, bytes = batch * 9 };
+    char line[4 * ((bytes + 2) / 3) + 40];
+    uint8_t data[bytes + 2];
+    uint32_t retained = written < SYS_TIMELINE_ITEMS ? written : SYS_TIMELINE_ITEMS;
+    uint32_t first = written - retained;
+    uint32_t prev = retained ? (uint32_t)sys_bench.records[first & (SYS_TIMELINE_ITEMS - 1u)] : 0;
+    snprintf(line, sizeof(line), "TRACE BEGIN us=%lu written=%lu retained=%lu\r\n",
+        (unsigned long)prev, (unsigned long)written, (unsigned long)retained);
+    cc35_console_write(line);
+    for (uint32_t i = 0; i < retained;) {
+        uint32_t at = i;
+        size_t n = 0;
+        for (unsigned j = 0; j < batch && i < retained; ++j, ++i) {
+            uint64_t item = sys_bench.records[(first + i) & (SYS_TIMELINE_ITEMS - 1u)];
+            uint32_t now = (uint32_t)item, packed = (uint32_t)(item >> 32);
+            n += sys_timeline_varint(data + n, now - prev);
+            n += sys_timeline_varint(data + n, ((packed >> 8) << 3) | (packed & 7u));
+            prev = now;
+        }
+        int prefix = snprintf(line, sizeof(line), "TRACE DATA %lu %08lx ",
+            (unsigned long)at, (unsigned long)asset_crc32(data, n));
+        sys_timeline_base64(line + prefix, data, n);
+        cc35_console_write(line);
+    }
+    cc35_console_write("TRACE END\r\n");
+}
+
+int sys_timeline_command(const char *line)
+{
+    if (strncmp(line, "TRACE", 5) || (line[5] && line[5] != ' ')) { return 0; }
+    enum { off, on, reset, dump };
+    const char *const commands[] = {"OFF", "ON", "RESET", "DUMP"};
+    const char *arg = line + 5 + (line[5] == ' ');
+    unsigned action = 0;
+    while (action <= dump && strcmp(arg, commands[action])) { ++action; }
+    if (action > dump) {
+        cc35_console_write("ERROR TRACE ON|OFF|RESET|DUMP\r\n");
+        return 1;
+    }
+    uintptr_t key = HwiP_disable();
+    if (action == reset) { sys_timeline_written = 0; }
+    else { sys_timeline_enabled = action == on; }
+    uint32_t written = sys_timeline_written;
+    HwiP_restore(key);
+    if (action == dump) { sys_timeline_dump(written); }
+    else { cc35_console_write("TRACE OK\r\n"); }
+    return 1;
+}
+
 #if CC35_FLASH_RADIO_TEST
 void sys_stats_health(sys_stats_health_t *out)
 {
@@ -85,10 +228,12 @@ void sys_stats_video(uint32_t frame_us, uint32_t decode_us, uint32_t late, uint3
                      uint32_t period_us)
 {
     uintptr_t key = HwiP_disable();
+    sys_timeline_store(late ? SYS_TIMELINE_LATE_FRAME : SYS_TIMELINE_FRAME, period_us);
     sys_hist_add(&sys_video_hist, frame_us); sys_hist_add(&sys_decode_hist, decode_us);
     sys_late += late; sys_dropped += dropped;
     if (period_us) { sys_period_add(&sys_frame_periods, period_us); }
     HwiP_restore(key);
+    if (period_us) { sys_gaps_add(&sys_bench.gaps.stats, period_us); }
 }
 
 void sys_stats_pool(uint32_t total, uint32_t free_bytes, uint32_t high, uint32_t frag)
@@ -123,12 +268,16 @@ void sys_stats_spi_error(void)
 }
 void sys_stats_http(uint32_t bytes)
 {
-    uintptr_t key = HwiP_disable(); sys_http_bytes += bytes; HwiP_restore(key);
+    uintptr_t key = HwiP_disable();
+    sys_http_bytes += bytes;
+    sys_timeline_store(SYS_TIMELINE_HTTP, bytes);
+    HwiP_restore(key);
 }
 void sys_stats_audio(uint32_t underruns, uint32_t fill)
 {
     uintptr_t key = HwiP_disable();
     sys_audio_underruns += underruns;
+    if (underruns) { sys_timeline_store(SYS_TIMELINE_AUDIO, underruns); }
     if (fill < sys_audio_min) { sys_audio_min = fill; }
     HwiP_restore(key);
 }
@@ -199,7 +348,7 @@ static void sys_cpu(void)
             (unsigned long)(pct / 100), (unsigned long)(pct % 100), (unsigned long long)(used * 8));
         cc35_console_write(sys_text);
     }
-    uint32_t ms = (uint32_t)((prof_runtime_ticks() - sys_origin) * 8 / 1000);
+    uint32_t ms = sys_stats_elapsed_ms();
     uint32_t idle = ms ? (uint32_t)((uint64_t)(cc35_idle_ticks() - sys_idle_origin) * 100 / ms) : 0;
     snprintf(sys_text, sizeof(sys_text), "SYS CPU window_ms=%llu other_pct=unavailable unaccounted_us=%llu registry_overflow=%lu idle_pct=%lu\r\n",
         (unsigned long long)(wall * 8 / 1000), (unsigned long long)(wall > accounted ? (wall - accounted) * 8 : 0),
@@ -235,7 +384,8 @@ static void sys_mem(void)
         (unsigned long)total, (unsigned long)(total - free_bytes), (unsigned long)high, (unsigned long)frag,
         (unsigned long)((uint32_t)xTaskGetTickCount() - sys_pool_at));
     cc35_console_write(sys_text);
-    snprintf(sys_text, sizeof(sys_text), "SYS MEM draw_pair_DTCM=32640 draw_pair_DMEM=32640 SPI_stage_rx_DMEM=32768 asset_frames_DMEM=86400 audio_ring_DMEM=4096 pack_PSRAM=%u retained_header_PSRAM=64\r\n", ASSET_PSRAM_CAPACITY);
+    snprintf(sys_text, sizeof(sys_text), "SYS MEM draw_pair_DTCM=32640 draw_pair_DMEM=32640 SPI_stage_rx_DMEM=32768 asset_frames_DMEM=86400 audio_ring_DMEM=4096 pack_PSRAM=%u retained_header_PSRAM=64 trace_PSRAM=%u\r\n",
+        ASSET_PSRAM_CAPACITY, ASSET_PSRAM_BENCH_RESERVE);
     cc35_console_write(sys_text);
     uint64_t now;
     UBaseType_t n = sys_snapshot(&now);
@@ -258,7 +408,7 @@ static void sys_stats_line(void)
     taskENTER_CRITICAL();
     uint64_t now = prof_runtime_ticks(), wall = now - sys_origin;
     uint64_t spi = sys_spi_ticks + (sys_spi_pending ? now - sys_spi_start : 0);
-    s.t = (uint32_t)(wall * 8 / 1000);
+    s.t = (uint32_t)(wall / 125);
     s.idle_ticks = cc35_idle_ticks() - sys_idle_origin;
     s.cpu_idle = s.t ? (uint32_t)((uint64_t)s.idle_ticks * 100 / s.t) : 0;
     if (s.cpu_idle > 100) { s.cpu_idle = 100; }
@@ -342,7 +492,11 @@ static void sys_task(void *arg)
 #if LV_TRACE
             else if (request >= 4 && request <= 6) { sys_trace_control(request - 4); }
 #endif
-            else { cc35_console_write("SYS LOG OK\r\n"); }
+            else {
+                sys_period = request - 7u;
+                sys_log_at = (uint32_t)xTaskGetTickCount();
+                cc35_console_write("SYS LOG OK\r\n");
+            }
             xQueueSend(sys_replies, &done, portMAX_DELAY);
         }
         uint32_t now = (uint32_t)xTaskGetTickCount();
@@ -370,7 +524,7 @@ int sys_stats_start(void)
     sys_requests = xQueueCreateStatic(1, sizeof(unsigned), sys_request_storage, &sys_request_state);
     sys_replies = xQueueCreateStatic(1, 1, sys_reply_storage, &sys_reply_state);
     return !sys_requests || !sys_replies || !xTaskCreateStatic(sys_task, "sys_log",
-        sizeof(sys_stack) / sizeof(StackType_t), NULL, 0, sys_stack, &sys_task_state) ? -1 : 0;
+        sizeof(sys_stack) / sizeof(StackType_t), NULL, CC35_PRIO_SYS_LOG, sys_stack, &sys_task_state) ? -1 : 0;
 }
 
 int sys_stats_command(const char *line)
@@ -401,7 +555,7 @@ int sys_stats_command(const char *line)
         if (!strcmp(word[2], "OFF")) { period = 0; end = word[2] + strlen(word[2]); }
         if (!*end && (!strcmp(word[2], "OFF") || (period >= 250 && period <= 60000)) &&
             (!strcmp(word[2], "OFF") || isdigit((unsigned char)word[2][0]))) {
-            sys_period = (uint32_t)period; sys_log_at = (uint32_t)xTaskGetTickCount(); request = 7;
+            request = (unsigned)period + 7u;
         }
     }
 #if LV_TRACE

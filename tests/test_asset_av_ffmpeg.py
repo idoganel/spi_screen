@@ -46,6 +46,20 @@ def main():
             '--video', 'source', source, '--seconds', '0.2', *opts)
         binary = converted.read_bytes()
         assert struct.unpack_from('<I', binary, 16)[0] == (1 if disabled else 2)
+    seek_source = output / 'seek-source.mkv'
+    run('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=240x240:r=30:d=0.8',
+        '-f', 'lavfi', '-i', 'sine=f=1000:r=44100:d=0.8', '-c:v', 'ffv1', '-c:a', 'pcm_s16le',
+        '-y', seek_source)
+    selections = []
+    for offset in ('0', '0.4'):
+        converted = output / f'seek-{offset}.bin'
+        run(sys.executable, '-B', ROOT / 'tools/assetpack.py', 'build', converted, '--exe', args.exe,
+            '--video', 'seek', seek_source, '--start', offset, '--seconds', '0.2')
+        binary = converted.read_bytes()
+        assert struct.unpack_from('<I', binary, 16)[0] == 2
+        assert struct.unpack_from('<I', binary, 32 + 44)[0] == 6
+        selections.append(binary)
+    assert selections[0] != selections[1]
     print('A/V lavfi, extraction, resampling, padding, opt-out PASS')
 
 

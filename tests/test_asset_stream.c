@@ -10,7 +10,7 @@
 /* The firmware with Wi-Fi and xflash: the ring comes off the pack region. */
 #if defined(CC35_WIFI) && CC35_WIFI && defined(CC35_XFLASH) && CC35_XFLASH
 _Static_assert(ASSET_STREAM_RING_BYTES == 1048576U, "8 slots of 128 KiB");
-_Static_assert(ASSET_PSRAM_CAPACITY == 8056768U - 1048576U, "ring carved from the top of the pack region");
+_Static_assert(ASSET_PSRAM_CAPACITY == 6481856U, "pack fits below both PSRAM rings");
 #endif
 _Static_assert(ASSET_STREAM_SLOT_BYTES >= ASSET_FRAME_MAX_BYTES, "a slot holds the worst-case frame");
 _Static_assert(ASSET_FRAME_MAX_BYTES == 115296U, "96 descriptor bytes + 115,200 payload bytes");

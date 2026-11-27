@@ -71,17 +71,17 @@ sys_psram_end = end(PSRAM);
 #ifdef CC35_OTA_LITE_VENDOR_KIB
 sys_psram_reserved = 0;
 #else
-/* All PSRAM is reserved: scratch, retained header/pack, X2's streaming ring and the
- * optional heap. */
+/* All PSRAM is reserved: scratch, retained header/pack, benchmark metrics,
+ * X2's streaming ring and the optional heap. */
 #if CC35_XFLASH
 sys_psram_ring_reserved = sys_psram_ring_size;
 #else
 sys_psram_ring_reserved = 0;
 #endif
 #if CC35_WIFI
-sys_psram_reserved = sys_psram_scratch_size + sys_psram_header_size + sys_psram_pack_size + sys_psram_ring_reserved + sys_psram_heap_size;
+sys_psram_reserved = sys_psram_scratch_size + sys_psram_header_size + sys_psram_pack_size + sys_psram_ring_reserved + sys_psram_bench_size + sys_psram_heap_size;
 #else
-sys_psram_reserved = sys_psram_scratch_size + sys_psram_header_size + sys_psram_pack_size + sys_psram_ring_reserved;
+sys_psram_reserved = sys_psram_scratch_size + sys_psram_header_size + sys_psram_pack_size + sys_psram_ring_reserved + sys_psram_bench_size;
 #endif
 #endif
 /* Ordered groups below export actual extents for the runtime MEM command. */
@@ -181,6 +181,15 @@ SECTIONS
     .psram_boot_scratch : { . += 4096; } > 0x60000000, type = NOLOAD, RUN_SIZE(sys_psram_scratch_size)
     .asset_psram_hdr : {} > 0x60001000, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_header_size)
     .asset_psram : {} > 0x60001040, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_pack_size)
+#if CC35_XFLASH && CC35_WIFI
+    .bench_psram : {} > 0x6062f800, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_bench_size)
+#elif CC35_XFLASH
+    .bench_psram : {} > 0x6067f800, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_bench_size)
+#elif CC35_WIFI
+    .bench_psram : {} > 0x6072f800, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_bench_size)
+#else
+    .bench_psram : {} > 0x6077f800, type = NOINIT, ALIGN(32), RUN_SIZE(sys_psram_bench_size)
+#endif
 #if CC35_XFLASH
     /* X2: 8 frame slots of 128 KiB for streaming playback from the external flash, the top
      * 1 MiB of the pack region (right below the RTOS heap with Wi-Fi). NOINIT like the pack:

@@ -360,7 +360,7 @@ Late frames are retained to preserve VIDEO SKIP dependencies. No output or
 allocation occurs in VIDEO frame paths. PLAY's end record is shaped as:
 
 ```text
-ASSET PLAY v_motion src=flash frames=150 target_fps=30/1 achieved_fps=... late=... decode_us_avg=... decode_us_max=... spi_wait_us/frame=... decoded_bytes/frame=... sent_bytes/frame=... compressed_bytes/frame=... elapsed_us=... errors=0 ... over33=... periods=... over50=...
+ASSET PLAY v_motion src=psram frames=150 target_fps=30/1 achieved_fps=... late=... decode_us_avg=... decode_us_max=... spi_wait_us/frame=... decoded_bytes/frame=... sent_bytes/frame=... compressed_bytes/frame=... elapsed_us=... errors=0 ... over33=... periods=... over50=... gap_us_min=... gap_us_avg=... gap_us_p50=... gap_us_p95=... gap_us_p99=... gap_us_max=... gap_us_sd=... over66=... gap_sq_overflow=0 play_t_ms=.../...
 ```
 
 `late` counts frames that finished after their cumulative 30 fps deadline,
@@ -368,6 +368,32 @@ by any amount. The player catches up, so `achieved_fps` can stay at 30.
 `over50` counts dropped frames: frame periods over 50 ms, where the previous
 frame was shown for two slots. `over33` is informational
 ([SYS fields](hardware-profile.md)).
+
+`periods` is the number of completion gaps, excluding the first frame
+without a previous completion. Min, mean, max and population SD use
+the sampled gaps. Mean and SD round down to integer µs. Percentiles use
+nearest rank and report the inclusive upper edge of a 256 µs bin,
+clipped to the observed maximum. Bins cover 16,384–81,919 µs. Lower
+samples share one bin and a percentile landing above the range reports
+the play maximum. This resolves 33 ms from 34 ms without a division in
+the update path. `over66` counts gaps strictly above 66,667 µs.
+`gap_sq_overflow=1` means the sum of squares saturated and SD is
+unavailable. `play_t_ms` gives start/end on the `SYS t` clock.
+`ASSET AV` appends the same fields and measures gaps within each
+audio-clocked loop. A zero-period play reports zero gap statistics.
+
+### Benchmark a section of a local clip
+
+```powershell
+python -B tools/assetpack.py build build/real-clip.bin --video real_clip C:/path/to/local-video.mp4 --start 12.5 --seconds 5 --fps 30 --no-audio
+```
+
+FFmpeg seeks to 12.5 s before encoding and takes up to five seconds.
+Without `--no-audio`, extraction seeks to the same time on the source
+audio. For the default Wi-Fi + X2 product, keep the complete pack at
+or below **6,481,856 B**. The encoder prints its size. Shorten the
+selection if it exceeds the board's `ASSET LIST` capacity. Use
+`--pack build/real-clip.bin --clip real_clip` with the benchmark.
 
 Decode timing covers non-SKIP decoder calls, including block lookup and CPU
 reads; SPI wait counts blocking completion waits separately. Command/DMA setup
@@ -914,14 +940,15 @@ Each source keeps its own byte budget; the format does not know about them:
 |---|---:|---|
 | Built-in (app slot, `ASSET_PACK`) | what fits the signed image (headroom audit >= 64 KiB) | `embed_assets.py`, link, `fw_audit.py` |
 | Internal store (P2) | 1,310,656 | `ASSET SAVE` |
-| PSRAM, Wi-Fi image (default) | **7,008,192** (was 8,056,768) | `ASSET LOAD`, `POST /pack` |
-| PSRAM, `CC35_WIFI=0` | 7,335,872 (was 8,384,448) | same |
-| PSRAM, `CC35_XFLASH=0` | 8,056,768 / 8,384,448, unchanged | same |
+| PSRAM, Wi-Fi + X2 (default) | **6,481,856** | `ASSET LOAD`, `POST /pack` |
+| PSRAM, `CC35_WIFI=0` with X2 | 6,809,536 | `ASSET LOAD` |
+| PSRAM, `CC35_XFLASH=0` | 7,530,432 with Wi-Fi, 7,858,112 without it | `ASSET LOAD`, `POST /pack` with Wi-Fi |
 | External flash (X2) | 16,773,120 (device 16 MiB - 4 KiB) | `ASSET LOAD ... xflash`, `tools/packload.py --dest xflash` |
 
-The PSRAM figures are 1,048,576 B smaller because the streaming ring below is carved off the
-top of the pack region (`ASSET LIST` prints `capacity=` and `ring_bytes=`). A part larger
-than 16 MiB (`XF INFO limited=1`) is capped at its first 16 MiB.
+X2 reserves 1,048,576 B for its streaming ring and D9b reserves 526,336 B
+for benchmark metrics. `ASSET LIST` prints the running build's
+`capacity=` and `ring_bytes=`. A part larger than 16 MiB
+(`XF INFO limited=1`) is capped at its first 16 MiB.
 
 ### Store layout
 
