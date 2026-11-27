@@ -5,3 +5,7 @@ secrets/
 .vs/
 *.user
 .claude/settings.local.json
+
+# Owner media and comparison renders (third-party video, never commit)
+media/
+*.mp4
