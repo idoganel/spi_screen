@@ -3,6 +3,7 @@ param(
     [switch]$Clean,
     [switch]$Unsigned,
     [string[]]$MakeVariables = @(),
+    [ValidateRange(1, 2147483647)][int]$Jobs,
     # Optional host encoder (e.g. build/host-mingw/assetpack.exe from check-mingw.ps1).
     [string]$AssetPack = ''
 )
@@ -16,8 +17,17 @@ $saved_tmp = $env:TMP
 
 Push-Location $repo_root
 try {
+    if (-not $PSBoundParameters.ContainsKey('Jobs')) {
+        if ($env:MAKE_JOBS) {
+            if (-not [int]::TryParse($env:MAKE_JOBS, [ref]$Jobs) -or $Jobs -lt 1) {
+                throw 'MAKE_JOBS must be a positive integer.'
+            }
+        } else {
+            $Jobs = [Environment]::ProcessorCount
+        }
+    }
     # Also accept the documented single string of whitespace-separated assignments.
-    $MakeVariables = @($MakeVariables | ForEach-Object { $_ -split '\s+' } | Where-Object { $_ })
+    $MakeVariables = @($MakeVariables | ForEach-Object { $_.Trim() -split '\s+(?=[A-Za-z_][A-Za-z0-9_]*=)' } | Where-Object { $_ })
     $settings = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     foreach ($variable in $MakeVariables) {
         if ($variable -cnotmatch '^([A-Za-z_][A-Za-z0-9_]*)=([^\r\n]+)$') {
@@ -67,7 +77,7 @@ try {
     $gmake_override = @($MakeVariables | Where-Object { $_ -match '^GMAKE=' } | Select-Object -First 1)
     if ($gmake_override) { $make = $gmake_override[0].Substring(6) }
     $make_args = @('-f', 'firmware/cc35xx/makefile', 'all') + $MakeVariables
-    $make_args += "FW_UNSIGNED=$([int]$Unsigned.IsPresent)"
+    $make_args += "FW_UNSIGNED=$([int]$Unsigned.IsPresent)", "FW_MAKE_JOBS=$Jobs"
     $pack_override = @($MakeVariables | Where-Object { $_ -match '^ASSET_PACK=' })
     # P2 reserves persistent flash in both variants. Keep the short built-in
     # fallback; larger packs arrive over Wi-Fi/UART into PSRAM.
@@ -98,7 +108,10 @@ try {
     if ($make_exit -ne 0) {
         throw "Firmware build failed (make exit $make_exit). See $log"
     }
-    $warnings = @(Get-Content -LiteralPath $log | Where-Object { $_ -match ':\d+:\d+: warning:' })
+    $objects = Get-Content -LiteralPath (Join-Path $fw_build 'objects.txt')
+    $warnings = @($objects | ForEach-Object {
+        Get-Content -LiteralPath "$_.diag" | Where-Object { $_ -match ':\d+:\d+: warning:' }
+    })
     $own_warnings = @($warnings | Where-Object { ('/' + $_) -match '[\\/]firmware[\\/]|[\\/]platform[\\/](cc35xx|common)[\\/]|[\\/]common[\\/]|[\\/]ui[\\/]|[\\/]assets[\\/]|[\\/]config[\\/]' }).Count
     Write-Host "Compiler warnings: our files=$own_warnings, generated/SDK=$($warnings.Count - $own_warnings)"
     $artifacts = @('spi_screen.out', 'spi_screen.map')

@@ -3,6 +3,7 @@
 import json
 import sys
 from pathlib import Path
+from fw_build_files import write_if_changed
 
 COMPONENTS = 'programming_debug_and_ota_signed_components'
 
@@ -24,7 +25,7 @@ def normalize(path):
     settings = json.loads(path.read_text())
     image_paths(settings[COMPONENTS], Path.cwd())
     image_paths(settings[COMPONENTS])
-    path.write_text(json.dumps(settings, indent=2) + '\n', encoding='utf-8')
+    write_if_changed(path, (json.dumps(settings, indent=2) + '\n').encode('utf-8'))
 
 
 if __name__ == '__main__':

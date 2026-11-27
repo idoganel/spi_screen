@@ -1,11 +1,10 @@
 # Adapted from doom_cc35; all generated tools/artifacts stay in this worktree.
 SHELL := cmd.exe
 .DEFAULT_GOAL := all
-.NOTPARALLEL:
-# GNU make cannot handle spaces in targets, prerequisites or wildcard patterns, and this repo may live
-# under such a path (OneDrive - ...). So every path make sees is relative to the repo root: run make
-# from the repo root with -f firmware/cc35xx/makefile (scripts/build-fw.ps1 does). Absolute paths are
-# used only for the read-only tool installs (paths.mk) and inside quoted command arguments.
+.DELETE_ON_ERROR:
+# Unescaped spaces split make's path lists, and this repo may live
+# under such a path (OneDrive - ...). Keep worktree targets repo-relative and run make from
+# the repo root with -f firmware/cc35xx/makefile (scripts/build-fw.ps1 does).
 FW_DIR := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 REPO_DIR := .
 include $(FW_DIR)/paths.mk
@@ -55,7 +54,9 @@ OTA_LITE_LINK = -Wl,--define=CC35_OTA_LITE_VENDOR_KIB=$(vendor_app_slot1_size)
 endif
 TOOLBOX_RUNTIME := build/fw/toolbox-runtime
 TOOLBOX_CMD := $(TOOLBOX_RUNTIME)/simplelink-wifi-toolbox.exe --temp_dir $(BUILD_DIR)/temp
-CC := "$(TICLANG_ARMCOMPILER)/bin/tiarmclang.exe"
+CC_EXE := $(TICLANG_ARMCOMPILER)/bin/tiarmclang.exe
+CC := "$(CC_EXE)"
+FW_MAKE_JOBS ?= $(or $(MAKE_JOBS),$(NUMBER_OF_PROCESSORS),1)
 # F1 deliberately supports only the proven board #2X image configuration.
 override CC35_HAVE_PSRAM := 1
 override CC35_FLASH := IS25WJ032F
@@ -136,16 +137,16 @@ endif
 ifeq ($(filter $(LVGL_FAST_MEM),0 1),)
 $(error LVGL_FAST_MEM must be 0 or 1)
 endif
-# Configure rewrites both path manifests before the compile submake reads them.
-ifeq ($(MAKECMDGOALS),compile)
+# Configure publishes both path manifests before the compile submake reads them.
+ifneq ($(filter compile link,$(MAKECMDGOALS)),)
 -include $(BUILD_DIR)/lvgl_sources.mk
 endif
-GIT_SHA := $(shell git -C "$(REPO_DIR)" rev-parse --short HEAD 2>NUL)
+GIT_SHA = $(shell git -C "$(REPO_DIR)" rev-parse --short HEAD 2>NUL)
+BUILD_EPOCH = $(or $(SOURCE_DATE_EPOCH),$(shell git -C "$(REPO_DIR)" show -s --format=%ct HEAD))
 export TEMP := $(CURDIR)/$(BUILD_DIR)/temp
 export TMP := $(CURDIR)/$(BUILD_DIR)/temp
 export PYTHONDONTWRITEBYTECODE := 1
 export CCS_HOST_OS := win32
-SYSCFG_CMD = "$(SYSCONFIG_TOOL)" --compiler ticlang --product "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/.metadata/product.json" --product "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)/.metadata/product.json"
 # LVGL's software renderer is the hot path; the later -O flag overrides -Oz
 # for third_party/lvgl objects only. Flash has ample room (see docs/firmware.md).
 LVGL_OPT ?= -Oz
@@ -171,13 +172,13 @@ CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
     -DCC35_XFLASH=$(CC35_XFLASH) \
     -DCC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK) \
     -DCC35_DMA_TRACE=$(CC35_DMA_TRACE) -DCC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) -DCC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) \
-    -DCC35_HSM_BLOCKING=$(CC35_HSM_BLOCKING) -DCC35_MEDIA_PRIO=$(CC35_MEDIA_PRIO) \
+    -DCC35_MEDIA_PRIO=$(CC35_MEDIA_PRIO) \
     -include "$(REPO_DIR)/platform/cc35xx/idle.h" \
     -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
     -DSPI_TARGET_CC35=1 -DCC35_WIFI=$(CC35_WIFI) -DCC35_INPUT_BTN_EVENTS=$(CC35_INPUT_BTN_EVENTS) -DLV_PROF=$(LV_PROF) -DLV_TRACE=$(LV_TRACE) -I"$(REPO_DIR)/common" -I"$(REPO_DIR)" -DLV_CONF_PATH=\"$(if $(OTA_LITE_LVGL),firmware/cc35xx/ota_lite/lv_conf_lite.h,config/lv_conf.h)\" \
     -DLVGL_FAST_MEM=$(LVGL_FAST_MEM) -DLVPORT_DEFAULT_MODE=\"$(LVPORT_DEFAULT_MODE)\" \
     -I"$(REPO_DIR)/third_party/lvgl" -I"$(REPO_DIR)/ui" -I"$(REPO_DIR)/assets" \
-    -DCC35_BUILD_ID=\"$(GIT_SHA)\" -DCC35_HAVE_PSRAM=1 \
+    -DCC35_HAVE_PSRAM=1 \
     -I"$(REPO_DIR)/platform/cc35xx" -I"$(BUILD_DIR)/syscfg" \
     -I"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" \
     -I"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/kernel/freertos" \
@@ -271,7 +272,7 @@ BUILD_SOURCES := $(if $(OTA_LITE_DEFINE),$(OTA_LITE_SOURCES),$(SOURCES))
 BUILD_LVGL := $(if $(OTA_LITE_DEFINE),$(OTA_LITE_LVGL),1)
 OBJECTS := $(foreach source,$(BUILD_SOURCES),$(BUILD_DIR)/$(call object_name,$(source))) $(if $(OTA_LITE_DEFINE),,$(BUILD_DIR)/asset_blob.obj)
 
-.PHONY: all configure compile images FORCE
+.PHONY: all configure compile link images missing-object-metadata
 all: configure
 	$(MAKE) -f "$(FW_DIR)/makefile" compile
 ifneq ($(FW_UNSIGNED),1)
@@ -283,30 +284,86 @@ configure:
 	@echo CC35_DMA_TRACE=$(CC35_DMA_TRACE) CC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) CC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) CC35_WIFI=$(CC35_WIFI)
 	$(if $(filter 1,$(FW_UNSIGNED)),,powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)")
 	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/configure-wifi.ps1" -Wifi $(CC35_WIFI) -HsmI2s $(CC35_HSM_I2S_TEST) $(OTA_LITE_CFG) $(SIV_CFG_ARG)
-	$(SYSCFG_CMD) --output "$(BUILD_DIR)/syscfg" "$(BUILD_DIR)/spi_screen.syscfg"
+	python -B tools/fw_build_files.py sysconfig "$(BUILD_DIR)/syscfg" "$(SYSCONFIG_TOOL)" "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/.metadata/product.json" "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)/.metadata/product.json" "$(BUILD_DIR)/spi_screen.syscfg"
 	$(SIV_PREPARE)
 ifeq ($(CC35_HSM_I2S_TEST),1)
 	python -B "$(FW_DIR)/prepare-hsm-i2s.py" "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/ti/drivers" "$(BUILD_DIR)/hsm_i2s_sdk"
 endif
 	$(if $(BUILD_LVGL),python -B "$(REPO_DIR)/tools/lvgl_sources.py" $(if $(OTA_LITE_LVGL),"$(BUILD_DIR)"))
 
-$(BUILD_DIR)/asset_blob.obj: FORCE
-	python -B "$(REPO_DIR)/tools/embed_assets.py" "$(ASSET_PACK)" "$(BUILD_DIR)/asset_blob.s"
-	$(CC) -mcpu=cortex-m33 -c "$(BUILD_DIR)/asset_blob.s" -o "$@"
-define C_RULE
-$(BUILD_DIR)/$(call object_name,$(1)): $(1) FORCE
-	@echo Compiling $(notdir $(1))
-	@$(CC) $(CFLAGS) $(if $(filter HSMXXF3.c hsm_i2s_test.c ti_drivers_config.c,$(notdir $(1))),$(HSM_I2S_SDK_CFLAGS),) $(if $(filter $(BUILD_DIR)/ota_sdk/AESCMACXXF3.c,$(1)),$(SIV_CMAC_CFLAGS),) $(if $(findstring /third_party/lvgl/,$(1)),-w $(LVGL_OPT),) $(if $(filter hif.c,$(notdir $(1))),-Wno-unknown-pragmas -DXMEMWFF3_read=wifi_xmem_read -DXMEMWFF3_write=wifi_xmem_write -DHIFRead=wifi_hif_read -DHIFWrite=wifi_hif_write,) $(if $(filter ti_drivers_config.c,$(notdir $(1))),-fno-common,) -c "$$<" -o "$$@"
+APP_SOURCE := $(FW_DIR)/app/main_app.c
+ID_SOURCES := $(APP_SOURCE) $(FW_DIR)/ota_lite/ota_lite.c
+HSM_BLOCKING_SOURCES := $(APP_SOURCE) $(SIV_DEMO_DIR)/siv_hsm.c
+ifneq ($(filter compile link,$(MAKECMDGOALS)),)
+BUILD_ID_FLAG := -DCC35_BUILD_ID=\"$(GIT_SHA)\"
+APP_EPOCH := $(BUILD_EPOCH)
+endif
+source_cflags = $(if $(filter $(1),$(ID_SOURCES)),$(BUILD_ID_FLAG)) \
+    $(if $(filter $(1),$(HSM_BLOCKING_SOURCES)),-DCC35_HSM_BLOCKING=$(CC35_HSM_BLOCKING)) \
+    $(if $(filter HSMXXF3.c hsm_i2s_test.c ti_drivers_config.c,$(notdir $(1))),$(HSM_I2S_SDK_CFLAGS)) \
+    $(if $(filter $(BUILD_DIR)/ota_sdk/AESCMACXXF3.c,$(1)),$(SIV_CMAC_CFLAGS)) \
+    $(if $(findstring /third_party/lvgl/,$(1)),-w $(LVGL_OPT)) \
+    $(if $(filter hif.c,$(notdir $(1))),-Wno-unknown-pragmas -DXMEMWFF3_read=wifi_xmem_read -DXMEMWFF3_write=wifi_xmem_write -DHIFRead=wifi_hif_read -DHIFWrite=wifi_hif_write) \
+    $(if $(filter ti_drivers_config.c,$(notdir $(1))),-fno-common)
+# main_app reports a reproducible source timestamp alongside its commit ID.
+# Keep both definitions out of unrelated translation units.
+c_command = $(if $(filter $(1),$(APP_SOURCE)),set "SOURCE_DATE_EPOCH=$(APP_EPOCH)" && )$(CC) $(CFLAGS) $(call source_cflags,$(1)) -MMD -MP -MF "$(2).d" -MQ "$(2)" -c "$(1)" -o "$(2)"
+asset_command = $(CC) -mcpu=cortex-m33 -c "$(BUILD_DIR)/asset_blob.s" -o "$(BUILD_DIR)/asset_blob.obj"
+
+LINK_CMD = $(CC) -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 -Wl,-u,_c_int00 $(filter-out $(BUILD_DIR)/lvgl_%,$(OBJECTS)) $(if $(BUILD_LVGL),"$(BUILD_DIR)/lvgl_link.cmd") \
+    -L"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" -L"$(BUILD_DIR)/syscfg" \
+    $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) -Wl,--define=CC35_XFLASH=$(CC35_XFLASH) -Wl,--define=CC35_DMA_TRACE=$(CC35_DMA_TRACE) -Wl,--define=CC35_HSM_I2S_TEST=$(CC35_HSM_I2S_TEST) $(OTA_LITE_LINK) $(SIV_LINK_FLAGS) "$(FW_DIR)/cc35xx_freertos.cmd" \
+    -Wl,-m,"$(BUILD_DIR)/spi_screen.map" -Wl,--rom_model -Wl,--warn_sections \
+    -L"$(TICLANG_ARMCOMPILER)/lib" -llibc.a -o "$(BUILD_DIR)/spi_screen.out"
+
+define newline
+
+
 endef
-$(foreach source,$(BUILD_SOURCES),$(eval $(call C_RULE,$(source))))
-compile: $(OBJECTS)
-	$(CC) -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 -Wl,-u,_c_int00 $(filter-out $(BUILD_DIR)/lvgl_%,$(OBJECTS)) $(if $(BUILD_LVGL),"$(BUILD_DIR)/lvgl_link.cmd") \
-        -L"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" -L"$(BUILD_DIR)/syscfg" \
-        $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) -Wl,--define=CC35_XFLASH=$(CC35_XFLASH) -Wl,--define=CC35_DMA_TRACE=$(CC35_DMA_TRACE) -Wl,--define=CC35_HSM_I2S_TEST=$(CC35_HSM_I2S_TEST) $(OTA_LITE_LINK) $(SIV_LINK_FLAGS) "$(FW_DIR)/cc35xx_freertos.cmd" \
-        -Wl,-m,"$(BUILD_DIR)/spi_screen.map" -Wl,--rom_model -Wl,--warn_sections \
-        -L"$(TICLANG_ARMCOMPILER)/lib" -llibc.a -o "$(BUILD_DIR)/spi_screen.out"
+empty :=
+space := $(empty) $(empty)
+compile:
+	$(if $(filter-out $(words $(sort $(OBJECTS))),$(words $(OBJECTS))),$(error Duplicate firmware object name))
+	$(file >$(BUILD_DIR)/commands.tmp,link.flags|$(OBJECTS) | $(LINK_CMD)$(newline)$(if $(OTA_LITE_DEFINE),,asset_blob.obj.flags|$(asset_command)$(newline))$(foreach source,$(BUILD_SOURCES),$(call object_name,$(source)).flags|$(call c_command,$(source),$(BUILD_DIR)/$(call object_name,$(source)))$(newline)))
+	$(file >$(BUILD_DIR)/objects.txt,$(subst $(space),$(newline),$(strip $(OBJECTS))))
+	python -B tools/fw_build_files.py compile "$(BUILD_DIR)" "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)" "$(TICLANG_ARMCOMPILER)"
+	$(if $(OTA_LITE_DEFINE),,python -B tools/embed_assets.py "$(ASSET_PACK)" "$(BUILD_DIR)/asset_blob.s")
+	$(MAKE) -j$(FW_MAKE_JOBS) -Otarget --no-print-directory -f "$(FW_DIR)/makefile" link
+
+ifeq ($(MAKECMDGOALS),link)
+escape_make = $(subst $(space),\ ,$(1))
+win_path = $(subst /,\,$(1))
+COMPILER_INPUTS := $(call escape_make,$(CC_EXE)) $(wildcard $(BUILD_DIR)/syscfg/*.opt)
+# The source manifest includes template files that never include lv_conf.h.
+# Keep the entire LVGL set tied to the configuration selected for this link.
+LVGL_CONFIG_INPUTS := config/lv_conf.h $(if $(OTA_LITE_LVGL),$(FW_DIR)/ota_lite/lv_conf_lite.h)
+LINK_COMMAND_FILES := $(FW_DIR)/cc35xx_freertos.cmd $(BUILD_DIR)/syscfg/ti_build_linker.cmd.toolbox \
+    $(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs $(if $(BUILD_LVGL),$(BUILD_DIR)/lvgl_link.cmd)
+WIFI_LIB_INPUTS := $(foreach lib,$(WIFI_LIBS),$(call escape_make,$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/$(lib)))
+include $(BUILD_DIR)/link-inputs.mk
+
+asset_obj := $(BUILD_DIR)/asset_blob.obj
+$(asset_obj): $(BUILD_DIR)/asset_blob.s $(asset_obj).flags $(call escape_make,$(ASSET_PACK)) $(call escape_make,$(CC_EXE)) $(if $(wildcard $(asset_obj).diag),,missing-object-metadata)
+	@echo Compiling asset_blob.s
+	@$(asset_command) > "$@.diag" 2>&1 || (type "$(call win_path,$@.diag)" & if exist "$(call win_path,$@)" del /q "$(call win_path,$@)" & exit /b 1)
+	@type "$(call win_path,$@.diag)"
+
+define C_RULE
+$(2): $(1) $(2).flags $(COMPILER_INPUTS) $(if $(findstring /third_party/lvgl/,$(1)),$(LVGL_CONFIG_INPUTS)) $(if $(and $(wildcard $(2).d),$(wildcard $(2).diag)),,missing-object-metadata)
+	@echo Compiling $(notdir $(1))
+	@$(call c_command,$(1),$(2)) > "$$@.diag" 2>&1 || (type "$(call win_path,$(2).diag)" & if exist "$(call win_path,$(2))" del /q "$(call win_path,$(2))" & exit /b 1)
+	@type "$(call win_path,$(2).diag)"
+endef
+$(foreach source,$(BUILD_SOURCES),$(eval $(call C_RULE,$(source),$(BUILD_DIR)/$(call object_name,$(source)))))
+-include $(addsuffix .d,$(filter-out $(asset_obj),$(OBJECTS)))
+
+link: $(BUILD_DIR)/spi_screen.out $(BUILD_DIR)/spi_screen.map
+$(BUILD_DIR)/spi_screen.out $(BUILD_DIR)/spi_screen.map &: $(OBJECTS) $(BUILD_DIR)/link.flags $(BUILD_DIR)/link-inputs.mk $(LINK_COMMAND_FILES) $(LINK_INPUTS) $(WIFI_LIB_INPUTS) $(call escape_make,$(CC_EXE))
+	$(LINK_CMD)
+endif
+
 images:
-	$(MAKE) -f "$(TOOLBOX_RUNTIME)/scripts/makefile" "$(BUILD_DIR)/toolbox/tool_settings.json" \
+	$(MAKE) -j1 -f "$(TOOLBOX_RUNTIME)/scripts/makefile" "$(BUILD_DIR)/toolbox/tool_settings.json" \
         SDK_DIR="$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)" SYSCONFIG_ARTIFACT="$(BUILD_DIR)/syscfg" \
         BUILD_DIR="$(BUILD_DIR)" BUILD_ARTIFACT="$(BUILD_DIR)/spi_screen.out" TOOLBOX_DIR="$(TOOLBOX_RUNTIME)" TOOLBOX_CMD="$(TOOLBOX_CMD)"
 	python -B tools/toolbox_settings.py "$(BUILD_DIR)/toolbox/tool_settings.json"

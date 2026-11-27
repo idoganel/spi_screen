@@ -47,10 +47,10 @@ scripts/build-fw.ps1 [-AssetPack build/host-mingw/assetpack.exe] -MakeVariables 
 `-AssetPack` selects the host encoder, `build/host-mingw/assetpack.exe` is also found automatically, and a
 `GMAKE=` make variable now also selects the make executable.
 
-Paths with spaces (this repo lives under `...\OneDrive - TEXAS INSTRUMENTS\...`) work: `build-fw.ps1` runs make from the
-repo root and every path make sees is repo-relative (`REPO_DIR := .`, `BUILD_DIR := build/fw`, `LV_CONF_PATH`
-`"config/lv_conf.h"`); absolute paths only appear for `C:/ti` tools and inside quoted command arguments. `TEMP`/`TMP`
-are exported absolute (the frozen Toolbox needs that). Checkouts without spaces build the same way.
+For a checkout under a path with spaces such as `...\OneDrive - TEXAS INSTRUMENTS\...`,
+`build-fw.ps1` runs make from the repo root and uses repo-relative worktree paths.
+Compiler and linker dependencies outside the worktree use the installed tool paths.
+`TEMP` and `TMP` are absolute for Toolbox.
 
 Working command (python3 and ffmpeg must be reachable, `python` on PATH is 2.7, so put `C:\python3` first):
 
@@ -59,4 +59,67 @@ $env:PATH = 'C:\python3;C:\dev	oolsfmpegfmpeg-9.1-essentials_buildin;' + $env
 powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -MakeVariables "TICLANG_ARMCOMPILER=C:/ti/ti-cgt-armllvm_release GMAKE=C:/ti/ccs2110/ccs/utils/bin/gmake.exe"
 ```
 
-A full build recompiles every object (FORCE rules) and takes about 25 minutes on this PC.
+### Incremental firmware builds
+
+Run `scripts/build-fw.ps1` again to reuse firmware objects in the selected build
+directory. Product variants share `build/fw`. OTA lite keeps its existing
+`build/ota-lite/<version>/<variant>` directories.
+
+- TI Clang lists each C file's headers in a `.obj.d` file. A config touch
+  rebuilds the LVGL objects and any firmware objects that include it.
+- Each object has a stamp of its compiler command, including per-file flags and
+  the source path. A global flag change rebuilds the C objects that receive
+  it. `CC35_HSM_BLOCKING` applies to `main_app.c` and `siv_hsm.c`. Only the
+  startup banner sources receive the commit ID. The product banner uses the
+  commit time in UTC, or `SOURCE_DATE_EPOCH` if set.
+- SysConfig, the SDK prepare scripts and LVGL manifest generation preserve
+  unchanged inputs. The embedded asset object tracks the pack contents and
+  selected path. The ELF and map relink when their object list, flags, inputs
+  or libraries change. Toolbox re-signs the vendor image when the ELF changes.
+- Compilation defaults to the logical CPU count. Pass `-Jobs N` or set
+  `MAKE_JOBS=N` to override it. Configuration and Toolbox signing run in
+  sequence. The warning count reads the diagnostics for every object in the
+  current link, including reused objects.
+
+Use `-Clean` for a cold build, to check reproducibility, or after replacing
+tools or headers in place while preserving their timestamps. Routine source,
+header and flag changes need no clean.
+
+### BLD1 measurements
+
+Measured on the Core i7-14700K review PC with 28 logical CPUs, CCS GNU Make
+4.4.1 and TI Arm Clang 4.0.4.LTS. The serial FORCE and parallel cold rows use
+the elapsed time between creation and final write of the redirected wrapper
+log. Other rows use elapsed wall time around `build-fw.ps1`. Object counts
+include the asset assembly when it ran. The FORCE row also includes initial
+default pack generation, about two seconds.
+
+| Build or change | Time (s) | Objects |
+|---|---:|---:|
+| Product SIV, cold FORCE serial | 218.0 | 562 |
+| Product SIV, cold incremental build with `-j28` | 86.2 | 562 |
+| Product SIV, unchanged | 17.0 | 0 |
+| Touch `platform/cc35xx/st7789_math.c` | 41.9 | 1 |
+| Touch `config/lv_conf.h` | 96.6 | 496 |
+| Touch `common/sys_metrics.h` | 42.2 | 4 |
+| Flip `CC35_HSM_BLOCKING=0` to `1` | 42.3 | 2 |
+| Return `CC35_HSM_BLOCKING` to `0` | 42.0 | 2 |
+| Switch to SIV lite B 0.1.0.0, cold | 79.4 | 520 |
+| Switch back to SIV product | 17.3 | 0 |
+
+The LVGL config touch rebuilt 483 LVGL objects and 13 dependent firmware
+objects. The HSM flip rebuilt `main_app.obj` and `siv_hsm.obj`. Both the cold
+and unchanged lite builds reported five generated/SDK warnings and zero
+project warnings.
+
+These are `-Unsigned` runs, so the table covers configuration, compile and
+link. The normal signed build invokes the staged Toolbox executable, which
+could not be run for this task under the no-copy-and-run constraint. Repeat
+the same commands on the other PC to measure its build times.
+
+The product runs use `-MakeVariables CC35_SIV_OTA=1`. The lite run adds
+`CC35_OTA_LITE=1 OTA_LITE_VARIANT=B VERSION=0.1.0.0` to that assignment string.
+The common-header touch uses the same file as the content check. Changing
+`SYS_FRAME_DROP_US` from 50000 to 50001 changes the loadable ELF bytes.
+Reverting it restores the serial FORCE build's loadable bytes at commit
+`140ea9d`.

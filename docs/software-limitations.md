@@ -628,3 +628,14 @@ no code depends on it.
   writable logs and extraction files out of the installed Toolbox.
   On upgrade, run both dry runs and check that image settings are absolute
   and that both operations use the staged runtime.
+
+## 25. SysConfig output timestamps and incremental builds
+
+- SysConfig 1.28 rewrites its outputs each time it runs. The product and lite
+  makefile asks it to generate into a temporary sibling directory.
+  `tools/fw_build_files.py` publishes changed files and removes outputs that
+  SysConfig no longer emits. Stable headers, options and linker inputs retain
+  their timestamps so unchanged objects and images can be reused.
+- On upgrade, build twice with the same flags and confirm the second build
+  compiles zero objects and leaves the ELF timestamp unchanged. Check the
+  generated files for paths that refer to the temporary output directory.

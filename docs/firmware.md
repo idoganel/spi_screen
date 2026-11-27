@@ -453,6 +453,10 @@ configuration is intentionally fixed. A3's `configure-wifi.ps1` generates a
 worktree-local SysConfig input with the optional SDK kernel/crypto settings;
 the board pin/memory/signing template stays shared.
 
+Firmware builds are incremental and compile in parallel. Use `-Jobs N` or
+`MAKE_JOBS` to set the compiler job count and `-Clean` to start over. See
+[build notes](build-here.md#incremental-firmware-builds) for rebuild triggers.
+
 The build wrapper validates that `build/` and `build/fw/` are regular directories
 inside this worktree before cleaning, and confines TEMP/TMP to `build/fw/temp`.
 `stage-toolbox.ps1` copies Toolbox into `build/fw/toolbox-runtime` so its

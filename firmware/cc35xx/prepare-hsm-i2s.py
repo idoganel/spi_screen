@@ -2,6 +2,9 @@
 from pathlib import Path
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+from fw_build_files import write_if_changed
+
 
 def replace(source, old, new, count=1):
     if source.count(old) != count:
@@ -73,7 +76,7 @@ def main():
     build.mkdir(exist_ok=True)
     for path, adapt in (("cryptoutils/hsm/HSMXXF3.c", hsm), ("i2s/I2SWFF3.c", i2s)):
         original = sdk / path
-        (build / original.name).write_text(adapt(original.read_text(encoding="utf-8")), encoding="utf-8")
+        write_if_changed(build / original.name, adapt(original.read_text(encoding="utf-8")).encode("utf-8"))
 
 
 if __name__ == "__main__":
