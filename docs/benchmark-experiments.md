@@ -534,3 +534,38 @@ owner watched: "very smooth". 8.0 ms decode average, 0 late.
 
 `hdr32` (`TXFHDR32`) wasn't run. The bench shows DMA bus traffic doesn't
 slow the decoder, so it has no CPU benefit to offer. Kept as a probe only.
+
+### VP1 A/B/A: stock vs `CC35_LZ4_FAST=2` (board #2X, 2026-11-28)
+
+`build/bench/vp1-synthetic/` and `build/bench/vp1-real/`: A (stock) → B
+(`CC35_LZ4_FAST=2`) → A. Both arms use `CC35_SIV_OTA=1 CC35_MEDIA_PRIO=2
+CC35_VIDEO_PROFILE=1`. B2 and T1 at 250 KB/s, 2 runs × 20 s. Clip played
+every 5 s. Tables: `head-to-head.md` in each directory. Drift between the
+two A steps: jitter ±7 µs, verify ±0.5 KB/s, peak CPU ±1 pp.
+
+| Clip, scenario | Metric | A stock (steps 1, 3) | **B custom LZ4** |
+|---|---|---|---|
+| Synthetic, B2 | Peak CPU / worst decode | 38–39% / 11.7–12.0 ms | **17–20% / 3.1–3.3 ms** |
+| Synthetic, T1 | Peak CPU / verify KB/s | 80–81% / 220–221 | **60% / 241** |
+| Real 4-bit, B2 | Peak CPU / worst decode | 74–75% / 24.5–24.9 ms | **34% / 9.8–9.9 ms** |
+| **Real 4-bit, T1** | **Peak CPU / verify KB/s** | **99.3–99.6% / 135–137** | **77% / 227** |
+| Real 4-bit, B2 / T1 | Jitter SD | 3.25–3.31 ms | 2.85–2.89 ms |
+| All | Late frames / per-second fps | 0 / 29–30 | 0 / 29–30 |
+
+- With stock LZ4, the real clip plus a capped OTA ran the CPU at 99.5%, and
+  verify fell to 135 KB/s, barely above the 125 KB/s requirement. V5 kept the
+  video smooth at the OTA's expense. With the custom decoder, 23% of the CPU is
+  spare and verify runs at 227 KB/s.
+- Synthetic frame fps is identical in both arms (0 drops, 27 fps worst
+  frame). The decoder change shows up in CPU and OTA speed, not fps, because
+  V5 already protects the video.
+- **Real-clip "drops" are a metric artifact.** Every real-clip run shows 4–6
+  gaps of about 60 ms (min frame fps 16–17), in both arms and without OTA:
+  once per play. The pack has 20 SKIP bands, from identical consecutive
+  frames in the source. A frame whose bands all SKIP sends nothing and records
+  no gap, so the next gap spans two slots. Fix in the player's gap
+  accounting: count an all-SKIP frame as presented at its slot.
+
+**Next: make `CC35_LZ4_FAST=2` the default.** The default product has 288 B
+of headroom, and the custom decoder adds about 1.4 KB (it keeps the bundled
+decoder as an edge-case fallback). It needs a size task first.
