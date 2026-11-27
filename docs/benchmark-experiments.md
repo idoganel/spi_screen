@@ -318,6 +318,63 @@ event. A useful next step for the trace report: compare those counts
 against normal frames, and show whether a verify call or a Wi-Fi burst
 overlaps the gap itself.
 
+## V3 → V5 → V10 → V3 (board #2X, 2026-11-27)
+
+Session `build/bench/d9b-v3-v5-v10-v3/`, same setup as the V1/V3 session:
+B2, T1 and T2 at 250 KB/s, 2 runs × 30 s, 5 s `v_motion` every 5 s, fan 60%,
+RSSI -20 to -25 dBm. Table: `head-to-head.md` in that directory.
+
+- **V5** (`CC35_MEDIA_PRIO=2`): video player, LVGL and the stream producer at
+  priority 8 and audio at 9, above the SDK receive path (Wi-Fi `transport`
+  and lwIP `tcpip` at 7, event thread at 8).
+- **V10** (`CC35_MEDIA_PRIO=1 CC35_WIFI_BOUNCE_CPU=0`): V3 with the stock SDK
+  Wi-Fi HIF (uDMA/XMEM) instead of CPU copies.
+
+| Scenario, 250 KB/s | Variant (step) | Dropped (>50 ms) / >66 ms per run | Frame fps mean / p5 / p1 / min | Jitter SD | Late | Worst decode | Verify KB/s | Peak CPU | Audio underruns |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|
+| B2, no OTA | V3 (1, 4) | 0 / 0 | 30.0 / 27.4 / 26.9–27.2 / 26.1–26.5 | 1.36–1.38 ms | 0 | 14 ms | — | 38–41% | — |
+| B2 | V5 (2) | 0 / 0 | 30.0 / 27.4 / 27.3 / **27.1–27.2** | **1.29 ms** | 0 | 12 ms | — | 38–39% | — |
+| B2 | V10 (3) | 0 / 0 | 30.0 / 27.4 / 26.7 / 26.2 | 1.47–1.48 ms | 0 | 15 ms | — | 39% | — |
+| T1 | V3 (1) | 28–33 / 0 | 30.0 / 20.2–20.3 / 19.2 / 16.9–17.2 | 9.6–9.7 ms | 256–259 | 31 ms | 240 | 80–81% | — |
+| T1 | **V5 (2)** | **0 / 0** | **30.0 / 27.4 / 27.2 / 27.0** | **1.29 ms** | **0** | 12 ms | 226–227 | 79% | — |
+| T1 | V10 (3) | 140–141 / 2–3 | 30.0 / 18.8–19.0 / 17.6–17.8 / 13.4–13.9 | 11.1 ms | 402–404 | 40–53 ms | 230 | 83–84% | — |
+| T1 | V3 (4) | 28 / 0 | 30.0 / 20.3 / 19.3–19.4 / 17.0–17.6 | 9.6–9.8 ms | 266–268 | 38–40 ms | 240–241 | 79–80% | — |
+| T2 | V3 (1) | 44–61 / 0 | 30.0 / 19.8–20.1 / 18.7–18.8 / 15.4–15.8 | 9.4–9.5 ms | 325–328 | 44 ms | 233–234 | 89% | 0–1 |
+| T2 | **V5 (2)** | **0 / 0** | **30.0 / 27.4–27.5 / 26.6–27.2 / 26.2–26.4** | **1.42–1.44 ms** | **0** | 14 ms | 209–210 | 87–88% | **0** |
+| T2 | V10 (3) | 162–165 / 2–5 | 30.0 / 18.2 / 16.9–17.2 / 13.0–13.5 | 11.7 ms | 530–531 | 52–53 ms | 220 | 91–92% | **7–8** |
+| T2 | V3 (4) | 45–57 / 0 | 30.0 / 20.0 / 18.8–19.2 / 15.4–15.5 | 9.2–9.4 ms | 314–319 | 34–44 ms | 233 | 88–89% | 0–1 |
+
+**Drift is small.** V3 at steps 1 and 4: dropped −2.5 (T1) / −1.5 (T2) per
+run, p1 fps ±0.2, jitter ±0.1 ms.
+
+**V5 removes the OTA's effect on video entirely at the 250 KB/s cap.** In
+both T1 and T2 the per-frame numbers equal B2 with no OTA: 0 drops, jitter
+1.29–1.44 ms, slowest frame 26–27 fps. Audio has 0 underruns. The price is
+OTA speed under load: 226 KB/s with video (−6% vs V3) and 209 KB/s with
+video and audio (−10%). Both stay well above the 1 Mbit/s (125 KB/s)
+requirement. Peak CPU is unchanged (79% / 87–88%), because the same work
+still runs; it just waits for the video. **This answers the residual-stutter
+question: the remaining hitches in V3 came from the SDK receive path at
+priority 7.**
+
+**V10 is worse than V3 on every count:** 4–5× the drops, 7–8 audio
+underruns per run in T2, worst decode up to 53 ms. The stock HIF path costs
+*more* CPU in `transport` (15% vs 11% with CPU copies). Rejected; the
+CPU-bounce HIF stays (as doom_cc35 concluded).
+
+**Fan-deviation note (runner bug):** V5's T1/T2 runs report 5.4–5.9% fan
+deviation, but the measured RPM matches V3 (3,150–3,207 in every run). The
+session setpoint for V5 read 3,029 RPM, against 3,166 for V3. It was measured
+too soon after the reflash, before the fan settled. Fix: in `benchrun`,
+settle longer and check that the setpoint window is stable before using it.
+
+**V5 risks to check before adopting it as the default:**
+- Media at priority 8–9 can starve Wi-Fi and lwIP while video plays. Watch
+  TCP stalls and timeouts over long runs and uncapped OTA.
+- The stats task at 4 now runs below media; its CPU stayed at 0.3%.
+- The FreeRTOS timer task is at 9, equal to audio.
+- Audio at 9 is the top application priority.
+
 ## Optimization backlog
 
 In expected order of value for fps (owner: "most of the things sound worth
