@@ -1,4 +1,4 @@
-# Task VP1: Video pipeline phase 1. Profile decode, faster LZ4, and the transfer path (uDMA / 16-bit from DMEM)
+# Task VP1: Video pipeline phase 1. Profile decode, faster LZ4, prefetch, and the transfer path (16-bit from DMEM, TXFHDR32)
 
 **Starting point:** latest commit. You run in a git worktree and you're the only agent editing it. Read first:
 
@@ -13,7 +13,9 @@
 Video costs about 33–35% CPU at 30 fps. That's almost all LZ4 decode: 10.6 ms per frame for about 106 KB of output, roughly 10 MB/s. The owner wants it cheaper so OTA, UI and audio interfere less. Constraints and facts from the owner and doom_cc35:
 
 - **SPI1 tops out at 40 MHz** (owner): the wire time of a full frame, about 23 ms, can't shrink. Only the CPU and bus side can.
-- **SPI1 frames are 4–16 bits** (doom `udma.md:89`). 32-bit *wire* frames aren't possible. 8-bit and 32-bit DMA from DTCM work; 16-bit host DMA from DTCM is broken (AGENTS rule 7). Today: host DMA, 8-bit SPI frames, from two DTCM band buffers.
+- **SPI1 frames are 4–16 bits in controller mode** (TRM SWRU626 18.1, 18.3.x; `TXDATA` bits 15:0, one frame per write). 32-bit *wire* frames aren't possible. SCLK = 80 MHz / ((1 + PRESC) × 2 × (1 + SCR)), so 40 MHz is the maximum (TRM 18.3.1).
+- **16-bit host DMA is broken from DTCM only** (AGENTS rule 7). **From DMEM it works** (owner, 2026-11-27). 8-bit and 32-bit host DMA from DTCM work. Today: host DMA, 8-bit SPI frames, from two DTCM band buffers.
+- **Lead to test: `TXFHDR32` (SPI offset 0x120).** The TRM describes `TXFHDR32/24/16/8` as writing 4/3/2/1 bytes of "header data" into the TX FIFO in one access, for atomic header updates when the SPI serves an external controller, with `TXFHDRC` (CSGATE/HDRCMT/HDRIGN/HDREN) control (TRM 18.3, 18.6.18–18.6.22). If a 32-bit write there pushes four 8-bit frames in controller mode, a **32-bit host DMA from DTCM** can feed four frames per bus write, giving 4× fewer DMA beats without wide wire frames. Unknowns: controller-mode behaviour, byte order within the word, the CS gating side effects, and FIFO overflow: the TX DMA request is "FIFO not FULL" (18.3.2.1), so a 4-byte write may need `IFLS.TXSEL` thresholds (1/4, 1/2, 3/4) or another guard. The FIFO is 8×32 internally, organized as 32×8-bit when DSS ≤ 8.
 - **Two DMA engines.** Host DMA can't reach PSRAM or flash; **only the uDMA reaches the xSPI** (PSRAM). The non-secure uDMA bank reads PSRAM or DMEM (`0x28000db0..0x2807ffff`), **not DTCM**, and writes SPI1 at 8 or 16 bits. It runs **one job at a time across both banks**, shared with SDK secure jobs (flash/XMEM, and the stock Wi-Fi HIF; our default `CC35_WIFI_BOUNCE_CPU=1` keeps Wi-Fi off it). doom's accepted "phase D" streamed DMEM ping-pong chunks to SPI1 with the uDMA.
 - Owner's idea: let the uDMA copy compressed data out of PSRAM so the CPU doesn't stall on it. Owner's goal for 32-bit: fewer DMA bus beats, freeing the bus earlier so the decoder runs with less contention.
 
@@ -43,14 +45,17 @@ Video costs about 33–35% CPU at 30 fps. That's almost all LZ4 decode: 10.6 ms 
 - Cache: the pack is written through the D-cache (`POST /pack`). It must be flushed once after upload, under `HwiP_disable` (chip-limits: `DCacheFlush` with Wi-Fi active hung the board when interrupts were on). No per-band flush of read-only data.
 - uDMA ownership: one job at a time, shared with SDK secure jobs. Bounded waits, abort/restore as in doom, a fallback to the CPU path counted in stats, never a hang.
 
-### 4. Transfer path (flag `CC35_VIDEO_XFER=host8|host16dmem|udma8|udma16`)
+### 4. Transfer path (flag `CC35_VIDEO_XFER=host8|host16dmem|hdr32`)
 
-- `host8`: today (host DMA, 8-bit frames, DTCM bands).
-- `host16dmem`: host DMA, 16-bit SPI frames, band buffers in **DMEM**. The 16-bit bug is documented for DTCM only; this needs a board pixel test, so add an `LCD TEST`-style pattern check to the handoff.
-- `udma8` / `udma16`: the non-secure uDMA, DMEM band buffers to SPI1, 32-bit memory reads (adapt doom phase D: ownership, abort, restore of the SDK SPI DMA state, LCD command/data sequencing).
-- 16-bit frames send halfwords MSB first. The pack stores RGB565 high byte first, so either swap at decode (cost measured) or add an assetpack option to emit native-order halfwords **as a different pack variant flag in the pack header, without a format version change**. Pick one and justify it.
-- `udma*` and `CC35_VIDEO_PREFETCH=udma` compete for the single uDMA engine. Make the combination either work (prefetch jobs slot between LCD jobs) or refuse at build time with a clear message.
-- Decoding into DMEM (80 MHz) instead of DTCM (160 MHz) may cost more than the transfer saves. Item 1's numbers decide; report them.
+- `host8`: today (host DMA, 8-bit frames, byte writes to `TXDATA`, DTCM bands).
+- `host16dmem`: host DMA, **16-bit SPI frames, band buffers in DMEM** (works per the owner), giving half the DMA beats. 16-bit frames send each halfword MSB first, while the pack stores RGB565 high byte first. Either swap at decode (`REV16`, cost measured) or add an assetpack option that emits native-order halfwords, as a pack-header variant flag without a format version change. Pick one and justify it. Decoding into DMEM (80 MHz) instead of DTCM (160 MHz) may cost more than the transfer saves; item 1's numbers decide. Find DMEM room for two 16,320 B bands, or share existing DMEM buffers safely, and report it. Add a pixel check to the handoff.
+- `hdr32`: host DMA with **32-bit elements from the DTCM band buffers into `TXFHDR32`**, SPI still at 8-bit frames. First a console probe, `LCD HDR32 <bytes>`: it writes a known pattern through `TXFHDR32` by CPU and then by DMA. It reports the FIFO level and status after each write and any overflow or `TXFHDRC` flags. The handoff has the owner confirm on screen, or with a logic analyser, that the 4 bytes leave in the expected order. Then the band path, if the probe passes:
+  - byte order handled for free if possible (pack bytes already in the order the FIFO emits; otherwise a per-word `REV` in the decoder, cost measured);
+  - FIFO overflow prevented (`IFLS.TXSEL`, DMA burst/arbitration settings, or a documented reason it can't overflow);
+  - SDK SPI/DMA state restored for LVGL and commands.
+
+  If the TRM/SDK show it can't work in controller mode, say so with references and stop there.
+- **Not in this task:** 16-bit host DMA from DTCM (broken) and uDMA from DMEM to SPI1 (doom phase D; the owner hasn't chosen it).
 
 ### 5. Real-content clip (tool only)
 
@@ -63,7 +68,7 @@ Video costs about 33–35% CPU at 30 fps. That's almost all LZ4 decode: 10.6 ms 
 - `docs/benchmark-experiments.md`: a "VP1" section with the measurement plan, flag table and an empty result table. `docs/hardware-profile.md`, `docs/assets.md` updated. `docs/chip-limits.md` and `docs/software-limitations.md` entries for any new chip or SDK limit or workaround (AGENTS rules 10 and 11).
 - `docs/tasks/VP1-board-handoff.md`: the board steps, in order:
   1. `MEM BENCH`.
-  2. A pixel check for every transfer mode.
+  2. The `LCD HDR32` probe, and a pixel check for every transfer mode.
   3. One play per flag combination of interest, with expected outputs.
   4. A `bench_ab.py` session: baseline vs the best combination, B2 and T1 at 250 KB/s, with the synthetic clip and the 4-bit real clip.
 
