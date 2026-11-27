@@ -294,3 +294,21 @@ Do not treat an offline build as a hardware measurement.
   - This also removes the RPM's dependence on the unverified GPT clock.
 - **Evidence:** `FAN DIAG` before the change: `pad=1 low=254825/478465 ris=0x3 c0cfg=0x168 c0cc=0 pc0cc=0 tgt=250000 precfg=0x4f00`. `FAN CHECK` after: ratios 0.999, 0.996 and 0.998.
 - **Next check (optional):** try `C0CFG` without `OUT0_EN`, with `EDGE_RISE`, and with IOSEL 10, or the SDK `GPTimerWFF3` capture API on the same pad.
+
+## 13. SPI TX DMA request lacks a documented four-slot guarantee (VP1)
+
+- **Scenario.** Feed four bytes per host DMA beat from DTCM to SPI1
+  `TXFHDR32` while the controller shifts 8-bit frames.
+- **Limit and evidence.** SWRU626 §18.3.2.1 describes the host TX request
+  as FIFO not full. The limit can be one free byte. §18.6.14 ties
+  `IFLS.TXSEL` to TX interrupt status. §18.3 and §18.6.18–22 describe
+  atomic peripheral header updates and CS gating, with controller-mode
+  byte order and repeated header writes unspecified. Neither an exact
+  occupancy counter nor a TX-overflow flag appears in `STA` or `RIS`
+  (§18.6.25 and §18.6.3).
+- **Cost and workaround.** `LCD HDR32` drains the FIFO between test words
+  and forces one host DMA beat from an empty FIFO. It reports FIFO
+  status, sampled header flags and the count of received frames. The
+  sample can establish byte order and transfer count. A stream needs
+  a separate four-free-slot guarantee at every beat under load, so
+  `hdr32` builds use host8 for playback pending board evidence.

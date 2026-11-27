@@ -3,6 +3,9 @@
 #include "prof.h"
 #include "sys_stats.h"
 #include "spi0_guard.h"
+#if CC35_VIDEO_XFER == 2
+#include <stdio.h>
+#endif
 #if defined(ST7789_HOST_TEST)
 #include "st7789_fake.h"
 #else
@@ -798,6 +801,140 @@ int st7789_write_async(const void *px, size_t n, st7789_order_t order)
     st7789_async.left = n;
     return n == 0 ? 0 : st7789_start_chunk();
 }
+
+#if CC35_VIDEO_PROFILE
+int st7789_spi_busy(void)
+{
+    if (!st7789_spi) { return 0; }
+    const SPIWFF3DMA_HWAttrs *attrs = st7789_spi->hwAttrs;
+    uint32_t base = attrs->baseAddr;
+    uint32_t status = HWREG(base + SPI_O_STA);
+    return (status & (SPI_STA_BUSY | SPI_STA_TFE)) != SPI_STA_TFE ||
+           (HWREG(base + SPI_O_DMACR) & SPI_DMACR_TXEN) != 0;
+}
+#endif
+
+#if CC35_VIDEO_XFER == 2
+static uint32_t st7789_hdr32_time(void) { return HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U); }
+
+static int st7789_hdr32_dma(const SPIWFF3DMA_HWAttrs *attrs, const uint32_t *source)
+{
+    unsigned channel = attrs->txDmaChannel;
+    uint32_t dma = HOST_DMA_TGT_BASE + channel * DMA_CH_OFFSET;
+    uint32_t job = HWREG(dma + HOST_DMA_O_CH0JCTL);
+    uint32_t transfer = HWREG(dma + HOST_DMA_O_CH0TCTL);
+    uint32_t input = HWREG(dma + HOST_DMA_O_CH0TIPTR);
+    uint32_t output = HWREG(dma + HOST_DMA_O_CH0OPTR);
+    if (HWREG(dma + HOST_DMA_O_CH0STA) & HOST_DMA_CH0STA_RUN) { return -1; }
+    DMAWFF3_clearInterrupt(1u << channel);
+    /* IFLS programs interrupts. A TX request can assert with only one
+     * slot free, so force exactly one beat after the probe proves empty. */
+    DMAWFF3_configureChannel(channel, 1, DMAWFF3_WORD_SIZE_4B,
+        DMAWFF3_CONFIG_FORCE_REQ | DMAWFF3_CONFIG_DST_PTR_FIFO | DMAWFF3_CONFIG_TX);
+    __asm volatile ("dsb" ::: "memory");
+    DMAWFF3_startTransaction(channel, source, (uint32_t *)(attrs->baseAddr + SPI_O_TXFHDR32), 4, false);
+    uint32_t start = st7789_hdr32_time();
+    uint32_t status;
+    do {
+        status = HWREG(dma + HOST_DMA_O_CH0STA);
+        if (status & (DMA_HW_EVT_EXC | DMA_HW_EVT_TRANS_DONE)) { break; }
+    } while (st7789_hdr32_time() - start < 2000u);
+    int ok = (status & (HOST_DMA_CH0STA_RUN | DMA_HW_EVT_EXC | DMA_HW_EVT_TRANS_DONE)) ==
+             DMA_HW_EVT_TRANS_DONE && !DMAWFF3_getRemainingBytes(channel);
+    if (!ok) {
+        HWREG(dma + HOST_DMA_O_CH0TCTL2) = DMA_CMD_ABORT;
+        start = st7789_hdr32_time();
+        while (HWREG(dma + HOST_DMA_O_CH0STA) & HOST_DMA_CH0STA_RUN) {
+            if (st7789_hdr32_time() - start >= 2000u) { goto stuck; }
+        }
+        HWREG(dma + HOST_DMA_O_CH0TCTL2) = DMA_CMD_INIT;
+        start = st7789_hdr32_time();
+        while ((HWREG(dma + HOST_DMA_O_CH0STA) & (HOST_DMA_CH0STA_RUN | DMA_HW_EVT_EXC)) ||
+               (HWREG(dma + HOST_DMA_O_CH0TSTA) & HOST_DMA_CH0TSTA_STA)) {
+            if (st7789_hdr32_time() - start >= 2000u) { goto stuck; }
+        }
+    }
+    HWREG(dma + HOST_DMA_O_CH0TIPTR) = input;
+    HWREG(dma + HOST_DMA_O_CH0OPTR) = output;
+    HWREG(dma + HOST_DMA_O_CH0TCTL) = transfer;
+    HWREG(dma + HOST_DMA_O_CH0JCTL) = job;
+    DMAWFF3_clearInterrupt(1u << channel);
+    return ok ? 0 : -1;
+
+stuck:
+    st7789_quiesce_failed = 1;
+    return -1;
+}
+
+int st7789_hdr32_probe(unsigned bytes, void *dtcm)
+{
+    unsigned restore_bits = st7789_async.bits;
+    if (bytes < 4 || bytes > 128 || (bytes & 3u) || ((uintptr_t)dtcm & 3u) ||
+        st7789_memory(dtcm, 4) != ST7789_MEMORY_DTCM || !st7789_ready ||
+        st7789_wait() || !st7789_spi || st7789_select_bits(8)) { return -1; }
+    const SPIWFF3DMA_HWAttrs *attrs = st7789_spi->hwAttrs;
+    uint32_t base = attrs->baseAddr;
+    uint32_t *word = dtcm;
+    unsigned errors = 0;
+    for (unsigned dma = 0; dma < 2 && !st7789_quiesce_failed; ++dma) {
+        st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_COMMAND);
+        if (st7789_set_window(0, (uint16_t)dma, (uint16_t)(bytes / 2), 1) ||
+            HWREG(base + SPI_O_DMACR) || st7789_fifo_idle(base)) { ++errors; break; }
+        uint32_t mask = HWREG(base + SPI_O_IMASK);
+        uint32_t header = HWREG(base + SPI_O_TXFHDRC);
+        Power_setConstraint(PowerWFF3_DISALLOW_SLEEP);
+        HWREG(base + SPI_O_IMASK) = 0;
+        HWREG(base + SPI_O_TXFHDRC) = 0;
+        for (unsigned i = 0; i < bytes && !st7789_quiesce_failed; i += 4) {
+            *word = (i & 4u) ? 0x00f8e007u : 0x1f0000f8u;
+            uint32_t before = HWREG(base + SPI_O_STA);
+            if ((before & (SPI_STA_TFE | SPI_STA_BUSY)) != SPI_STA_TFE) { ++errors; break; }
+            int io_error = 0;
+            if (dma) { io_error = st7789_hdr32_dma(attrs, word); }
+            else { HWREG(base + SPI_O_TXFHDR32) = *word; }
+            uint32_t after = HWREG(base + SPI_O_STA);
+            uint32_t start = st7789_hdr32_time();
+            unsigned received = 0;
+            uint32_t wire;
+            do {
+                wire = HWREG(base + SPI_O_STA);
+                if (!(wire & SPI_STA_RFE)) {
+                    (void)HWREG(base + SPI_O_RXDATA);
+                    ++received;
+                } else if (received >= 4 && (wire & (SPI_STA_BUSY | SPI_STA_TFE)) == SPI_STA_TFE) {
+                    break;
+                }
+            } while (st7789_hdr32_time() - start < 2000u);
+            uint32_t hdr = HWREG(base + SPI_O_TXFHDRC), ris = HWREG(base + SPI_O_RIS);
+            int bad = io_error || received != 4 || (wire & (SPI_STA_BUSY | SPI_STA_TFE)) != SPI_STA_TFE ||
+                      (hdr & SPI_TXFHDRC_HDRIGN) || (ris & SPI_RIS_RXOVF);
+            errors += bad != 0;
+            char line[184];
+            snprintf(line, sizeof(line),
+                "LCD HDR32 path=%s offset=%u word=%08lx sta_before=%02lx sta_after=%02lx rx_frames=%u hdr=%02lx ris=%03lx error=%u\r\n",
+                dma ? "dma" : "cpu", i, (unsigned long)*word, (unsigned long)before, (unsigned long)after,
+                received, (unsigned long)hdr, (unsigned long)ris, bad != 0);
+            cc35_console_write(line);
+        }
+        int idle = st7789_fifo_idle(base) == 0;
+        if (!idle || st7789_quiesce_failed) {
+            HWREG(base + SPI_O_CTL1) &= ~SPI_CTL1_EN_M;
+            ++errors;
+        }
+        HWREG(base + SPI_O_TXFHDRC) = header;
+        HWREG(base + SPI_O_ICLR) = SPI_ICLR_RXOVF | SPI_ICLR_PER | SPI_ICLR_RTOUT |
+            SPI_ICLR_RX | SPI_ICLR_TX | SPI_ICLR_TXEMPTY | SPI_ICLR_IDLE | SPI_ICLR_DMARX | SPI_ICLR_DMATX;
+        HwiP_clearInterrupt(attrs->intNum);
+        HWREG(base + SPI_O_IMASK) = mask;
+        st7789_remaining = 0;
+        st7789_stream_invalidate(&st7789_stream, ST7789_INVALID_COMMAND);
+        Power_releaseConstraint(PowerWFF3_DISALLOW_SLEEP);
+        if (!idle) { break; }
+    }
+    if (!st7789_quiesce_failed && restore_bits != 8 && st7789_select_bits(restore_bits)) { ++errors; }
+    return errors ? -1 : 0;
+}
+#endif
 
 int st7789_fill(uint16_t color)
 {

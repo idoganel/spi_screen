@@ -364,3 +364,30 @@ Expect `TRACE BEGIN ticks_hz=125000 written=<n> retained=<min(n,2048)>`, bounded
 records and `TRACE END`. Open JSON in an existing Chrome/Perfetto viewer.
 Only board review can establish physical SPI/DAC correctness, scanout latency,
 radio contention and the remaining <1% CPU acceptance criterion.
+
+## VP1 video memory and SPI measurement
+
+With `CC35_VIDEO_PROFILE=1`, `MEM BENCH` measures 16,320-byte sequential
+CPU reads and writes in DTCM, DMEM and PSRAM, then decodes one real
+compressed band in each source/destination pair with SPI idle and with
+one band in flight. Cold samples publish dirty cache lines and invalidate
+under an interrupt mask. Warm samples prime the tested data before
+timing. Write rates describe CPU-visible stores and their barrier,
+with cache writeback outside the timed interval. The diagnostic reuses
+the display bands while LVGL is paused and needs 16,320 aligned spare
+bytes beyond the end of the mapped pack.
+
+`host16dmem` reuses both existing 16,320-byte DMEM display bands while
+the player owns them. The 80 MHz DMEM write cost and the RGB565
+`REV16` pass trade against halving host DMA beats. The fixed SPI clock
+still sets wire time. The PSRAM-to-DMEM prefetch build uses two 8 KiB
+DMEM slots so the CPU and NS uDMA can work on different bands. With
+the SDK SPI path's extra RX buffer it uses two 4 KiB slots. The CPU
+control uses one 16,320-byte slot, or 8 KiB with SDK SPI.
+SWRU626 §8.6.4 documents a single active uDMA job shared by the two
+banks. §8.10.15–18 specifies aligned NS source and destination
+addresses, a 32-bit word count, and `NSMODE=0, JDIR=0` for the
+external-to-internal memory copy. SDK 10.20.00.39
+`driverlib/xip.c:XIPStartUDMATransaction` selects the same UDNS bank.
+See [chip limits](chip-limits.md#13-spi-tx-dma-request-lacks-a-documented-four-slot-guarantee-vp1)
+and the [VP1 board handoff](tasks/VP1-board-handoff.md) for the HDR32 probe.

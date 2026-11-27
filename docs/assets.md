@@ -1098,3 +1098,29 @@ python -B tools/assetpack.py build build/x2_m30.bin --exe build/host/Debug/asset
 | `asset_stream_ring_long_video` | frame assembly vs the mapped decoder (90 frames, all codecs, panel compared after every frame), ring order under six producer/consumer schedules over three loops including underruns, a held slot never overwritten, error stickiness, damaged descriptors, the long-VIDEO limits (151, 160, 400, 18,000 and 18,001 frames, 31 FPS) and window-size independence of the scan |
 | `packload_protocol` | `--dest xflash`: capacity query, size check against the board's capacity, command text, DONE validation, refusals |
 | `asset_runtime` | PSRAM capacity unchanged without the ring |
+
+## VP1 video encoding and playback
+
+`tools/assetpack.py build` accepts per-entry `--denoise` (one to four
+colon-separated `hqdn3d` strengths), `--bits 4|5|6`, and `--crop-x 0..1`.
+For a wide source, 0 crops at the left edge, 0.5 centers the crop, and 1
+crops at the right edge. The RGB channels round to the nearest quantization
+step and clamp at 255 before the existing RGB565 conversion. Alpha, when
+present, is preserved. Omit the options to use the existing conversion.
+
+Use this command to build the first five seconds of the local reference clip.
+
+```powershell
+python -B tools/assetpack.py build build/vp1-real.bin --video v_real video_From31s_to.mp4 --seconds 5 --fps 30 --bits 4 --denoise 6:4:9:7 --no-audio
+```
+
+The owner's reference run produced about 0.84 MB/s at these settings.
+Keep the local video and generated pack out of version control. Use
+`--crop-x` if the subject is off-center.
+
+VP1 uses the existing SKIP/LZ4/RAW band layout and high-byte-first RGB565.
+`host16dmem` swaps each decoded band in RAM so 16-bit SPI emits the same
+wire bytes. CPU and uDMA prefetch use only committed mapped PSRAM packs.
+Built-in flash and X2 streaming continue to decode directly. The
+[VP1 board handoff](tasks/VP1-board-handoff.md) lists the firmware flags
+and playback checks.

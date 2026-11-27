@@ -639,3 +639,26 @@ no code depends on it.
 - On upgrade, build twice with the same flags and confirm the second build
   compiles zero objects and leaves the ELF timestamp unchanged. Check the
   generated files for paths that refer to the temporary output directory.
+
+## 26. VP1 memory prefetch and host DMA header probe
+
+- SDK 10.20.00.39 `driverlib/xip.c` exposes a non-secure bank selector
+  in `XIPStartUDMATransaction`. The SDK flash/XMEM callers use the secure
+  bank. `video_prefetch.c` uses the NS selector in external-to-internal
+  memory mode and adds completion and abort checks. Only the console
+  owns NS jobs. It saves and restores NS job configuration after
+  quiescence and leaves the secure bank to the SDK. The shared engine
+  can delay a job, so the player uses bounded waits and CPU fallback.
+  The retained-pack commit in `asset_player.c` already publishes cached
+  bytes through interrupt-masked `cc35_cache_flush()`.
+  On upgrade, check word-count units, status/clear semantics, the NS
+  firewall and the SDK channel selectors. Exercise OTA while playing
+  and verify the fallback and quarantine counters.
+- `SPIWFF3DMA` configures 8- or 16-bit jobs against `TXDATA`. The
+  diagnostic in `st7789.c` borrows its idle TX DMA channel for a single
+  32-bit write to `TXFHDR32`. It saves the DMA control registers, masks
+  the SPI interrupt while polling the probe, and restores the original
+  SPI width, header control, interrupt mask and DMA configuration.
+  On upgrade, recheck `DMAWFF3_configureChannel`, completion/error bits
+  and restore both the TX-only and SDK SPI paths with a normal LCD draw
+  after the probe.

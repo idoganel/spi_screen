@@ -168,6 +168,11 @@ add_executable(test_assets tests/test_assets.c)
 target_link_libraries(test_assets PRIVATE asset_encoder)
 spi_warnings(test_assets)
 add_test(NAME asset_roundtrip_and_validation COMMAND test_assets)
+add_executable(test_asset_lz4 tests/test_asset_lz4.c assets/asset_lz4.c)
+target_link_libraries(test_asset_lz4 PRIVATE spi_assets)
+target_compile_definitions(test_asset_lz4 PRIVATE ASSET_LZ4_TEST=1 _CRT_SECURE_NO_WARNINGS)
+spi_warnings(test_asset_lz4)
+add_test(NAME asset_lz4_equivalence_fuzz COMMAND test_asset_lz4)
 add_executable(test_asset_audio tests/test_asset_audio.c)
 target_link_libraries(test_asset_audio PRIVATE asset_encoder)
 spi_warnings(test_asset_audio)
@@ -175,15 +180,22 @@ add_test(NAME asset_audio_codec_parser_scheduler COMMAND test_asset_audio)
 # Firmware service fakes live with the standalone helpers run by check.ps1.
 add_test(NAME asset_av_ffmpeg COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_asset_av_ffmpeg.py"
     --exe $<TARGET_FILE:assetpack> --sim $<TARGET_FILE:spi_sim>
+    --lz4 $<TARGET_FILE:test_asset_lz4>
     --output "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>/av")
 set_tests_properties(asset_av_ffmpeg PROPERTIES TIMEOUT 30)
 add_test(NAME asset_ffmpeg COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_assets_ffmpeg.py"
     --exe $<TARGET_FILE:assetpack> --sim $<TARGET_FILE:spi_sim>
+    --lz4 $<TARGET_FILE:test_asset_lz4>
     --output "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>/assets")
 set_tests_properties(asset_roundtrip_and_validation asset_ffmpeg PROPERTIES TIMEOUT 15)
+add_test(NAME assetpack_vp1_options COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_assetpack_vp1.py"
+    --exe $<TARGET_FILE:assetpack> --sim $<TARGET_FILE:spi_sim> --lz4 $<TARGET_FILE:test_asset_lz4>
+    --output "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>/assetpack-vp1")
+set_tests_properties(assetpack_vp1_options PROPERTIES TIMEOUT 30)
 # D8: builds the short demo clips and decodes every entry; about a minute. Needs DEMO_FFMPEG or ffmpeg on PATH.
 add_test(NAME demo_clips_ffmpeg COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_demo_clips.py"
     --exe $<TARGET_FILE:assetpack> --sim $<TARGET_FILE:spi_sim>
+    --lz4 $<TARGET_FILE:test_asset_lz4>
     --output "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>/demo")
 set_tests_properties(demo_clips_ffmpeg PROPERTIES TIMEOUT 180)
 if(NOT MSVC)

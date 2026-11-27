@@ -33,6 +33,12 @@ int st7789_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h);
  * wait advances whole-pixel chunks <=16382 bytes in task context. */
 int st7789_write_async(const void *px, size_t n, st7789_order_t order);
 int st7789_wait(void);
+#if CC35_VIDEO_PROFILE
+int st7789_spi_busy(void);
+#endif
+#if CC35_VIDEO_XFER == 2
+int st7789_hdr32_probe(unsigned bytes, void *dtcm);
+#endif
 int st7789_fill(uint16_t color);
 /* Halfword-aligned input; supports odd pixel counts and 2-mod-4 alignment.
  * Target pair loop is CMSIS REV16 in CRAM (.TI.ramfunc, BINIT copied). */

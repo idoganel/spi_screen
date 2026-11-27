@@ -33,6 +33,9 @@ PLAY_D9 = ('ASSET PLAY v_motion src=builtin frames=30 target_fps=30/1 achieved_f
 PLAY = (PLAY_D9 + ' '
         'gap_us_min=33333 gap_us_avg=33333 gap_us_p50=33333 gap_us_p95=33333 gap_us_p99=33333 '
         'gap_us_max=33333 gap_us_sd=0 over66=0 gap_sq_overflow=0')
+PROFILE = ('ASSET VP1 frames=30 lz4_us_avg=9500 lz4_us_max=11000 skip_raw_us_avg=2 skip_raw_us_max=3 '
+           'handoff_us_avg=120 handoff_us_max=150 spi_wait_us_avg=16000 spi_wait_us_max=18000 '
+           'sleep_us_avg=5000 sleep_us_max=6500 swap_us_avg=0 swap_us_max=0 prefetch_us_avg=30 prefetch_us_max=40')
 AUDIO = 'AUDIO rate=22050 running=0 underruns=0 errors=0 recoveries=0 timeouts=0 drain_timeouts=0'
 MEM = [
     'SYS MEM DTCM static=5000 size=65535 DMEM static=333 size=520752 PSRAM static=234 size=8388608 heap_free=1350 heap_min=1234',
@@ -155,7 +158,8 @@ class FakeSerial:
         if not self.pending and self.play_until is not None and self.play_until <= self.now:
             self.video_frames += 30
             self.play_until = None
-            self.pending.extend((PLAY, 'ASSET OK'))
+            self.pending.extend((PLAY, PROFILE, 'ASSET PREFETCH cpu_copies=120 udma_hits=0 fallbacks=0 errors=0 quarantined=0',
+                                 'ASSET OK'))
         if not self.pending and self.log_at is not None and self.log_at <= self.now:
             self.log_at += 1
             self.pending.append(('SY' if self.play_until is not None else '') + self.sys())
@@ -175,6 +179,11 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(benchrun.fan_check(CHECK.replace('1.000', 'na'))['ratio'], 'na')
         self.assertEqual(benchrun.play_result(PLAY)['decode_us_max'], 11610)
         self.assertIsNone(benchrun.play_result(PLAY_D9)['frame_fps_p1'])
+        profile = benchrun.play_profile([PLAY, PROFILE, 'ASSET OK'])
+        self.assertEqual(profile['spi_wait_us_max'], 18000)
+        self.assertEqual(benchrun.play_profile([PLAY]), {})
+        with self.assertRaises(ValueError):
+            benchrun.play_profile([PROFILE.replace('swap_us_avg=0', 'swap_us_avg=-1')])
         self.assertEqual(benchrun.audio_status(AUDIO)['rate'], 22050)
         mem = benchrun.memory_status(MEM)
         self.assertEqual(mem['dtcm']['size'], 65535)
@@ -275,7 +284,9 @@ class BenchmarkTests(unittest.TestCase):
         ab = Path(bench_ab.__file__)
         result = subprocess.run([sys.executable, '-B', str(ab), '--dry-run', '--session', 'fixture',
                                  '--variant', 'A=CC35_SIV_OTA=1',
-                                 '--variant', 'B=CC35_SIV_OTA=1 CC35_MEDIA_PRIO=1 CC35_BENCH_TRACE=0',
+                                 '--variant', 'B=CC35_SIV_OTA=1 CC35_MEDIA_PRIO=2 CC35_BENCH_TRACE=0 '
+                                              'CC35_VIDEO_PROFILE=1 CC35_LZ4_FAST=2 '
+                                              'CC35_VIDEO_PREFETCH=udma CC35_VIDEO_XFER=host16dmem',
                                  '--order', 'A', 'B', 'A', '--port', 'offline-port', '--serial', 'fixture',
                                  '--credentials', 'build/fixture.json', '--scenarios', 'B2', 'T1', 'T2',
                                  '--caps', '250', '--siv', 'build/fixture.siv'],
@@ -285,6 +296,8 @@ class BenchmarkTests(unittest.TestCase):
         self.assertIn('--scenarios B2 T1 T2 --caps 250', result.stdout)
         self.assertEqual(result.stdout.count('Trace capture skipped for trace=0.'), 1)
         self.assertEqual(result.stdout.count('CC35_BENCH_TRACE=1'), 2)
+        self.assertIn("'video_prefetch': 'udma', 'video_xfer': 'host16dmem'", result.stdout)
+        self.assertIn("'prio': 'media-high'", result.stdout)
         self.assertEqual(bench_ab.expected_info(bench_ab.variant('A=CC35_SIV_OTA=0')[1])['trace'], 0)
         self.assertEqual(bench_ab.expected_info(bench_ab.variant('A=CC35_BENCH_TRACE=1')[1])['trace'], 1)
         failure = SimpleNamespace(returncode=1, stdout=bench_ab.AUDIT_EXCEPTION +

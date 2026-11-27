@@ -6,6 +6,7 @@
 #include "sys_stats.h"
 #include "prof.h"
 #include "st7789.h"
+#include "video_profile.h"
 #if CC35_WIFI
 #include "asset_service.h"
 #endif
@@ -66,6 +67,9 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
         asset_audio_begin(&source.decoder, track, 0);
         if (audio_i2s_start(track->width, total, av_player_audio, &source)) { error = -1; }
         uint32_t next = 0, completion = 0;
+#if CC35_VIDEO_PROFILE
+        uint32_t sleep = 0;
+#endif
         while (next < video->frames && !error) {
 #if CC35_WIFI
             if (asset_service_upload_pending()) { interrupted = 1; break; }
@@ -75,30 +79,90 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
             if (error) { break; }
             uint32_t dropped_before = av.dropped;
             int32_t due = asset_av_due(&av, next, video->frames, position);
-            if (due < 0) { vTaskDelay(pdMS_TO_TICKS(1)); continue; }
+            if (due < 0) {
+#if CC35_VIDEO_PROFILE
+                uint32_t sleep_start = prof_cycles();
+#endif
+                vTaskDelay(pdMS_TO_TICKS(1));
+#if CC35_VIDEO_PROFILE
+                sleep += prof_cycles() - sleep_start;
+#endif
+                continue;
+            }
             uint32_t frame = (uint32_t)due, frame_decode = 0, buffer_index = 0;
             uint32_t frame_start = prof_cycles(), late_before = av.late;
+#if CC35_VIDEO_PROFILE
+            uint32_t profile[ASSET_PROFILE_COUNT] = {0};
+            profile[ASSET_PROFILE_SLEEP] = sleep;
+            sleep = 0;
+#endif
             for (uint32_t band = 0; band < 8; ++band) {
                 asset_block_t block;
                 uint32_t begin = prof_cycles();
                 asset_error_t status = frame == next ? asset_entry_block(video, frame, band, &block) :
                     asset_av_band(video, frame, band, &block);
                 if (status) { error = -1; break; }
-                if (block.codec == ASSET_SKIP) { continue; }
+#if CC35_VIDEO_PROFILE
+                uint32_t lookup = prof_cycles() - begin;
+#endif
+#if CC35_VIDEO_PREFETCH
+#if CC35_VIDEO_PROFILE
+                uint32_t copy_start = prof_cycles();
+#endif
+                if (io->prepare) { io->prepare(frame == next ? video : NULL, frame, band, &block); }
+#if CC35_VIDEO_PROFILE
+                profile[ASSET_PROFILE_PREFETCH] += prof_cycles() - copy_start;
+#endif
+#endif
+                if (block.codec == ASSET_SKIP) {
+#if CC35_VIDEO_PROFILE
+                    profile[ASSET_PROFILE_SKIP_RAW] += lookup;
+#endif
+                    continue;
+                }
                 /* Alternate bands: decode while the previous DMA is in flight. */
                 uint8_t *buffer = io->buffers[buffer_index];
+#if CC35_VIDEO_PROFILE
+                uint32_t decode_start = prof_cycles();
+#endif
                 status = asset_block_decode(&block, buffer, ASSET_BAND_BYTES);
-                frame_decode += prof_cycles() - begin;
+                uint32_t now = prof_cycles();
+                frame_decode += now - begin;
+#if CC35_VIDEO_PROFILE
+                if (block.codec == ASSET_LZ4) { profile[ASSET_PROFILE_LZ4] += now - decode_start; }
+                else { profile[ASSET_PROFILE_SKIP_RAW] += lookup + now - decode_start; }
+#endif
                 if (status) { error = -1; break; }
+#if CC35_VIDEO_XFER == 1
+                io->swap(buffer, block.raw_size);
+#if CC35_VIDEO_PROFILE
+                profile[ASSET_PROFILE_SWAP] += prof_cycles() - now;
+#endif
+#endif
                 begin = prof_cycles();
                 int wait_error = io->wait(io->context);
-                wait += prof_cycles() - begin;
+                now = prof_cycles();
+                wait += now - begin;
+#if CC35_VIDEO_PROFILE
+                profile[ASSET_PROFILE_SPI_WAIT] += now - begin;
+#endif
                 if (wait_error || io->send(io->context, band, buffer, block.raw_size)) { error = -1; break; }
+#if CC35_VIDEO_PROFILE
+                profile[ASSET_PROFILE_HANDOFF] += prof_cycles() - now;
+#endif
                 buffer_index ^= 1U;
             }
             uint32_t wait_start = prof_cycles();
             if (io->wait(io->context)) { error = -1; }
-            wait += prof_cycles() - wait_start;
+            uint32_t tail = prof_cycles() - wait_start;
+            wait += tail;
+#if CC35_VIDEO_PREFETCH
+            if (io->finish) { io->finish(); }
+#endif
+#if CC35_VIDEO_PROFILE
+            profile[ASSET_PROFILE_SPI_WAIT] += tail;
+            if (!error) { video_profile_record(profile); }
+#endif
             decode += frame_decode;
             if (frame_decode > maximum) { maximum = frame_decode; }
             if (!error) { asset_av_present(&av, frame, audio_i2s_position()); }

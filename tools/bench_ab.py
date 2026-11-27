@@ -17,6 +17,12 @@ ROOT = benchrun.TOOLS.parent
 AUDIT_EXCEPTION = 'AssertionError: Signed app headroom below 64 KiB'
 POWERSHELL = ('powershell', '-ExecutionPolicy', 'Bypass', '-File')
 FLAGS = ('CC35_SIV_OTA', 'CC35_HSM_BLOCKING', 'CC35_MEDIA_PRIO')
+VIDEO_FLAGS = {
+    'CC35_VIDEO_PROFILE': ('0', '1'),
+    'CC35_LZ4_FAST': ('0', '1', '2'),
+    'CC35_VIDEO_PREFETCH': ('0', 'cpu', 'udma'),
+    'CC35_VIDEO_XFER': ('host8', 'host16dmem', 'hdr32'),
+}
 
 
 def token(value):
@@ -41,6 +47,9 @@ def variant(value):
         allowed = ('0', '1', '2') if flag == 'CC35_MEDIA_PRIO' else ('0', '1')
         if settings[flag] not in allowed:
             raise argparse.ArgumentTypeError(f'{flag} must be one of {", ".join(allowed)}')
+    for flag, allowed in VIDEO_FLAGS.items():
+        if settings.setdefault(flag, allowed[0]) not in allowed:
+            raise argparse.ArgumentTypeError(f'{flag} must be one of {", ".join(allowed)}')
     settings['CC35_OTA_LITE'] = '0'
     return name, settings
 
@@ -50,7 +59,11 @@ def expected_info(settings):
             'hsm': 'blocking' if settings['CC35_HSM_BLOCKING'] == '1' else 'polling',
             'prio': {'0': 'shared', '1': 'media', '2': 'media-high'}[settings['CC35_MEDIA_PRIO']],
             'trace': int(settings['CC35_BENCH_TRACE']),
-            'hif': 'cpu' if settings['CC35_WIFI_BOUNCE_CPU'] == '1' else 'sdk'}
+            'hif': 'cpu' if settings['CC35_WIFI_BOUNCE_CPU'] == '1' else 'sdk',
+            'video_profile': int(settings['CC35_VIDEO_PROFILE']),
+            'lz4_fast': int(settings['CC35_LZ4_FAST']),
+            'video_prefetch': 0 if settings['CC35_VIDEO_PREFETCH'] == '0' else settings['CC35_VIDEO_PREFETCH'],
+            'video_xfer': settings['CC35_VIDEO_XFER']}
 
 
 def accepted_build(result, settings):

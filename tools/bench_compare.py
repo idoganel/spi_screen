@@ -10,7 +10,7 @@ import re
 from statistics import mean, pstdev
 import sys
 
-from benchrun import fmt, gap_fps, grade, video_second_rates
+from benchrun import VIDEO_PHASES, fmt, gap_fps, grade, video_second_rates
 from siv_push import checked_path
 
 
@@ -61,6 +61,15 @@ def second_rates(file, metrics):
     return video_second_rates(rows, metrics['video'])
 
 
+def profile_metrics(plays):
+    profiles = [p['profile'] for p in plays if p.get('profile', {}).get('frames')]
+    frames = sum(p['frames'] for p in profiles)
+    if not frames:
+        return {}
+    return {phase: (sum(p[f'{phase}_us_avg'] * p['frames'] for p in profiles) / frames,
+                    max(p[f'{phase}_us_max'] for p in profiles)) for phase in VIDEO_PHASES}
+
+
 def rows_from(directory, index):
     summary = json.loads((directory / 'summary.json').read_text(encoding='utf-8'))
     step_file = directory / 'step.json'
@@ -90,6 +99,7 @@ def rows_from(directory, index):
         failed = [criterion for criterion, passed in grade(scenario, metrics, tone).items() if not passed]
         yield (scenario, cap, payload), {
             'step': index, 'variant': variant, 'run': run['run'], 'failed': failed,
+            'profile': profile_metrics(metrics['video']),
             **frame_metrics(metrics['video'], trace_path),
             'second_min': min(rates, default=None), 'second_mean': mean(rates) if rates else None,
             'late': sum(p['late'] for p in metrics['video']) if metrics['video'] else None,
@@ -159,6 +169,14 @@ def report(directories):
                          f'{values("second_min", "second_mean")} | {values("late")} | {values("decode")} | '
                          f'{values("verify")} | {values("cpu")} | {values("logger")} | {values("audio")} | '
                          f'{values("fan")} | {wifi} |')
+        measured = [row for row in rows if row['profile']]
+        if measured:
+            lines += ['', 'VP1 per-frame timings in µs. Averages are weighted by frame count.', '',
+                      '| Step / variant / run | ' + ' | '.join(VIDEO_PHASES) + ' |',
+                      '|---|' + '---:|' * len(VIDEO_PHASES)]
+            for row in measured:
+                pairs = ' | '.join(f'{avg:.1f} / {maximum}' for avg, maximum in row['profile'].values())
+                lines.append(f'| {row["step"]} / {row["variant"]} / {row["run"]} | {pairs} |')
         lines += ['', *drift(rows), '']
     return '\n'.join(lines)
 
