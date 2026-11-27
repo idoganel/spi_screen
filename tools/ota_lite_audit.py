@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from memmap import REGION, block
+from toolbox_settings import image_paths
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'firmware/siv_demo'))
 from audit_build import audit_policy, require
@@ -58,6 +59,10 @@ def audit_layout(build):
         require((c[f'{stem}_physical_slot_address'], c[f'{stem}_region_size'],
                  c[f'{stem}_logical_slot_address']) == (start, size, 0xA0000000 + start),
                 f'{stem} differs from intended map')
+    profile, profile_bytes = SLOTS['profile']
+    for name in ('vendor_1', 'vendor_2'):
+        start, size = SLOTS[name]
+        require(profile + profile_bytes <= start or start + size <= profile, 'FWU can erase saved Wi-Fi')
 
     toolbox = build / 'toolbox'
     discovery = json.loads((toolbox / 'flash_discovery_configuration.json').read_text())
@@ -108,7 +113,7 @@ def audit_layout(build):
     return SLOTS['vendor_1'][1]
 
 
-def audit_signed(build, version, slot_bytes):
+def audit_signed(build, version, slot_bytes, siv):
     path = build / 'toolbox/primary_vendor_image.sign.bin'
     size = path.stat().st_size
     with path.open('rb') as image:
@@ -127,21 +132,27 @@ def audit_signed(build, version, slot_bytes):
         require(struct.unpack('<HH', image.read(4)) == (0x6907, size - tlv - protected_bytes),
                 'invalid signed TLV')
     headroom = slot_bytes - SLOT_PREFIX - size
-    require(headroom >= MIN_HEADROOM + SIV_RESERVE, 'less than 64 KiB headroom after 30 KiB SIV reserve')
+    reserve = 0 if siv else SIV_RESERVE
+    require(headroom >= MIN_HEADROOM + reserve, 'less than 64 KiB of unreserved headroom')
     settings = json.loads((build / 'toolbox/tool_settings.json').read_text())
     components = settings['programming_debug_and_ota_signed_components']
+    image_paths(components)
     for name, artifact in (('primary_vendor_image', path.name), ('boot_sector', 'boot_sector_image.bin'),
                            ('primary_tbl', 'primary_tbl_image.bin'),
-                           ('primary_ti_wsoc', 'primary_ti_wireless_fw_image.bin')):
+                           ('primary_ti_wsoc', 'primary_ti_wireless_fw_image.bin'),
+                           ('programming_instructions', 'programming_instructions_image.sign.bin')):
         require(Path(components[name]).resolve() == (build / 'toolbox' / artifact).resolve(),
                 f'programmer references a different {name}')
+    for name in ('programming', 'debug'):
+        require(Path(components['actions_req_paths'][name]).resolve() ==
+                (build / 'toolbox' / f'{name}_action_request.sign.bin').resolve(), f'unexpected {name} action')
     require(all(not components[name] for name in ('secondary_vendor_image', 'secondary_tbl',
                                                    'secondary_ti_wsoc', 'primary_vendor_sbl',
                                                    'secondary_vendor_sbl')), 'unexpected additional image')
     return size, headroom
 
 
-def audit_ram(build, slot_bytes, variant):
+def audit_ram(build, slot_bytes, variant, siv):
     image_map = (build / 'spi_screen.map').read_text()
     regions = {}
     for line in block(image_map, 'MEMORY CONFIGURATION', 'SEGMENT ALLOCATION MAP').splitlines():
@@ -157,35 +168,87 @@ def audit_ram(build, slot_bytes, variant):
             'profile handoff must survive reset')
     heap = re.search(r'([0-9a-f]{8})\s+00048000\s+ti_freertos_config\.obj \(\.bss\.ucHeap\)', alloc)
     require(heap and 0x28000DB0 <= int(heap[1], 16) <= 0x2807FF80 - 294912, 'RTOS heap must be in DMEM')
-    require(not re.search(r'\b(?:asset_\w+|lvport|lcd_test|av_player|hsm_i2s_test|flash_stress|demo_app|ui_\w+)\.obj',
+    require(not re.search(r'\b(?:asset_(?!http\.obj)\w+|lvport|lcd_test|av_player|hsm_i2s_test|flash_stress|demo_app|ui_\w+)\.obj',
                           alloc), 'product or test modules linked')
     require(not re.search(r'\bHSMXXF3_provisionHUK\b', image_map), 'HUK provisioning is linked')
     require(('lvgl_' in alloc) == (variant == 'B'), 'unexpected LVGL linkage')
     if variant == 'B':
         require('lvgl_widgets_bar_lv_bar.obj' in alloc and 'lvgl_font_lv_font_montserrat_14.obj' in alloc and
                 not re.search(r'lvgl_font_lv_font_montserrat_(?:20|48)\.obj', alloc), 'unexpected lite screen assets')
-    return {name: regions[key][2] for name, key in (('dmem', 'DRAM'), ('dtcm', 'TCM_DRAM_NON_SECURE'),
-                                                    ('cram', 'CRAM'), ('psram', 'PSRAM'))}
+    result = {name: regions[key][2] for name, key in (('dmem', 'DRAM'), ('dtcm', 'TCM_DRAM_NON_SECURE'),
+                                                      ('cram', 'CRAM'), ('psram', 'PSRAM'))}
+    result['dmem_free'] = regions['DRAM'][1] - regions['DRAM'][2]
+    if siv:
+        require(not re.search(r'\bFWU\.a\b', image_map), 'stock FWU archive linked')
+        require(all(re.search(r'\b' + obj + r'\.obj\b', alloc)
+                    for obj in ('psa_fwu', 'siv_fwu', 'ota_verify', 'asset_http')), 'install objects missing')
+        origin, length, _ = regions['DRAM']
+        for name in ('.internalRAM.siv_hsm', '.internalRAM.bss.ota_verify', '.internalRAM.bss.ota_http',
+                     '.bss.AESCTRXXF3_objects', '.bss.AESCMACXXF3_objects', '.bss.operation'):
+            match = re.search(r'^[ \t]+([0-9a-f]{8})\s+([0-9a-f]{8})\s+'
+                              r'(?:\S+\.a\s*:\s*)?\S+\.obj\s+\(' + re.escape(name) + r'\)',
+                              alloc, re.M)
+            require(match, f'missing {name}')
+            address, size = (int(n, 16) for n in match.groups())
+            require(address % 4 == 0 and origin <= address < address + size <= origin + length, f'{name} outside DMEM')
+    return result
 
 
-def audit(build, version, variant):
-    require(version.startswith('0.') and variant in ('A', 'B'), 'invalid lite audit version/variant')
+def audit_commit(source):
+    # Check the generated source independently of the FWU transformation.
+    compact = re.sub(r'\s+', '', re.sub(r'/\*.*?\*/|//[^\n]*', '', source, flags=re.S))
+    assignments = re.findall(r'Request_type\[([^\]]+)\]([|&^+\-]?=)(?![=])([^;]+);', compact)
+    require(assignments == [('MAX_COMPONENT_TYPES', '=', '{0}'),
+                            ('component>>1', '=', '0'), ('component>>1', '|=', 'OTA_VALIDATE_BIT'),
+                            ('component>>1', '=', '0'), ('component>>1', '=', 'OTA_COMMIT_AND_PROTECT_BIT')],
+            'unexpected FWU commit request assignment')
+    require(re.findall(r'scratchpad\.(FIELD\.\w+|ALL)=(.*?);', compact) ==
+            [('FIELD.VENDOR_IMAGE', 'Request_type[Vendor_Image]')], 'non-vendor FWU scratchpad write')
+    reboot = compact.split('psa_fwu_request_reboot(void){', 1)[-1].split('}voidpsa_fwu_init(', 1)[0]
+    accept = compact.split('psa_fwu_accept(void){', 1)[-1]
+    vendor_loop = ('for(component=Vendor_Image_Slot_1;component<=Vendor_Image_Slot_2;)'
+                   '{for(slotIndex=0;slotIndex<2;component++,slotIndex++)')
+    require(vendor_loop in reboot and vendor_loop in accept, 'FWU reboot or accept leaves vendor slots')
+    require('if(Request_type[BL2]||Request_type[WSOC_OR_RFTool]||Request_type[Vendor_BL3]||'
+            '(Request_type[Vendor_Image]&&Request_type[Vendor_Image]!=OTA_VALIDATE_BIT&&'
+            'Request_type[Vendor_Image]!=OTA_COMMIT_AND_PROTECT_BIT))returnPSA_ERROR_NOT_PERMITTED;' in reboot,
+            'missing FWU reboot request guard')
+    require('if(IS_COMPONENT_ID_ACTIVE(component)&&flow_check(component,PSA_FWU_TRIAL))'
+            '{Request_type[component>>1]=OTA_COMMIT_AND_PROTECT_BIT;' in accept and
+            'if(!IS_COMPONENT_ID_ACTIVE(component)||!flow_check(component,PSA_FWU_TRIAL))continue;'
+            'psa_status_trc=write_component_state_in_flash(component,COMPONENT_FLOW_STATE_RESET_COMMIT);' in reboot,
+            'FWU commit must apply to the running vendor trial')
+
+
+def audit_lite_policy(build, version, siv):
+    require(version.startswith('0.'), 'lite vendor major must be zero')
     audit_policy(build, version)
+    if siv:
+        audit_commit((build / 'ota_sdk/psa_fwu.c').read_text())
+
+
+def audit(build, version, variant, siv=None):
+    require(version.startswith('0.') and variant in ('A', 'B'), 'invalid lite audit version/variant')
+    linked = bool(re.search(r'\bpsa_fwu\.obj\b', (build / 'spi_screen.map').read_text()))
+    require(siv is None or siv == linked, 'requested and linked FWU modes differ')
+    siv = linked
+    audit_lite_policy(build, version, siv)
     slot = audit_layout(build)
-    size, headroom = audit_signed(build, version, slot)
-    ram = audit_ram(build, slot, variant)
-    return dict(version=version, variant=variant, signed_bytes=size, slot_bytes=slot,
+    size, headroom = audit_signed(build, version, slot, siv)
+    ram = audit_ram(build, slot, variant, siv)
+    return dict(version=version, variant=variant, siv=siv, signed_bytes=size, slot_bytes=slot,
                 signed_limit=slot - SLOT_PREFIX, slot_headroom=headroom,
-                headroom_after_siv_reserve=headroom - SIV_RESERVE, **ram)
+                headroom_after_siv_reserve=headroom - (0 if siv else SIV_RESERVE), **ram)
 
 
 if __name__ == '__main__':
     try:
         build_path, version_arg, variant_arg, *flags = sys.argv[1:]
-        require(flags in ([], ['--verify-only']), 'unexpected audit arguments')
+        require(set(flags) <= {'--verify-only', '--siv'}, 'unexpected audit arguments')
         directory = Path(build_path)
-        report = json.dumps(audit(directory, version_arg, variant_arg), indent=2)
-        if not flags:
+        report = json.dumps(audit(directory, version_arg, variant_arg,
+                                  siv=True if '--siv' in flags else None), indent=2)
+        if '--verify-only' not in flags:
             (directory / 'ota-lite-audit.json').write_text(report + '\n', encoding='utf-8')
         print(report)
     except (OSError, KeyError, ValueError, struct.error) as exc:

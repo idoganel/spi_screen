@@ -157,6 +157,9 @@ static int wifi_ip(char *address)
     }
     return up;
 }
+#if CC35_OTA_LITE && CC35_SIV_OTA
+int wifi_lite_ip(char address[16]) { return wifi_ip(address); }
+#endif
 static void wifi_status(int report)
 {
     char ip[16], line[512]; WlanBeaconRssi_t rssi = {0};

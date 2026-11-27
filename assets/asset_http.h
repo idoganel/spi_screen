@@ -1,11 +1,19 @@
 #ifndef ASSET_HTTP_H
 #define ASSET_HTTP_H
 #include "asset_pack.h"
+#if CC35_OTA_LITE
+#define ASSET_HTTP_HEADERS 1460U
+#else
 #define ASSET_HTTP_HEADERS 2048U
+#endif
 typedef enum {
     ASSET_HTTP_PACK = 1, ASSET_HTTP_STATUS, ASSET_HTTP_PLAY, ASSET_HTTP_SAVE,
 #if CC35_SIV_OTA
     ASSET_HTTP_OTA_VERIFY,
+#if CC35_OTA_LITE
+    ASSET_HTTP_OTA_INSTALL, ASSET_HTTP_OTA_STATUS, ASSET_HTTP_OTA_ACCEPT,
+    ASSET_HTTP_OTA_REJECT, ASSET_HTTP_OTA_REBOOT,
+#endif
 #endif
 } asset_http_route_t;
 typedef struct {

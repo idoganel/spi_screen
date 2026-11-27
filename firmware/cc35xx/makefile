@@ -47,14 +47,14 @@ OTA_LITE_KEEP := main_app bringup idle st7789 st7789_diag st7789_dma_diag st7789
 OTA_LITE_SOURCES = $(filter $(addprefix %/,$(addsuffix .c,$(OTA_LITE_KEEP))),$(SOURCES)) \
     $(wildcard $(BUILD_DIR)/syscfg/*.c) $(wildcard $(FW_DIR)/ota_lite/*.c) \
     $(if $(filter B,$(OTA_LITE_VARIANT)),$(LVGL_SOURCES)) \
+    $(SIV_SOURCES) $(SIV_INSTALL_SOURCES) \
     $(foreach dir,$(EXTRA_SOURCE_DIRS),$(wildcard $(dir)/*.c))
 OTA_LITE_LVGL := $(filter B,$(OTA_LITE_VARIANT))
 -include $(BUILD_DIR)/syscfg/mem_cfg_extra.txt
 OTA_LITE_LINK = -Wl,--define=CC35_OTA_LITE_VENDOR_KIB=$(vendor_app_slot1_size)
 endif
-TOOLBOX_RUNTIME := $(BUILD_DIR)/toolbox-runtime
-# Use the installed executable and keep its logs/extraction under the build.
-TOOLBOX_CMD ?= $(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)/simplelink-wifi-toolbox.exe --temp_dir $(BUILD_DIR)/temp
+TOOLBOX_RUNTIME := build/fw/toolbox-runtime
+TOOLBOX_CMD := $(TOOLBOX_RUNTIME)/simplelink-wifi-toolbox.exe --temp_dir $(BUILD_DIR)/temp
 CC := "$(TICLANG_ARMCOMPILER)/bin/tiarmclang.exe"
 # F1 deliberately supports only the proven board #2X image configuration.
 override CC35_HAVE_PSRAM := 1
@@ -122,7 +122,10 @@ endif
 ifeq ($(filter $(LVGL_FAST_MEM),0 1),)
 $(error LVGL_FAST_MEM must be 0 or 1)
 endif
+# Configure rewrites both path manifests before the compile submake reads them.
+ifeq ($(MAKECMDGOALS),compile)
 -include $(BUILD_DIR)/lvgl_sources.mk
+endif
 GIT_SHA := $(shell git -C "$(REPO_DIR)" rev-parse --short HEAD 2>NUL)
 export TEMP := $(CURDIR)/$(BUILD_DIR)/temp
 export TMP := $(CURDIR)/$(BUILD_DIR)/temp
@@ -202,13 +205,22 @@ endif
 SIV_DEMO_DIR := $(REPO_DIR)/firmware/siv_demo
 CFLAGS += -DCC35_SIV_OTA=1 -DSIV_HSM_CHUNK=4096u -I"$(SIV_DEMO_DIR)" -I"$(SIV_DEMO_DIR)/core" \
     -I"$(REPO_DIR)/common/ota" -I"$(REPO_DIR)/platform/cc35xx/ota"
-SOURCES += $(REPO_DIR)/common/ota/siv_ota.c $(REPO_DIR)/platform/cc35xx/ota/ota_verify.c \
+SIV_SOURCES := $(REPO_DIR)/common/ota/siv_ota.c $(REPO_DIR)/platform/cc35xx/ota/ota_verify.c \
     $(SIV_DEMO_DIR)/siv_hsm.c $(addprefix $(SIV_DEMO_DIR)/core/,siv.c siv_container.c siv_update.c) \
     $(BUILD_DIR)/ota_sdk/AESCMACXXF3.c
 SIV_CFG_ARG := -SivOta 1
 SIV_PREPARE := python -B "$(FW_DIR)/prepare-siv-ota.py" "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" "$(BUILD_DIR)/ota_sdk"
 SIV_CMAC_CFLAGS := -DENABLE_KEY_STORAGE=1
 SIV_LINK_FLAGS := -Wl,--define=CC35_SIV_OTA=1
+ifeq ($(CC35_OTA_LITE),1)
+SIV_PREPARE += --install
+SIV_INSTALL_SOURCES := $(SIV_DEMO_DIR)/app/siv_fwu.c $(BUILD_DIR)/ota_sdk/psa_fwu.c $(REPO_DIR)/assets/asset_http.c
+SIV_FWU_INCLUDES := ti/utils/FWU/headers ti/utils/FWU ti/drivers/xmem ti/drivers/power
+CFLAGS += -I"$(SIV_DEMO_DIR)/app" \
+    $(foreach dir,$(SIV_FWU_INCLUDES),-I"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/$(dir)")
+else
+SOURCES += $(SIV_SOURCES)
+endif
 else
 SIV_FWU_LIB := ti/utils/FWU/lib/ticlang/FWU.a
 endif
@@ -247,12 +259,14 @@ OBJECTS := $(foreach source,$(BUILD_SOURCES),$(BUILD_DIR)/$(call object_name,$(s
 .PHONY: all configure compile images FORCE
 all: configure
 	$(MAKE) -f "$(FW_DIR)/makefile" compile
+ifneq ($(FW_UNSIGNED),1)
 	$(MAKE) -f "$(FW_DIR)/makefile" images
+endif
 configure:
 	@echo CC35_XFLASH=$(CC35_XFLASH)
 	@echo CC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK)
 	@echo CC35_DMA_TRACE=$(CC35_DMA_TRACE) CC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) CC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) CC35_WIFI=$(CC35_WIFI)
-	$(if $(OTA_LITE_DEFINE),,powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)")
+	$(if $(filter 1,$(FW_UNSIGNED)),,powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)")
 	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/configure-wifi.ps1" -Wifi $(CC35_WIFI) -HsmI2s $(CC35_HSM_I2S_TEST) $(OTA_LITE_CFG) $(SIV_CFG_ARG)
 	$(SYSCFG_CMD) --output "$(BUILD_DIR)/syscfg" "$(BUILD_DIR)/spi_screen.syscfg"
 	$(SIV_PREPARE)
@@ -277,6 +291,7 @@ compile: $(OBJECTS)
         -Wl,-m,"$(BUILD_DIR)/spi_screen.map" -Wl,--rom_model -Wl,--warn_sections \
         -L"$(TICLANG_ARMCOMPILER)/lib" -llibc.a -o "$(BUILD_DIR)/spi_screen.out"
 images:
-	$(MAKE) -f "$(if $(OTA_LITE_DEFINE),$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR),$(TOOLBOX_RUNTIME))/scripts/makefile" "$(BUILD_DIR)/toolbox/tool_settings.json" \
+	$(MAKE) -f "$(TOOLBOX_RUNTIME)/scripts/makefile" "$(BUILD_DIR)/toolbox/tool_settings.json" \
         SDK_DIR="$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)" SYSCONFIG_ARTIFACT="$(BUILD_DIR)/syscfg" \
-        BUILD_DIR="$(BUILD_DIR)" BUILD_ARTIFACT="$(BUILD_DIR)/spi_screen.out" TOOLBOX_DIR="$(if $(OTA_LITE_DEFINE),$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR),$(TOOLBOX_RUNTIME))" TOOLBOX_CMD="$(TOOLBOX_CMD)"
+        BUILD_DIR="$(BUILD_DIR)" BUILD_ARTIFACT="$(BUILD_DIR)/spi_screen.out" TOOLBOX_DIR="$(TOOLBOX_RUNTIME)" TOOLBOX_CMD="$(TOOLBOX_CMD)"
+	python -B tools/toolbox_settings.py "$(BUILD_DIR)/toolbox/tool_settings.json"

@@ -71,6 +71,33 @@ build before and after O1b signed to 1,737,344 B. The 553 compile entries,
 11,290 defined ELF symbol entries, generated SysConfig input and all 17
 generated outputs matched. The map body from `MEMORY CONFIGURATION`
 matched byte for byte.
+
+## O1b2 lite Wi-Fi installation
+
+Variant B uses the same 4 MiB layout and 288 KiB DMEM heap as O1b. The
+signed limit is 1,552,404 B. The generated `.ota_ram` section is 16,760 B
+and holds the SIV chunk stream, the 8,328 B HSM workspace, the HTTP acceptor
+stack and state, the AES driver instances and the HSM mailbox. The
+8 KiB HTTP worker stack comes from the DMEM heap. The separate 124 B reset
+handoff for Wi-Fi credentials is outside the ordinary `DRAM` region.
+The vendor-slot erase ranges leave both Wi-Fi profile sectors intact.
+
+| Variant B image | Signed B | Signed headroom B | DMEM used / free B | DTCM used B | CRAM used B | PSRAM used B |
+|---|---:|---:|---:|---:|---:|---:|
+| 0.1.0.0 | 1,331,832 | 220,572 | 508,541 / 12,115 | 17,789 | 14,132 | 0 |
+| 0.2.0.0 | 1,331,832 | 220,572 | 508,541 / 12,115 | 17,789 | 14,132 | 0 |
+| 0.3.0.0 | 1,331,832 | 220,572 | 508,541 / 12,115 | 17,789 | 14,132 | 0 |
+
+Compared with the O1b variant B map, the combination uses 18,988 B more
+signed flash, 20,208 B more DMEM and 92 B more DTCM. The default product
+link retained all 553 compile entries and 11,290 defined ELF symbols.
+Its generated SysConfig input and map from `MEMORY CONFIGURATION` match a
+fresh build of the starting commit. The O1a verifier also matches its
+starting map, generated input, 560 compile entries and 11,374 defined ELF
+symbols. The default signed to 1,737,344 B and passed its audit. The O1a
+verifier signed to 1,744,720 B with 61,616 B of headroom, confirming the
+3,920 B shortfall against its existing 64 KiB audit floor.
+
 ## O1a Wi-Fi verification
 
 The default before and after O1a compiled the same 553 source entries. The
@@ -317,7 +344,7 @@ Generated tables below remain the older baseline. Regenerate with
 replacement table has been fabricated from unlinked objects.
 
 Date: 2026-11-27
-Commit: `e101815` (working tree)
+Commit: `ea215d4` (working tree)
 
 Generated from the TI linker map by `tools/memmap.py` (ported from doom_cc35,
 classifier adapted to this project). Regenerate after a firmware build:

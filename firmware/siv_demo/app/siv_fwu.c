@@ -7,6 +7,12 @@
 
 #define SIV_GPE_MAGIC 0x690c47c2u
 #define SIV_SLOT_METADATA (4096u - TI_FWU_MANIFEST_INTEGRITY_SIZE - TI_FWU_MAGIC_NUMBER_SIZE)
+#if CC35_OTA_LITE
+#define SIV_VERSION CC35_IMAGE_VERSION
+#define CC35_SIV_STRICT_VERSION 1
+#else
+#define CC35_SIV_STRICT_VERSION 0
+#endif
 
 static int siv_fwu_reboot_pending;
 
@@ -52,6 +58,14 @@ static const char *siv_fwu_running(const psa_fwu_component_info_t slots[2], unsi
 static const char *siv_fwu_preflight(void *state, const siv_container *c)
 {
     siv_fwu_target *target = state;
+#if CC35_OTA_LITE
+    uint32_t limit = siv_fwu_slot_size(target->inactive);
+    if (limit <= SIV_SLOT_METADATA || c->plaintext_len > limit - SIV_SLOT_METADATA) {
+        return "manifest_size";
+    }
+    if (c->version.major != target->running_version.major) { return "otp_major"; }
+    if (siv_container_version_cmp(c->version, target->running_version) <= 0) { return "downgrade"; }
+#endif
     psa_fwu_component_info_t slots[2];
     unsigned running;
     if (!siv_fwu_read_slots(slots)) {
@@ -66,7 +80,11 @@ static const char *siv_fwu_preflight(void *state, const siv_container *c)
         !slots[running].impl.Primary || slots[other].impl.Primary) {
         return "slot_state";
     }
+#if CC35_OTA_LITE
+    if (target->inactive != Vendor_Image_Slot_1 + other) { return "slot_state"; }
+#else
     target->inactive = Vendor_Image_Slot_1 + other;
+#endif
     uint32_t slot_size = siv_fwu_slot_size(target->inactive);
     if (slot_size <= SIV_SLOT_METADATA || c->plaintext_len > slot_size - SIV_SLOT_METADATA) {
         return "manifest_size";
@@ -75,7 +93,7 @@ static const char *siv_fwu_preflight(void *state, const siv_container *c)
     if (c->version.major != v.major) {
         return "otp_major";
     }
-    return siv_container_version_cmp(c->version, (siv_version){v.major, v.minor, v.patch, v.build}) < 0 ?
+    return siv_container_version_cmp(c->version, (siv_version){v.major, v.minor, v.patch, v.build}) < CC35_SIV_STRICT_VERSION ?
            "downgrade" : NULL;
 }
 
@@ -124,6 +142,9 @@ static psa_status_t siv_fwu_prepare_slot(psa_fwu_component_t inactive)
 static int siv_fwu_start(void *state, const uint8_t *manifest, size_t n)
 {
     siv_fwu_target *target = state;
+#if CC35_OTA_LITE
+    if (siv_app_flash_pause()) { return SIV_ERROR; }
+#endif
     uint32_t begin = siv_app_time_us();
     psa_status_t rc = siv_fwu_prepare_slot(target->inactive);
     if (rc == PSA_SUCCESS) {
@@ -131,6 +152,13 @@ static int siv_fwu_start(void *state, const uint8_t *manifest, size_t n)
     }
     target->start_us = siv_app_time_us() - begin;
     target->flash_us += target->start_us;
+#if CC35_OTA_LITE
+    siv_app_flash_resume();
+    if (rc == PSA_SUCCESS) {
+        target->transport_error = target->peer_error(target->peer);
+        if (target->transport_error) { return SIV_ERROR; }
+    }
+#endif
     return rc != PSA_SUCCESS;
 }
 
@@ -139,7 +167,11 @@ static int siv_fwu_write(void *state, size_t offset, const uint8_t *data, size_t
     siv_fwu_target *target = state;
     uint32_t begin = siv_app_time_us();
     psa_status_t rc = psa_fwu_write(target->inactive, offset, data, n);
-    target->flash_us += siv_app_time_us() - begin;
+    uint32_t elapsed = siv_app_time_us() - begin;
+    target->flash_us += elapsed;
+#if CC35_OTA_LITE
+    if (elapsed > target->slowest_write_us) { target->slowest_write_us = elapsed; }
+#endif
     return rc != PSA_SUCCESS;
 }
 
@@ -191,9 +223,15 @@ static int siv_fwu_clean(void *state)
     if (slot.state == PSA_FWU_READY) {
         return SIV_OK;
     }
+#if CC35_OTA_LITE
+    if (siv_app_flash_pause()) { return SIV_ERROR; }
+#endif
     uint32_t begin = siv_app_time_us();
     psa_status_t rc = psa_fwu_clean(target->inactive);
     target->flash_us += siv_app_time_us() - begin;
+#if CC35_OTA_LITE
+    siv_app_flash_resume();
+#endif
     return rc != PSA_SUCCESS;
 }
 
@@ -217,8 +255,40 @@ static const char *siv_fwu_accept_reason(const psa_fwu_component_info_t slots[2]
     return siv_update_accept_guard(valid_trial, siv_fwu_reboot_pending, trial->version.major, primary->version.major);
 }
 
+#if CC35_OTA_LITE
+void siv_app_slots(siv_fwu_status *status)
+{
+    static const char *const names[] = {"READY", "WRITING", "CANDIDATE", "STAGED",
+                                       "FAILED", "TRIAL", "REJECTED", "UPDATED"};
+    psa_fwu_component_info_t slots[2];
+    *status = (siv_fwu_status){.pending = siv_fwu_reboot_pending, .accept_reason = "slot_query",
+                               .slot = {{.state = "UNKNOWN"}, {.state = "UNKNOWN"}}};
+    if (!siv_fwu_read_slots(slots)) { return; }
+    for (unsigned i = 0; i < 2; ++i) {
+        psa_fwu_image_version_t v = slots[i].version;
+        status->slot[i].version = (siv_version){v.major, v.minor, v.patch, v.build};
+        status->slot[i].state = slots[i].state < 8 ? names[slots[i].state] : "UNKNOWN";
+        status->slot[i].primary = slots[i].impl.Primary != 0;
+        status->slot[i].running = slots[i].impl.running_status != 0;
+        if (status->slot[i].running) {
+            status->running = i + 1;
+            status->trial = slots[i].state == PSA_FWU_TRIAL;
+        }
+    }
+    status->accept_reason = siv_fwu_accept_reason(slots);
+}
+
+void siv_app_destination(siv_fwu_target *target, const siv_fwu_status *status)
+{
+    unsigned running = status->running - 1u;
+    target->inactive = Vendor_Image_Slot_1 + (running ^ 1u);
+    target->running_version = status->slot[running].version;
+}
+#endif
+
 const char *siv_app_fwu(const char *command)
 {
+#if !CC35_OTA_LITE
     if (!strcmp(command, "INFO")) {
         siv_app_print("SIV DATA slot1=%08lx bytes1=%lu slot2=%08lx bytes2=%lu\r\n",
                       (unsigned long)vendor_image_physical_slot_1_address,
@@ -227,6 +297,7 @@ const char *siv_app_fwu(const char *command)
                       (unsigned long)vendor_image_slot_2_region_size);
         return NULL;
     }
+#endif
     if (strcmp(command, "STATUS") && strcmp(command, "REBOOT") &&
         strcmp(command, "ACCEPT") && strcmp(command, "REJECT")) {
         return "command";
@@ -235,6 +306,7 @@ const char *siv_app_fwu(const char *command)
     if (!siv_fwu_read_slots(slots)) {
         return "slot_query";
     }
+#if !CC35_OTA_LITE
     if (!strcmp(command, "STATUS")) {
         for (unsigned i = 0; i < 2; ++i) {
             static const char *const names[] = {"READY", "WRITING", "CANDIDATE", "STAGED",
@@ -250,6 +322,7 @@ const char *siv_app_fwu(const char *command)
         siv_app_print("SIV DATA accept=%s reason=%s\r\n", reason ? "no" : "yes", reason ? reason : "ready");
         return NULL;
     }
+#endif
     if (!strcmp(command, "REBOOT")) {
         if (!siv_fwu_reboot_pending) {
             return "no_reboot_pending";

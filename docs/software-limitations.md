@@ -38,6 +38,7 @@ Rules:
 | 16 | Standalone SIV OTA | PSA FWU scope and CMAC segmented state | Vendor-only FWU adapter, guarded vendor-only commit, fix CMAC asset cleanup | SIV2 built, board pending |
 | 17 | I2S + HSM | SDK comment: no I2S while the HSM is in use | **Nothing in the product (optional item)**; opt-in test I2S1 | unverified, test built, board pending |
 | 18 | Wi-Fi random numbers | `os_get_random` uses unseeded `rand()` | **Nothing yet (low priority)** | from source and map, not tested on the board |
+| 24 | Lite Wi-Fi OTA | PSA FWU, interrupt-masked erase, Toolbox path resolution | Vendor-only FWU, audio drain around erase, staged Toolbox and absolute settings | built, board pending |
 
 ## 1. Explicit RX buffer instead of the SDK's DTCM scratch
 
@@ -596,3 +597,26 @@ no code depends on it.
   use `web_close_reply()` in `platform/cc35xx/web.c`.
 - **Upgrade check:** exercise early 409/413 and mid-upload tag failures
   with a sender that keeps writing until it sees the response.
+
+## 24. Lite Wi-Fi FWU and Toolbox working directory
+
+- The combined lite/SIV build applies the same vendor-only PSA FWU
+  transformation as the demo in #16. `firmware/cc35xx/prepare-siv-ota.py`
+  emits `ota_sdk/psa_fwu.c`. The combined makefile sources that object
+  directly and omits stock `FWU.a`. Wi-Fi's platform archive still provides
+  the OTFDE driver. The lite audit checks the linked objects and generated
+  vendor-only accept, reset and rollback policy.
+- In SDK 10.20.00.39 the erase runs in `psa_fwu_clean`, called as needed
+  before `psa_fwu_start` and on interrupted updates. The sector erase's
+  interrupt mask can outlast the audio ring. The OTA adapter pauses the
+  I2S task through its bounded drain path during these operations and
+  primes it at the last completed position afterward. On upgrade,
+  recheck the PSA erase and write paths and measure the longest IRQ gap
+  alongside the board's audio counters.
+- Toolbox 4.3.23 can resolve repo-relative image paths against its runtime
+  directory when programming. `tools/toolbox_settings.py` resolves those
+  paths for both firmware bundles after signing. The build and lite flash
+  scripts use the worktree's `build/fw/toolbox-runtime`, which keeps
+  writable logs and extraction files out of the installed Toolbox.
+  On upgrade, run both dry runs and check that image settings are absolute
+  and that both operations use the staged runtime.

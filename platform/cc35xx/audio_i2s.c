@@ -27,6 +27,26 @@
 #define AUDIO_RAM __attribute__((section(".internalRAM.bss.audio"), aligned(8)))
 #define AUDIO_ACK_MS 250U
 #define AUDIO_DRAIN_MS 50U
+#if CC35_OTA_LITE && CC35_SIV_OTA
+/* The console and FWU worker both use the driver's synchronous request slot. */
+static int audio_i2s_control_busy;
+
+static int audio_i2s_control_enter(void)
+{
+    taskENTER_CRITICAL();
+    int available = !audio_i2s_control_busy;
+    if (available) { audio_i2s_control_busy = 1; }
+    taskEXIT_CRITICAL();
+    return available;
+}
+
+static void audio_i2s_control_leave(void)
+{
+    taskENTER_CRITICAL();
+    audio_i2s_control_busy = 0;
+    taskEXIT_CRITICAL();
+}
+#endif
 static int16_t audio_i2s_pcm[AUDIO_I2S_RING][AUDIO_I2S_FRAMES * 2U] AUDIO_RAM;
 /* Only the console owner formats diagnostics, never the refill task/ISR. */
 static char audio_i2s_text[384] AUDIO_RAM;
@@ -187,6 +207,25 @@ static void audio_i2s_service(void)
         if (audio_i2s_drain_done()) { audio.fault = audio.request = 0; xSemaphoreGive(audio.ack); }
         return;
     }
+#if CC35_OTA_LITE && CC35_SIV_OTA
+    if (audio.request == 3) {
+        audio.recovering = 0;
+        audio_i2s_drain_begin();
+        if (audio_i2s_drain_done()) {
+            audio.fault = 0;
+            audio.request = 5;
+            xSemaphoreGive(audio.ack);
+        }
+        /* Keep the source and completion position, but service no DMA until resumed. */
+        return;
+    }
+    if (audio.request == 5) { return; }
+    if (audio.request == 4) {
+        if (audio.wanted) { audio_i2s_prime(); }
+        audio.request = 0;
+        xSemaphoreGive(audio.ack);
+    }
+#endif
     if (audio.request == 1) {
         audio_i2s_prime(); audio.request = 0; xSemaphoreGive(audio.ack);
     }
@@ -265,6 +304,34 @@ static int audio_i2s_ack(const char *error)
     cc35_console_write(error);
     return -1;
 }
+#if CC35_OTA_LITE && CC35_SIV_OTA
+int audio_i2s_pause_for_flash(void)
+{
+    uint32_t start = audio_i2s_ms();
+    while (!audio_i2s_control_enter()) {
+        if (audio_i2s_ms() - start >= 2 * AUDIO_ACK_MS) { return -1; }
+        vTaskDelay(1);
+    }
+    if (!audio.task) { return 0; }
+    (void)xSemaphoreTake(audio.ack, 0);
+    audio.request = 3;
+    xTaskNotifyGive(audio.task);
+    if (!audio_i2s_ack("AUDIO ERROR pause ack timeout\r\n")) { return 0; }
+    audio_i2s_control_leave();
+    return -1;
+}
+
+void audio_i2s_resume_after_flash(void)
+{
+    if (audio.task) {
+        (void)xSemaphoreTake(audio.ack, 0);
+        audio.request = 4;
+        xTaskNotifyGive(audio.task);
+        (void)audio_i2s_ack("AUDIO ERROR resume ack timeout\r\n");
+    }
+    audio_i2s_control_leave();
+}
+#endif
 int audio_i2s_stop(void)
 {
     if (!audio.task) { return 0; }
@@ -389,13 +456,29 @@ int audio_i2s_command(const char *line)
             (unsigned long)s.sleep_owned, (unsigned long)s.sleep_constraints, (unsigned long)s.dependency);
         cc35_console_write(audio_i2s_text);
     } else if (sscanf(command, "AUDIO TONE %lu %lu %c", &hz, &ms, &extra) == 2 && hz && hz < 11025 && ms && ms <= 60000) {
+#if CC35_OTA_LITE && CC35_SIV_OTA
+        if (!audio_i2s_control_enter()) { cc35_console_write("AUDIO BUSY\r\n"); return 1; }
+        int stopped = audio_i2s_stop();
+        if (!stopped) {
+#else
         if (audio_i2s_stop()) { return 1; }
-        audio.tone_hz = (uint32_t)hz;
-        if (audio_i2s_start(22050, (uint32_t)((uint64_t)ms * 22050U / 1000U), audio_i2s_tone, NULL)) {
-            cc35_console_write("AUDIO ERROR start\r\n");
-        } else { cc35_console_write("AUDIO tone; stops after duration\r\n"); }
+#endif
+            audio.tone_hz = (uint32_t)hz;
+            if (audio_i2s_start(22050, (uint32_t)((uint64_t)ms * 22050U / 1000U), audio_i2s_tone, NULL)) {
+                cc35_console_write("AUDIO ERROR start\r\n");
+            } else { cc35_console_write("AUDIO tone; stops after duration\r\n"); }
+#if CC35_OTA_LITE && CC35_SIV_OTA
+        }
+        audio_i2s_control_leave();
+#endif
     } else if (!strcmp(command, "AUDIO STOP")) {
+#if CC35_OTA_LITE && CC35_SIV_OTA
+        if (!audio_i2s_control_enter()) { cc35_console_write("AUDIO BUSY\r\n"); return 1; }
+#endif
         if (!audio_i2s_stop()) { cc35_console_write("AUDIO stopped\r\n"); }
+#if CC35_OTA_LITE && CC35_SIV_OTA
+        audio_i2s_control_leave();
+#endif
     } else if (!strcmp(command, "AUDIO RESET")) {
         cc35_console_write("AUDIO ERROR no supported peripheral reset; device RESET required\r\n");
     }

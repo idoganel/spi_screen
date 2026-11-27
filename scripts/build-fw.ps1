@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [switch]$Clean,
+    [switch]$Unsigned,
     [string[]]$MakeVariables = @(),
     # Optional host encoder (e.g. build/host-mingw/assetpack.exe from check-mingw.ps1).
     [string]$AssetPack = ''
@@ -66,6 +67,7 @@ try {
     $gmake_override = @($MakeVariables | Where-Object { $_ -match '^GMAKE=' } | Select-Object -First 1)
     if ($gmake_override) { $make = $gmake_override[0].Substring(6) }
     $make_args = @('-f', 'firmware/cc35xx/makefile', 'all') + $MakeVariables
+    $make_args += "FW_UNSIGNED=$([int]$Unsigned.IsPresent)"
     $pack_override = @($MakeVariables | Where-Object { $_ -match '^ASSET_PACK=' })
     # P2 reserves persistent flash in both variants. Keep the short built-in
     # fallback; larger packs arrive over Wi-Fi/UART into PSRAM.
@@ -99,10 +101,14 @@ try {
     $warnings = @(Get-Content -LiteralPath $log | Where-Object { $_ -match ':\d+:\d+: warning:' })
     $own_warnings = @($warnings | Where-Object { ('/' + $_) -match '[\\/]firmware[\\/]|[\\/]platform[\\/](cc35xx|common)[\\/]|[\\/]common[\\/]|[\\/]ui[\\/]|[\\/]assets[\\/]|[\\/]config[\\/]' }).Count
     Write-Host "Compiler warnings: our files=$own_warnings, generated/SDK=$($warnings.Count - $own_warnings)"
-    foreach ($artifact in @('spi_screen.out', 'spi_screen.map', 'toolbox/primary_vendor_image.sign.bin',
+    $artifacts = @('spi_screen.out', 'spi_screen.map')
+    if (-not $Unsigned) {
+        $artifacts += @('toolbox/primary_vendor_image.sign.bin',
                             'toolbox/programming_instructions_image.sign.bin',
                             'toolbox/programming_action_request.sign.bin',
-                            'toolbox/debug_action_request.sign.bin', 'toolbox/tool_settings.json')) {
+                            'toolbox/debug_action_request.sign.bin', 'toolbox/tool_settings.json')
+    }
+    foreach ($artifact in $artifacts) {
         $file = Get-Item -LiteralPath (Join-Path $fw_build $artifact)
         if ($file.Length -eq 0) { throw "Empty artifact: $artifact" }
         Write-Host ("{0}: {1} bytes" -f $file.FullName, $file.Length)
@@ -114,12 +120,17 @@ try {
         $map[$memory_start..($memory_end - 1)] | ForEach-Object { Write-Host $_ }
     }
     if ($own_warnings -ne 0) { throw 'Warnings in project firmware sources.' }
-    if ($lite) {
-        & python -B tools/ota_lite_audit.py $fw_build $version $variant
+    if ($Unsigned) {
+        Write-Host 'Unsigned link complete. Signed bundle audit requires a signed build.'
+    } elseif ($lite) {
+        $audit_args = @($fw_build, $version, $variant)
+        $siv = if ($settings.ContainsKey('CC35_SIV_OTA')) { $settings['CC35_SIV_OTA'] } else { $env:CC35_SIV_OTA }
+        if ($siv -ceq '1') { $audit_args += '--siv' }
+        & python -B tools/ota_lite_audit.py @audit_args
     } else {
         & python -B tools/fw_audit.py
     }
-    if ($LASTEXITCODE -ne 0) { throw 'Firmware placement audit failed.' }
+    if (-not $Unsigned -and $LASTEXITCODE -ne 0) { throw 'Firmware placement audit failed.' }
     $exit_code = 0
 }
 catch {
