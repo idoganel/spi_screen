@@ -122,6 +122,105 @@ partition. [Flash geometry](memory-map.md#o1b-lite-ota-on-4-mib)
 Run the transfers, compare fuses and capture the board measurements in
 order. [O1b2 board handoff](tasks/O1b2-board-handoff.md)
 
+## 16 MB product install (O1c)
+
+The full product (LVGL UI, LVGL demos, video with audio, live fan screen) installs over Wi-Fi when it is built for
+the 16 MB Winbond W25Q12PW (1.8 V) that replaces the LaunchPad's IS25WJ032F on 2026-11-29. The routes, state
+machine, SIV2 authentication, same-major and downgrade guards, trial/accept/reject and the audio pause during the
+slot erase are the lite image's code, compiled into the product (`CC35_OTA_INSTALL`, set by the makefile). Nothing
+is forked: `common/ota/siv_ota.c`, `platform/cc35xx/ota/ota_verify.c`, `firmware/siv_demo/app/siv_fwu.c`, the
+adapted `psa_fwu.c` and `assets/asset_http.c` serve both images. The 4 MB default product and lite variant B are
+unchanged (same signed sizes as before this task).
+
+### Build variables
+
+| Variable | Meaning |
+|---|---|
+| `CC35_FLASH_MB=4` (default) | 4 MB IS25WJ032F, non-OTA product map. Unchanged. |
+| `CC35_FLASH_MB=16` | W25Q12PW, Toolbox OTA map, install routes. Forces `CC35_SIV_OTA=1`, rejects `CC35_OTA_LITE=1`. Builds into `build/mb16/<VERSION>`. |
+| `VERSION=0.m.r.b` | Vendor image version (default `0.3.0.0`). Major must be 0 ([software-limitations #20](software-limitations.md#20-bl2-refuses-vendor-images-with-major-version--0-rollback-off-fuses-0)). |
+| `CC35_NVS_KB=128` | Toolbox NVS area (unused: nothing links NVOCMP). The 4 MB value. |
+| `CC35_DEMO=1` | With `CC35_FLASH_MB=16` this is the demo preset: demos, video, audio, live fan, install. |
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -MakeVariables "CC35_DEMO=1 CC35_FLASH_MB=16 VERSION=0.3.0.0"
+powershell -ExecutionPolicy Bypass -File scripts/build-16mb-demo.ps1          # 0.3.0.0 + 0.4.0.0, .siv files, tampered copy
+powershell -ExecutionPolicy Bypass -File scripts/flash-16mb.ps1 -Version 0.3.0.0 -DryRun
+```
+
+### Flash map
+
+Derived from the Toolbox `Mem_cfg` rules by `tools/mb16_layout.py` (`python -B tools/mb16_layout.py` prints the
+table) and checked against the SysConfig and Toolbox output by `fw_audit.py --mb16` on every build (generated C
+map, Toolbox discovery data and boot sector):
+
+| Region | Start | Bytes | How |
+|---|---:|---:|---|
+| Boot sector | `0x000000` | 8,192 | fixed |
+| BL2 (TI bootloader) 1 | `0x002000` | 417,792 | 400 KB (TI default) + 32 B + one sector, rounded to sectors |
+| BL2 2 | `0x068000` | 417,792 | OTA mirrors slot 1 |
+| WSOC (wireless firmware) 1 | `0x0ce000` | 466,944 | 450 KB (TI default), same rule |
+| WSOC 2 | `0x140000` | 466,944 | mirror |
+| Storage manifest | `0x1b2000` | 4,096 | one sector |
+| Vendor-specific = asset store (P2) | `0x1b3000` | 1,310,720 | 1,280 KB, same size as on 4 MB; in front of both slots |
+| NVOCMP NVS | `0x2f3000` | 131,072 | 128 KB, unused |
+| Key storage | `0x313000` | 40,960 | 40 KB (TI default) |
+| **Vendor image 1** | `0x31d000` | **6,754,304** | 6,588 KB app payload + 2 sectors |
+| Vendor BL3 1 | `0x98e000` | 0 | not used |
+| **Vendor image 2** | `0x98e000` | **6,754,304** | equal to slot 1 |
+| Vendor BL3 2 | `0xfff000` | 0 | not used |
+| Unallocated sector | `0xfff000` | 4,096 | end of flash |
+
+The vendor slot is `floor(((16 MiB - boot region - protected storage) / 2 - 8 KiB) / 4 KiB) * 4 KiB`, capped by
+`Mem_cfg` at 8 MB (`CACHEABLE_CODE`). Here that is 6,588 KB (6.43 MiB, under the owner's 8 MB code limit) after the
+TI images (1,777,664 B) and the 1,486,848 B storage group. With TI's own 16 MB defaults (no asset store, NVS
+1,020 KB) the same rule gives TI's 6,784 KB (`tests/fw/test_mb16_layout.py`). The signed-file budget per slot is the
+slot minus the 4 KiB PSA prefix plus 20 header bytes: 6,750,228 B. BL2 and WSOC stay at TI's defaults on purpose:
+the shrunk 160/256 KB slots of the 4 MB lite image were needed for space there, not here. The asset store is where
+the product keeps it today, now at `0x1b3000`; `asset_flash_store.c` validates the new addresses before it writes
+anything, and no slot erase reaches it (the audit checks every pair of regions for overlap). The 8 MiB stacked
+PSRAM type is unchanged.
+
+### What the image does
+
+- `POST /ota/verify|install`, `GET /ota/status`, `POST /ota/accept|reject|reboot` and
+  `OTA STATUS|ACCEPT|REJECT|REBOOT|RATE` as in the lite image. `siv_push.py` and the panel use the same JSON. Verify
+  results also carry `stalls`.
+- Install refuses while a PSRAM pack upload is pending (`busy`) and reads the running version from the image itself
+  (`CC35_IMAGE_VERSION` = `VERSION`), exactly like lite.
+- The HTTP acceptor answers `GET /ota/status` while the worker is busy (its stack is 4 KiB here, 3 KiB in lite).
+- `BENCH INFO` shows `ota=install flash_mb=16 version=<v>` (`ota=verify flash_mb=4` on the 4 MB SIV builds, nothing
+  on the default product). The boot banner prints `flash=W25Q12PW`, `SPI SCREEN version=<v> flash_mb=16`, and
+  `OTA TRIAL version=<v>` when a trial boots.
+- During the slot erase the audio is paused (O1b2), the A/V player cannot start audio until the erase ends, and
+  video stalls on the frozen audio clock. Expect the erase to take about 42 s at the IS25WJ032F's measured rate and
+  possibly up to 75 s on the Winbond
+  ([chip-limits #14](chip-limits.md#14-whole-slot-erase-time-grows-with-the-16-mb-vendor-slot-o1c-board-pending)).
+  `siv_push.py` waits up to 120 s per socket operation.
+- The product does not save Wi-Fi credentials (the lite image's `WIFI SAVE` profile is not in the product): join
+  again with `WIFI JOIN`, `tools/wifi.py` or the panel after every reboot.
+
+### Numbers (demo preset, `VERSION=0.3.0.0`)
+
+| Item | Value |
+|---|---:|
+| Signed image | 1,773,696 B |
+| Signed-file budget / headroom | 6,750,228 B / 4,976,532 B (floor 65,536 B) |
+| FLASH used / free | 1,767,008 B / 4,978,080 B |
+| DMEM used / free | 500,541 B / 20,211 B (floor 16,384 B) |
+| DTCM used / free | 55,421 B / 10,114 B |
+| `.ota_ram` | 17,792 B |
+| 4 MB demo preset for comparison (HEAD) | signed 1,764,036 B, FLASH used 1,757,348 B, DMEM 495,805 B used / 24,947 B free, DTCM 53,577 B |
+
+Install adds 4,736 B DMEM, 1,844 B DTCM and 9,660 B signed flash over the 4 MB demo preset, including the
+acceptor's extra KiB and the 1,216-byte `OTA STATUS` reply. The per-region tables are in
+[memory-map.md](memory-map.md#o1c-16-mb-product-install).
+
+### Board procedure
+
+See [the O1c board handoff](tasks/O1c-board-handoff.md): erase, flash 0.3.0.0, install 0.4.0.0, trial, rollback,
+accept, tampered file, fuse comparison.
+
 ## SIV2 container
 
 RFC 5297 `AEAD_AES_SIV_CMAC_256` splits the 32-byte key into two AES-128 keys. The first computes S2V using CMAC. The second runs CTR using the S2V tag with bits 31 and 63 cleared, counting from the right. Each chunk is `V(16) || C`. The plaintext is the byte-for-byte signed Toolbox `primary_vendor_image.sign.bin`.

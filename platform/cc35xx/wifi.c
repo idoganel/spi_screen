@@ -157,7 +157,7 @@ static int wifi_ip(char *address)
     }
     return up;
 }
-#if CC35_OTA_LITE && CC35_SIV_OTA
+#if CC35_OTA_INSTALL && CC35_SIV_OTA
 int wifi_lite_ip(char address[16]) { return wifi_ip(address); }
 #endif
 static void wifi_status(int report)

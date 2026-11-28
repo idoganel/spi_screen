@@ -12,9 +12,23 @@
 #define ASSET_FLASH_TIME_US() HWREG(RTC_BASE + RTC_O_TIME1U)
 #endif
 
+#if CC35_FLASH_MB == 16
+/* O1c: the 16 MB W25Q12PW Toolbox OTA map (docs/siv-ota.md). The store sits in front of both vendor
+ * slots, so no slot erase can reach it. tools/fw_audit.py --mb16 compares these to the generated map. */
+#define ASSET_FLASH_PHYSICAL 0x1b3000U
+#define ASSET_FLASH_LOGICAL 0xa01b3000U
+#define ASSET_FLASH_NVOCMP 0x2f3000U
+#define ASSET_FLASH_KEYS 0x313000U
+#define ASSET_FLASH_APP_PHYSICAL 0x31d000U
+#define ASSET_FLASH_APP_BYTES 0x671000U
+#else
 #define ASSET_FLASH_PHYSICAL 0x0db000U
 #define ASSET_FLASH_LOGICAL 0xa00db000U
+#define ASSET_FLASH_NVOCMP 0x21b000U
+#define ASSET_FLASH_KEYS 0x23b000U
 #define ASSET_FLASH_APP_PHYSICAL 0x245000U
+#define ASSET_FLASH_APP_BYTES 0x1bb000U
+#endif
 static uint8_t asset_flash_pending[ASSET_STORE_REQUEST_BYTES]
     __attribute__((section(".asset_save_request"), aligned(32)));
 static XMEM_Handle asset_flash_handle;
@@ -30,9 +44,9 @@ int asset_flash_store_layout_valid(void)
     return vendor_specific_physical_slot_address == ASSET_FLASH_PHYSICAL &&
         vendor_specific_logical_slot_address == ASSET_FLASH_LOGICAL &&
         vendor_specific_region_size == ASSET_STORE_REGION_BYTES &&
-        nvocmp_physical_slot_address == 0x21b000U && key_storage_physical_slot_address == 0x23b000U &&
+        nvocmp_physical_slot_address == ASSET_FLASH_NVOCMP && key_storage_physical_slot_address == ASSET_FLASH_KEYS &&
         vendor_image_physical_slot_1_address == ASSET_FLASH_APP_PHYSICAL &&
-        vendor_image_slot_1_region_size == 0x1bb000U;
+        vendor_image_slot_1_region_size == ASSET_FLASH_APP_BYTES;
 }
 
 static uint32_t asset_flash_ms(void *context)

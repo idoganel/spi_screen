@@ -15,7 +15,7 @@ int wifi_init(void);
 int wifi_command(char *line);
 /* A cached, password-free snapshot; no SDK calls from HTTP. */
 size_t wifi_json(char *out, size_t capacity);
-#if CC35_OTA_LITE && CC35_SIV_OTA
+#if CC35_OTA_INSTALL && CC35_SIV_OTA
 int wifi_lite_ip(char address[16]);
 #endif
 #endif

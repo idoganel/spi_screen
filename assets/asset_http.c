@@ -62,12 +62,12 @@ static int asset_http_parse(asset_http_t *r, uint32_t capacity)
 #endif
 #if CC35_SIV_OTA
     else if (!strcmp(line, "POST") && (!strcmp(target, "/ota/verify")
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
              || !strcmp(target, "/ota/install")
 #endif
              )) {
         r->route = ASSET_HTTP_OTA_VERIFY;
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
         if (!strcmp(target, "/ota/install")) { r->route = ASSET_HTTP_OTA_INSTALL; }
 #endif
         if (query) {
@@ -75,7 +75,7 @@ static int asset_http_parse(asset_http_t *r, uint32_t capacity)
             r->has_rate = 1;
         }
     }
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
     else if (!query && !strcmp(line, "GET") && !strcmp(target, "/ota/status")) {
         r->route = ASSET_HTTP_OTA_STATUS;
     } else if (!query && !strcmp(line, "POST") && !strcmp(target, "/ota/accept")) {
@@ -115,14 +115,14 @@ static int asset_http_parse(asset_http_t *r, uint32_t capacity)
     }
 #if CC35_SIV_OTA
     else if (r->route == ASSET_HTTP_OTA_VERIFY
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
              || r->route == ASSET_HTTP_OTA_INSTALL
 #endif
              ) {
         if (!has_length) { return 411; }
         uint32_t limit = SIV_OTA_BODY_MAX;
-#if CC35_OTA_LITE
-        if (r->route == ASSET_HTTP_OTA_INSTALL) { limit = SIV_OTA_LITE_BODY_MAX; }
+#if CC35_OTA_INSTALL
+        if (r->route == ASSET_HTTP_OTA_INSTALL) { limit = SIV_OTA_INSTALL_BODY_MAX; }
 #endif
         if (r->length > limit) { return 413; }
         if (r->length < SIV_HEADER_BYTES + SIV_BLOCK + 1) { return 400; }

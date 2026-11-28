@@ -395,6 +395,28 @@ static void test_http(void)
     CHECK(!strcmp(siv_update_accept_guard(1, 0, 1, 0), "otp_major"));
     CHECK(!strcmp(siv_update_accept_guard(0, 0, 0, 0), "no_trial"));
     CHECK(!strcmp(siv_update_accept_guard(1, 1, 0, 0), "reboot_pending"));
+#ifdef CC35_OTA_SLOT_KB
+    /* O1c, 16 MB product build: the HTTP limits follow the generated vendor slot, and the product's
+     * own routes are still parsed next to the OTA ones. */
+    CHECK(SIV_OTA_INSTALL_IMAGE_MAX == CC35_OTA_SLOT_KB * 1024u + 8192u - 4096u + 20u);
+    CHECK(SIV_OTA_IMAGE_MAX == SIV_OTA_INSTALL_IMAGE_MAX);
+    CHECK(SIV_OTA_INSTALL_IMAGE_MAX > 6u * 1024u * 1024u && SIV_OTA_INSTALL_IMAGE_MAX <= 8u * 1024u * 1024u);
+    char wire[160];
+    snprintf(wire, sizeof(wire), "POST /ota/install HTTP/1.1\r\nContent-Length: %lu\r\n\r\n",
+             (unsigned long)SIV_OTA_INSTALL_BODY_MAX);
+    CHECK(test_request(wire).ready);
+    snprintf(wire, sizeof(wire), "POST /ota/install HTTP/1.1\r\nContent-Length: %lu\r\n\r\n",
+             (unsigned long)SIV_OTA_INSTALL_BODY_MAX + 1ul);
+    CHECK(test_request(wire).error == 413);
+    snprintf(wire, sizeof(wire), "POST /ota/verify HTTP/1.1\r\nContent-Length: %lu\r\n\r\n", (unsigned long)SIV_OTA_BODY_MAX);
+    CHECK(test_request(wire).ready);
+    snprintf(wire, sizeof(wire), "POST /ota/verify HTTP/1.1\r\nContent-Length: %lu\r\n\r\n",
+             (unsigned long)SIV_OTA_BODY_MAX + 1ul);
+    CHECK(test_request(wire).error == 413);
+    CHECK(test_request("GET /status HTTP/1.1\r\n\r\n").route == ASSET_HTTP_STATUS);
+    CHECK(test_request("POST /pack HTTP/1.1\r\nContent-Length: 4096\r\n\r\n").route == ASSET_HTTP_PACK);
+    CHECK(test_request("POST /save HTTP/1.1\r\n\r\n").route == ASSET_HTTP_SAVE);
+#endif
 }
 
 int main(int argc, char **argv)

@@ -1,5 +1,6 @@
 param([ValidateSet(0, 1)][int]$Wifi = 1, [ValidateSet(0, 1)][int]$HsmI2s = 0,
-      [string]$LiteBuild, [string]$Version, [ValidateSet(0, 1)][int]$SivOta = 0)
+      [string]$LiteBuild, [string]$Version, [ValidateSet(0, 1)][int]$SivOta = 0,
+      [string]$Mb16Build, [ValidateRange(4, 1020)][int]$NvsKb = 128)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $text = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'spi_screen.syscfg') -Raw
@@ -50,6 +51,27 @@ memory.wsoc_code_slot1_size_kb = 256;
 memory.vendor_specific_max_size_kb = 8;
 action.primary_vendor_image_version = "$Version";
 rtos.heapSize = 294912;
+"@
+}
+if ($Mb16Build) {
+    if ($Mb16Build -notmatch '^build/mb16/0\.\d+\.\d+\.\d+$' -or
+        $Mb16Build.Split('/')[2] -cne $Version -or $Wifi -ne 1 -or $LiteBuild) {
+        throw 'Invalid 16 MB build path, version or Wi-Fi selection.'
+    }
+    $output = $Mb16Build
+    # W25Q12PW (16 MB) with Toolbox OTA: two equal vendor slots of vendor_app_slot1_size_kb each, capped by
+    # Mem_cfg at 8 MiB. BL2 and WSOC keep TI's default 400/450 KB slots, so only the vendor slots grow.
+    # The 1,280 KB asset store (P2) stays in vendor_specific, in front of both slots, so no vendor slot
+    # erase can reach it. NVS stays at the 4 MB value (128 KB): nothing here links NVOCMP.
+    # Setting the flash type resets the sizes below, so they follow it.
+    $text += @"
+
+memory.flash_device_type = "W25Q12PW";
+memory.flash_device_size = 16;
+memory.ota = true;
+memory.nvs_data_max_size_kb = $NvsKb;
+memory.vendor_specific_max_size_kb = 1280;
+action.primary_vendor_image_version = "$Version";
 "@
 }
 if ($SivOta) {

@@ -41,6 +41,23 @@
 #include <FreeRTOS.h>
 #include <task.h>
 
+#define BENCH_VALUE_TEXT_(value) #value
+#define BENCH_VALUE_TEXT(value) BENCH_VALUE_TEXT_(value)
+#if CC35_FLASH_MB == 16
+#define MAIN_FLASH_NAME "W25Q12PW"
+#else
+#define MAIN_FLASH_NAME "IS25WJ032F"
+#endif
+/* O1c: what the image can do over Wi-Fi and which main flash it was built for. Only images with the
+ * OTA server report it; the default product's BENCH INFO text stays as it was. */
+#if CC35_OTA_INSTALL
+#define BENCH_OTA_FIELDS " ota=install flash_mb=" BENCH_VALUE_TEXT(CC35_FLASH_MB) " version=" CC35_IMAGE_VERSION
+#elif CC35_SIV_OTA
+#define BENCH_OTA_FIELDS " ota=verify flash_mb=" BENCH_VALUE_TEXT(CC35_FLASH_MB)
+#else
+#define BENCH_OTA_FIELDS ""
+#endif
+
 static int cc35_app_is_reset(const char *line)
 {
     static const char word[] = "RESET";
@@ -56,7 +73,12 @@ static int cc35_app_is_reset(const char *line)
 static void cc35_app(void *arg)
 {
 #if !CC35_OTA_LITE
+#if CC35_SIV_OTA
+    /* BENCH INFO also reports ota=, flash_mb= and the version. */
+    char banner[384];
+#else
     char banner[256];
+#endif
 #endif
     char line[256];
     size_t used = 0;
@@ -69,9 +91,15 @@ static void cc35_app(void *arg)
     ota_lite_start();
 #else
     snprintf(banner, sizeof(banner),
-        "\r\nSPI SCREEN build=%s %s %s board=#2X ET PSRAM=1 assets flash=IS25WJ032F UART1=115200 CC35_FLASH_RADIO_TEST=%d CC35_WIFI_BOUNCE_CPU=%d\r\n",
+        "\r\nSPI SCREEN build=%s %s %s board=#2X ET PSRAM=1 assets flash=" MAIN_FLASH_NAME " UART1=115200 CC35_FLASH_RADIO_TEST=%d CC35_WIFI_BOUNCE_CPU=%d\r\n",
         CC35_BUILD_ID, __DATE__, __TIME__, CC35_FLASH_RADIO_TEST, CC35_WIFI_BOUNCE_CPU);
     cc35_console_write(banner);
+#if CC35_OTA_INSTALL
+    /* Same markers as the lite image: the version tells two installed images apart, and a trial
+     * prints OTA TRIAL from ota_verify_boot(). Before any other flash user. */
+    cc35_console_write("SPI SCREEN version=" CC35_IMAGE_VERSION " flash_mb=" BENCH_VALUE_TEXT(CC35_FLASH_MB) "\r\n");
+    ota_verify_boot();
+#endif
     cc35_memory_report();
     if (prof_init() != 0) { cc35_console_write("TIMEBASE ERROR; bench disabled\r\n"); }
     snprintf(banner, sizeof(banner), "TIMEBASE source=%lu hz=%lu\r\n",
@@ -142,9 +170,8 @@ static void cc35_app(void *arg)
                 else if (lcd_console_diagnostics(line)) { }
                 else if (fan_console_command(line)) { }
                 else if (!strcmp(line, "BENCH INFO")) {
-#define BENCH_VALUE_TEXT_(value) #value
-#define BENCH_VALUE_TEXT(value) BENCH_VALUE_TEXT_(value)
                     snprintf(banner, sizeof(banner), "BENCH build=%s variant=%s spi_hz=%lu hsm=%s prio=%s trace=%u hif=%s"
+                             BENCH_OTA_FIELDS
                              " video_profile=" BENCH_VALUE_TEXT(CC35_VIDEO_PROFILE)
                              " lz4_fast=" BENCH_VALUE_TEXT(CC35_LZ4_FAST)
                              " video_prefetch=" BENCH_VALUE_TEXT(CC35_VIDEO_PREFETCH_NAME)
@@ -164,8 +191,6 @@ static void cc35_app(void *arg)
                              CC35_HSM_BLOCKING ? "blocking" : "polling",
                              CC35_MEDIA_PRIO == 2 ? "media-high" : CC35_MEDIA_PRIO ? "media" : "shared",
                              (unsigned)CC35_BENCH_TRACE, CC35_WIFI_BOUNCE_CPU ? "cpu" : "sdk");
-#undef BENCH_VALUE_TEXT
-#undef BENCH_VALUE_TEXT_
                     cc35_console_write(banner);
                 }
 #if CC35_SIV_OTA
