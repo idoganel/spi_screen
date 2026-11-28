@@ -12,6 +12,9 @@
 #include "lvport.h"
 #include "fan.h"
 #include "sys_stats.h"
+#if CC35_LVGL_DEMOS
+#include "lvdemos/ui_lvdemos.h"
+#endif
 #endif
 #include "wifi_join.h"
 #if CC35_SIV_OTA
@@ -145,7 +148,12 @@ static void cc35_app(void *arg)
                              " video_profile=" BENCH_VALUE_TEXT(CC35_VIDEO_PROFILE)
                              " lz4_fast=" BENCH_VALUE_TEXT(CC35_LZ4_FAST)
                              " video_prefetch=" BENCH_VALUE_TEXT(CC35_VIDEO_PREFETCH_NAME)
-                             " video_xfer=" BENCH_VALUE_TEXT(CC35_VIDEO_XFER_NAME) "\r\n",
+                             " video_xfer=" BENCH_VALUE_TEXT(CC35_VIDEO_XFER_NAME)
+#if CC35_LVGL_DEMOS
+                             " lvgl_demos=" UI_LVDEMOS_NAMES "\r\n",
+#else
+                             " lvgl_demos=0\r\n",
+#endif
                              CC35_BUILD_ID,
 #if CC35_SIV_OTA
                              "product-siv",

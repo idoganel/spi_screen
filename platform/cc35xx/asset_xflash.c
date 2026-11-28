@@ -323,7 +323,7 @@ static void axf_producer(void *argument)
 
 asset_xflash_play_t *asset_xflash_play_state(void) { return &axf_play; }
 
-int asset_xflash_play_find(const char *id, asset_entry_t *entry, asset_xflash_play_t *play)
+int asset_xflash_play_find(const char *id, asset_entry_t *entry, asset_xflash_play_t *play, bool noaudio)
 {
     char text[128];
     asset_xflash_summary_t summary;
@@ -340,10 +340,10 @@ int asset_xflash_play_find(const char *id, asset_entry_t *entry, asset_xflash_pl
         axf_say(text);
         return -1;
     }
-    /* Audio is not streamed in X2: an A/V pack lists, but its video does not play from here. */
+    /* X2 streams video bands only. An explicit noaudio request can use the same stream. */
     char partner[32];
     asset_xentry_t *audio = &axf_scratch;
-    if (strlen(id) + sizeof(ASSET_AUDIO_SUFFIX) <= sizeof(partner)) {
+    if (!noaudio && strlen(id) + sizeof(ASSET_AUDIO_SUFFIX) <= sizeof(partner)) {
         snprintf(partner, sizeof(partner), "%s%s", id, ASSET_AUDIO_SUFFIX);
         if (asset_xpack_find(&reader, &axf.open.pack, partner, audio) == ASSET_OK && audio->entry.type == ASSET_AUDIO) {
             snprintf(text, sizeof(text), "ASSET PLAY %.31s src=xflash error=unsupported reason=audio_on_xflash\r\n", id);

@@ -14,6 +14,7 @@
 #include "ui_app.h"
 #include "input_core.h"
 #include "sys_metrics.h"
+#include "lvdemos/ui_lvdemos.h"
 
 #define SIM_WIDTH 240U
 #define SIM_HEIGHT 240U
@@ -29,6 +30,7 @@ typedef struct {
     uint32_t band_rows;
     const char *output;
     ui_bench_kind_t scene;
+    ui_lvdemos_scene_t lvdemo;
     const char *input;
     bool print_state;
     bool memory;
@@ -46,6 +48,7 @@ typedef struct { uint32_t at_ms; uint8_t button; uint8_t kind; } sim_script_item
 static sim_script_item_t sim_script[SIM_SCRIPT_MAX];
 static uint32_t sim_script_count, sim_script_next;
 static bool sim_app_scene;
+static ui_lvdemos_scene_t sim_lvdemo;
 static uint32_t sim_app_window_now, sim_hook_now;
 
 static uint16_t sim_frame[SIM_WIDTH * SIM_HEIGHT];
@@ -140,10 +143,12 @@ static bool sim_parse(int argc, char **argv, sim_options_t *options)
         const char *key = argv[index++];
         const char *value = argv[index++];
         if(strcmp(key, "--scene") == 0) {
+            options->app = false;
+            options->lvdemo = UI_LVDEMOS_NONE;
             if(strcmp(value, "app") == 0) { options->scene = UI_BENCH_FAN; options->app = true; }
             else if(strcmp(value, "fan") == 0) options->scene = UI_BENCH_FAN;
             else if(strcmp(value, "full") == 0) options->scene = UI_BENCH_FULL;
-            else return false;
+            else if(!(options->lvdemo = ui_lvdemos_parse(value))) return false;
         }
         else if(strcmp(key, "--demo") == 0) {
             if(strcmp(value, "sweep") == 0) options->demo = UI_DEMO_SWEEP;
@@ -182,8 +187,8 @@ static bool sim_parse(int argc, char **argv, sim_options_t *options)
         }
         else return false;
     }
-    if(options->input && (!options->dump || options->scene != UI_BENCH_FAN || options->app)) return false;
-    if(options->print_state && (!options->dump || options->scene != UI_BENCH_FAN)) return false;
+    if(options->input && (!options->dump || options->scene != UI_BENCH_FAN || options->app || options->lvdemo)) return false;
+    if(options->print_state && (!options->dump || options->scene != UI_BENCH_FAN || options->lvdemo)) return false;
     if(!options->app && (options->state != UI_STATE_WATCH || options->script || options->have_time)) return false;
     return true;
 }
@@ -260,6 +265,7 @@ static void sim_app_event(uint8_t button, uint8_t kind, uint32_t now_ms)
 
 static void sim_step(uint32_t now_ms)
 {
+    if(sim_lvdemo) return;
     if(!sim_app_scene) {
         sim_fan_step(now_ms);
         ui_bench_step(now_ms);
@@ -402,7 +408,9 @@ static int sim_headless(const sim_options_t *options)
     if(options->memory) lv_sysmon_show_memory(disp);
     else lv_sysmon_hide_memory(disp);
     sim_app_scene = options->app;
-    if(options->app) {
+    sim_lvdemo = options->lvdemo;
+    if(sim_lvdemo) ui_lvdemos_create(disp, sim_lvdemo);
+    else if(options->app) {
         if(!sim_parse_script(options->script)) {
             fprintf(stderr, "Invalid event script\n");
             lv_display_delete(disp); free(buffer_a); free(buffer_b); return 2;
@@ -480,7 +488,8 @@ static int sim_headless(const sim_options_t *options)
             printf("scene=%s format=%s frames=%u band_rows=%u buffers=2 "
                    "render_us min=%.2f avg=%.2f max=%.2f bands=%llu bands_per_frame=%.3f "
                    "bytes=%llu bytes_per_frame=%.3f demo=%s profiler_build=%d\n",
-                   options->app ? "app" : options->scene == UI_BENCH_FAN ? "fan" : "full",
+                   sim_lvdemo ? ui_lvdemos_name(sim_lvdemo) :
+                       options->app ? "app" : options->scene == UI_BENCH_FAN ? "fan" : "full",
                    options->swapped ? "rgb565s" : "rgb565", (unsigned)options->count,
                    (unsigned)options->band_rows, minimum, sum / options->count, maximum,
                    (unsigned long long)sim_bands, (double)sim_bands / options->count,
@@ -506,6 +515,12 @@ static int sim_headless(const sim_options_t *options)
         fprintf(stderr, "Invalid flush area or stride\n");
         result = 1;
     }
+    if(sim_lvdemo) {
+        lv_mem_monitor_t memory;
+        lv_mem_monitor(&memory);
+        printf("LV STATS scene=%s pool_used=%zu pool_free=%zu pool_high=%zu\n",
+               ui_lvdemos_name(sim_lvdemo), memory.total_size - memory.free_size, memory.free_size, memory.max_used);
+    }
     if(options->print_state) sim_print_state();
     lv_display_delete(disp);
     free(buffer_a);
@@ -525,13 +540,13 @@ static void sim_key(lv_event_t *event)
         else if(ui_app_state() == UI_STATE_FAN) ui_fan_key(key);
         return;
     }
-    ui_fan_key(key);
+    if(!sim_lvdemo) ui_fan_key(key);
     if(key == 'p' || key == 'P') {
         sim_perf = !sim_perf;
         if(sim_perf) lv_sysmon_show_performance(disp);
         else lv_sysmon_hide_performance(disp);
     }
-    else if((key == 'b' || key == 'B') && !sim_app_scene) {
+    else if((key == 'b' || key == 'B') && !sim_app_scene && !sim_lvdemo) {
         sim_window_scene = sim_window_scene == UI_BENCH_FAN ? UI_BENCH_FULL : UI_BENCH_FAN;
         ui_bench_create(disp, sim_window_scene);
         lv_indev_t *keypad = lv_windows_acquire_keypad_indev(disp);
@@ -553,7 +568,9 @@ static int sim_window(const sim_options_t *options)
         return 1;
     }
     sim_app_scene = options->app;
-    if(options->app) {
+    sim_lvdemo = options->lvdemo;
+    if(sim_lvdemo) ui_lvdemos_create(disp, sim_lvdemo);
+    else if(options->app) {
         if(!sim_parse_script(options->script)) { lv_unlock(); return 2; }
         ui_app_init(NULL, &sim_hooks, 0);
         if(options->have_time) ui_app_set_time(options->hh, options->mm, options->ss);
@@ -566,9 +583,13 @@ static int sim_window(const sim_options_t *options)
         ui_app_start_in(options->state, 0);
         sim_window_scene = UI_BENCH_FAN;
     }
-    else ui_bench_create(disp, UI_BENCH_FAN);
+    else {
+        sim_window_scene = options->scene;
+        ui_bench_create(disp, sim_window_scene);
+    }
     /* The app scene takes keys on the screen itself (default group); the fan scene on its widgets. */
-    lv_indev_set_group(keypad, options->app ? lv_group_get_default() : ui_fan_group());
+    lv_indev_set_group(keypad, options->app || sim_lvdemo || sim_window_scene != UI_BENCH_FAN ?
+        lv_group_get_default() : ui_fan_group());
     lv_obj_t *screen = lv_display_get_screen_active(disp);
     lv_group_add_obj(lv_group_get_default(), screen);
     lv_obj_add_event_cb(screen, sim_key, LV_EVENT_KEY, disp);
@@ -617,7 +638,7 @@ int main(int argc, char **argv)
     sim_options_t options;
     if(!sim_parse(argc, argv, &options)) {
         fprintf(stderr, "Usage: spi_sim [--dump time_ms out.bmp | --bench frames | --prof frames] "
-                        "[--scene fan|full|app] [--state watch|fan|video --script \"[ms@]NAV:S|NAV:L|FUNC:S|FUNC:L|END,...\" --time HH:MM:SS (app)] [--demo off|sweep|realistic|live][--format rgb565|rgb565s] [--band-rows 1..240 (bench)] "
+                        "[--scene fan|full|app|" UI_LVDEMOS_CHOICES "] [--state watch|fan|video --script \"[ms@]NAV:S|NAV:L|FUNC:S|FUNC:L|END,...\" --time HH:MM:SS (app)] [--demo off|sweep|realistic|live][--format rgb565|rgb565s] [--band-rows 1..240 (bench)] "
                         "[--mem 0|1 --metrics 0|1 (bench)] [--input +5,click,-1 --print-state (fan dump)]\n");
         return 2;
     }

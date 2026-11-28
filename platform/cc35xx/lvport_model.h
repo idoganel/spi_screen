@@ -8,8 +8,13 @@ typedef enum {
     LVPORT_STATS, LVPORT_MODE, LVPORT_SCENE, LVPORT_PERF,
     LVPORT_PAUSE, LVPORT_RESUME, LVPORT_BENCH, LVPORT_PROF, LVPORT_DEMO,
     LVPORT_ASSET_PAUSE, LVPORT_ASSET_RETURN, LVPORT_INPUT, LVPORT_MEM,
-    LVPORT_APP   /* APP: state and hook counters of the demo scene */
+    LVPORT_APP,  /* APP: state and hook counters of the demo scene */
+#if CC35_LVGL_DEMOS
+    LVPORT_DEMO_RESULT
+#endif
 } lvport_operation_t;
+/* Scene values 0..3 are fan, full, assets and app. */
+#define LVPORT_LVDEMOS_OFFSET 3U
 typedef struct { lvport_operation_t operation; unsigned value; } lvport_request_t;
 /* 1 valid LV command, -1 malformed LV command, 0 another command. */
 int lvport_parse(const char *line, lvport_request_t *request);

@@ -9,6 +9,24 @@ FW_DIR := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 REPO_DIR := .
 include $(FW_DIR)/paths.mk
 override BUILD_DIR := build/fw
+CC35_DEMO ?= 0
+ifneq ($(words $(CC35_DEMO)),1)
+$(error CC35_DEMO must be 0 or 1)
+endif
+ifeq ($(filter 0 1,$(CC35_DEMO)),)
+$(error CC35_DEMO must be 0 or 1)
+endif
+ifeq ($(CC35_DEMO),1)
+CC35_SIV_OTA ?= 1
+CC35_LVGL_DEMOS ?= 1
+endif
+CC35_LVGL_DEMOS ?= 0
+ifneq ($(words $(CC35_LVGL_DEMOS)),1)
+$(error CC35_LVGL_DEMOS must be 0 or 1)
+endif
+ifeq ($(filter 0 1,$(CC35_LVGL_DEMOS)),)
+$(error CC35_LVGL_DEMOS must be 0 or 1)
+endif
 CC35_OTA_LITE ?= 0
 ifneq ($(words $(CC35_OTA_LITE)),1)
 $(error CC35_OTA_LITE must be 0 or 1)
@@ -33,6 +51,7 @@ $(error VERSION must be 0.minor.revision.build with TI component widths)
 endif
 override BUILD_DIR := build/ota-lite/$(VERSION)/$(OTA_LITE_VARIANT)
 override CC35_XFLASH := 0
+override CC35_LVGL_DEMOS := 0
 override LV_PROF := 0
 override LV_TRACE := 0
 ifneq ($(filter 1,$(CC35_HSM_I2S_TEST) $(CC35_FLASH_RADIO_TEST) $(CC35_DMA_TRACE)),)
@@ -205,6 +224,7 @@ $(error LV_PROF must be 0 or 1)
 endif
 CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
     $(OTA_LITE_DEFINE) $(if $(OTA_LITE_LVGL),-DCC35_OTA_LITE_LVGL=1 -I"$(FW_DIR)/ota_lite") \
+    $(if $(filter 1,$(CC35_LVGL_DEMOS)),-DCC35_LVGL_DEMOS=1) \
     -DCC35_XFLASH=$(CC35_XFLASH) \
     -DCC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK) \
     -DCC35_DMA_TRACE=$(CC35_DMA_TRACE) -DCC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) -DCC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) \
@@ -227,6 +247,7 @@ SOURCES := $(FW_DIR)/app/main_app.c \
     $(wildcard $(REPO_DIR)/assets/*.c) \
     $(wildcard $(REPO_DIR)/platform/cc35xx/*.c) \
     $(wildcard $(REPO_DIR)/ui/*.c) $(wildcard $(REPO_DIR)/common/*.c) $(LVGL_SOURCES) \
+    $(if $(filter 1,$(CC35_LVGL_DEMOS)),$(wildcard $(REPO_DIR)/ui/lvdemos/*.c)) \
     $(foreach dir,$(EXTRA_SOURCE_DIRS),$(wildcard $(dir)/*.c)) \
     $(wildcard $(BUILD_DIR)/syscfg/*.c)
 SOURCES := $(filter-out %/wifi.c %/wifi_files.c %/wifi_port.c %/wifi_hif.c %/wifi_xmem.c %/web.c %/asset_service.c,$(SOURCES))
@@ -334,6 +355,7 @@ ifeq ($(CC35_VIDEO_XFER),host16dmem)
 	@echo WARNING: host16dmem: panel shows only the first frame on board #2X, 2026-11-28, not usable
 endif
 	@echo CC35_XFLASH=$(CC35_XFLASH)
+	@echo CC35_DEMO=$(CC35_DEMO) CC35_LVGL_DEMOS=$(CC35_LVGL_DEMOS)
 	@echo CC35_BENCH_TRACE=$(CC35_BENCH_TRACE) CC35_FAN_DIAG=$(CC35_FAN_DIAG)
 	@echo CC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK)
 	@echo CC35_DMA_TRACE=$(CC35_DMA_TRACE) CC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) CC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) CC35_WIFI=$(CC35_WIFI)

@@ -27,6 +27,15 @@ static uint16_t ui_app_rpm;
 static lv_obj_t *ui_app_watch, *ui_app_fan, *ui_app_video;
 static lv_obj_t *ui_app_rpm_label, *ui_app_mel_label;
 
+#ifdef LV_CONF_LVDEMOS
+static void ui_app_fan_deleted(lv_event_t *event)
+{
+    (void)event;
+    /* The input task can keep queueing app gestures after a display scene change. */
+    ui_app_fan = NULL;
+}
+#endif
+
 static lv_obj_t *ui_app_root(lv_obj_t *parent)
 {
     lv_obj_t *root = lv_obj_create(parent);
@@ -190,6 +199,9 @@ void ui_app_init(lv_obj_t *parent, const ui_app_hooks_t *hooks, uint32_t now_ms)
     ui_demo_set_profile(UI_DEMO_OFF);
     ui_app_fan = ui_app_root(parent);
     ui_fan_create_in(ui_app_fan);
+#ifdef LV_CONF_LVDEMOS
+    lv_obj_add_event_cb(ui_app_fan, ui_app_fan_deleted, LV_EVENT_DELETE, NULL);
+#endif
     /* ui_fan_create_in strips the root's local styles, size and position included. */
     lv_obj_set_pos(ui_app_fan, 0, 0);
     lv_obj_set_size(ui_app_fan, UI_APP_SIZE, UI_APP_SIZE);

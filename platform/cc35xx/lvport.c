@@ -18,6 +18,9 @@
 #include "demo_app.h"
 #include "ui_app.h"
 #include "fan.h"
+#if CC35_LVGL_DEMOS
+#include "lvdemos/ui_lvdemos.h"
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -172,6 +175,12 @@ static void lvport_set_mode(lvport_mode_t mode)
 static void lvport_scene_create(void)
 {
     ui_assets_stop();
+#if CC35_LVGL_DEMOS
+    if ((unsigned)lvport_scene > LVPORT_LVDEMOS_OFFSET) {
+        ui_lvdemos_create(lvport_display, (ui_lvdemos_scene_t)((unsigned)lvport_scene - LVPORT_LVDEMOS_OFFSET));
+        return;
+    }
+#endif
     if ((unsigned)lvport_scene == 2) {
         if (asset_player_scene(lvport_display) == 0) { return; }
         lvport_scene = UI_BENCH_FAN;
@@ -218,7 +227,7 @@ static void lvport_frame(uint32_t scene_ms)
     uint64_t waits = lvport_counts.wait;
     lvport_fan_feed(lvport_tick());
     if ((unsigned)lvport_scene == 3) { demo_app_step(lvport_tick()); }
-    else if ((unsigned)lvport_scene != 2) { ui_bench_step(scene_ms); }
+    else if ((unsigned)lvport_scene < 2) { ui_bench_step(scene_ms); }
     lv_timer_handler();
     lv_refr_now(lvport_display);
     lvport_drain();
@@ -248,12 +257,18 @@ static void lvport_report(char *out, size_t capacity)
     uint32_t ms = lvport_tick() - lvport_window_start;
     lvport_summarize(&lvport_counts, ms, prof_hz(), &s);
     st7789_window_stats_t windows = st7789_window_stats();
+    const char *scene = (unsigned)lvport_scene == 2 ? "assets" : (unsigned)lvport_scene == 3 ? "app" :
+        lvport_scene == UI_BENCH_FAN ? "fan" : "full";
+#if CC35_LVGL_DEMOS
+    if ((unsigned)lvport_scene > LVPORT_LVDEMOS_OFFSET) {
+        scene = ui_lvdemos_name((ui_lvdemos_scene_t)((unsigned)lvport_scene - LVPORT_LVDEMOS_OFFSET));
+    }
+#endif
     snprintf(out, capacity,
         "LV %s scene=%s window_ms=%lu frames=%lu fps=%lu.%03lu bands/frame=%lu.%03lu bytes/frame=%lu "
         "render_us=%lu wait_us=%lu swap_us=%lu task_busy_pct=%lu.%01lu idle_pct=%lu demo=%s "
         "pool_used=%lu pool_free=%lu pool_high=%lu stack_free_min=%lu/%u errors=%lu windows_cmd=%lu windows_continued=%lu\r\n",
-        lvport_modes[lvport_mode].name, (unsigned)lvport_scene == 2 ? "assets" : (unsigned)lvport_scene == 3 ? "app" :
-        lvport_scene == UI_BENCH_FAN ? "fan" : "full",
+        lvport_modes[lvport_mode].name, scene,
         (unsigned long)ms, (unsigned long)lvport_counts.frames,
         (unsigned long)(s.fps_milli / 1000), (unsigned long)(s.fps_milli % 1000),
         (unsigned long)(s.bands_milli / 1000), (unsigned long)(s.bands_milli % 1000),
@@ -367,6 +382,11 @@ static void lvport_execute(const lvport_request_t *r)
         else { lvport_set_mode((lvport_mode_t)r->value); }
         break;
     case LVPORT_SCENE:
+#if CC35_LVGL_DEMOS
+        if (r->value == UI_BENCH_FAN && (unsigned)lvport_scene > LVPORT_LVDEMOS_OFFSET) {
+            ui_demo_set_profile(UI_DEMO_LIVE);
+        }
+#endif
         lvport_scene = (ui_bench_kind_t)r->value;
         lvport_scene_create(); lvport_reset_counts();
         if (r->value == 2 && (unsigned)lvport_scene != 2) {
@@ -389,6 +409,13 @@ static void lvport_execute(const lvport_request_t *r)
     case LVPORT_DEMO:
         ui_demo_set_profile((ui_demo_profile_t)r->value);
         lvport_scene_create(); lvport_reset_counts(); break;
+#if CC35_LVGL_DEMOS
+    case LVPORT_DEMO_RESULT:
+        if ((unsigned)lvport_scene == LVPORT_LVDEMOS_OFFSET + UI_LVDEMOS_BENCHMARK) {
+            ui_lvdemos_benchmark_result(lvport_response, sizeof(lvport_response));
+        } else { strcpy(lvport_response, "ERROR LV DEMO RESULT needs LV SCENE benchmark\r\n"); }
+        break;
+#endif
     case LVPORT_PROF:
 #if LV_TRACE
         strcpy(lvport_response, "ERROR LV PROF unavailable in timeline build; use SYS TRACE on|dump\r\n");
@@ -579,7 +606,11 @@ int lvport_console_command(const char *line)
 void lvport_help(void)
 {
     asset_player_help();
-    cc35_console_write("LV STATS | LV MODE dtcm8s|dtcm8c|dmem16 | LV SCENE fan|full|assets|app\r\n"
+    cc35_console_write("LV STATS | LV MODE dtcm8s|dtcm8c|dmem16 | LV SCENE fan|full|assets|app"
+#if CC35_LVGL_DEMOS
+        "|" UI_LVDEMOS_CHOICES " | LV DEMO RESULT"
+#endif
+        "\r\n"
         "APP (with LV SCENE app): state, melody, time and hook counters of the watch/fan/video demo\r\n"
         "LV PERF 0|1 | LV MEM 0|1 | LV PAUSE | LV RESUME | LV BENCH [seconds=5,1..60]\r\n"
         "SYS RESET | SYS CPU | SYS MEM | SYS STATS | SYS LOG <250..60000|off>\r\n"

@@ -1,4 +1,7 @@
 #include "lvport_model.h"
+#if CC35_LVGL_DEMOS
+#include "lvdemos/ui_lvdemos.h"
+#endif
 #include <ctype.h>
 #include <string.h>
 
@@ -49,11 +52,18 @@ int lvport_parse(const char *line, lvport_request_t *request)
         if (strcmp(words[2], "FULL") == 0) { request->value = 1; return 1; }
         if (strcmp(words[2], "ASSETS") == 0) { request->value = 2; return 1; }
         if (strcmp(words[2], "APP") == 0) { request->value = 3; return 1; }   /* demo: watch / fan / video */
+#if CC35_LVGL_DEMOS
+        ui_lvdemos_scene_t demo = ui_lvdemos_parse(words[2]);
+        if (demo) { request->value = LVPORT_LVDEMOS_OFFSET + (unsigned)demo; return 1; }
+#endif
     } else if (strcmp(words[1], "PERF") == 0 || strcmp(words[1], "MEM") == 0) {
         request->operation = strcmp(words[1], "MEM") == 0 ? LVPORT_MEM : LVPORT_PERF;
         if (strcmp(words[2], "0") == 0) { return 1; }
         if (strcmp(words[2], "1") == 0) { request->value = 1; return 1; }
     } else if (strcmp(words[1], "DEMO") == 0) {
+#if CC35_LVGL_DEMOS
+        if (strcmp(words[2], "RESULT") == 0) { request->operation = LVPORT_DEMO_RESULT; return 1; }
+#endif
         request->operation = LVPORT_DEMO;
         if (strcmp(words[2], "SWEEP") == 0) { return 1; }
         if (strcmp(words[2], "REALISTIC") == 0) { request->value = 1; return 1; }

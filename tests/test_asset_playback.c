@@ -44,6 +44,23 @@ static int asset_test_send(void *context, unsigned band, const void *pixels, uin
 
 int main(void)
 {
+    uint32_t loops;
+    bool noaudio;
+    char *silent[] = {"NoAudio"};
+    char *repeat[] = {"5", "noaudio"};
+    char *zero[] = {"0", "noaudio"};
+    char *excess[] = {"1001"};
+    char *extra[] = {"5", "noaudio", "extra"};
+    char *junk[] = {"5", "noaudiox"};
+    CHECK(asset_playback_options(0, NULL, &loops, &noaudio) && loops == 1 && !noaudio);
+    CHECK(asset_playback_options(1, repeat, &loops, &noaudio) && loops == 5 && !noaudio);
+    CHECK(asset_playback_options(1, silent, &loops, &noaudio) && loops == 1 && noaudio);
+    CHECK(asset_playback_options(2, repeat, &loops, &noaudio) && loops == 5 && noaudio);
+    CHECK(!asset_playback_options(2, zero, &loops, &noaudio));
+    CHECK(!asset_playback_options(1, excess, &loops, &noaudio));
+    CHECK(!asset_playback_options(3, extra, &loops, &noaudio));
+    CHECK(!asset_playback_options(2, junk, &loops, &noaudio));
+
     uint8_t *rgb = calloc(240U * 240U, 3);
     uint8_t *expected = malloc(240U * 240U * 2U);
     CHECK(rgb && expected);

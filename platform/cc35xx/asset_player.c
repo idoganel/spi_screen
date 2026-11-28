@@ -383,7 +383,7 @@ static void asset_player_frame_stats(uint32_t frames, uint32_t *completion, uint
     *completion = now;
 }
 
-static int asset_player_play(const char *id, uint32_t loops)
+static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
 {
     asset_entry_t e;
 #if CC35_XFLASH
@@ -397,7 +397,7 @@ static int asset_player_play(const char *id, uint32_t loops)
     if (!prof_hz()) { return -1; }
 #if CC35_XFLASH
     if (stream) {
-        if (asset_xflash_play_find(id, &e, xplay)) { return -1; }
+        if (asset_xflash_play_find(id, &e, xplay, noaudio)) { return -1; }
     } else
 #endif
     if (asset_pack_find(asset_player_pack(), id, &e) || e.type != ASSET_VIDEO) { return -1; }
@@ -439,7 +439,7 @@ static int asset_player_play(const char *id, uint32_t loops)
 #endif
     asset_entry_t audio;
     sys_stats_play_begin();
-    if (!stream && !asset_audio_find(asset_player_pack(), &e, &audio)) {
+    if (!noaudio && !stream && !asset_audio_find(asset_player_pack(), &e, &audio)) {
         int result = av_player_play(&e, &audio, loops, &io, asset_player_play_text,
                                      sizeof(asset_player_play_text));
 #if CC35_VIDEO_PROFILE
@@ -843,9 +843,11 @@ int asset_player_command(const char *line)
             cc35_console_write("ASSET SRC xflash refused reason=CC35_XFLASH=0\r\n");
 #endif
         }
-    } else if ((count == 3 || count == 4) && !strcmp(args[1], "PLAY")) {
-        a = 1;
-        if ((count == 3 || !asset_player_number(args[3], 10, 1000, &a)) && a) { status = asset_player_play(args[2], a); }
+    } else if (count >= 3 && !strcmp(args[1], "PLAY")) {
+        bool noaudio;
+        if (asset_playback_options(count - 3, args + 3, &a, &noaudio)) {
+            status = asset_player_play(args[2], a, noaudio);
+        }
     } else if (count == 3 && !strcmp(args[1], "ANIM")) {
         asset_entry_t e;
         if (!asset_pack_find(asset_player_pack(), args[2], &e) && (e.type == ASSET_ANIM || e.type == ASSET_IMAGE) && e.frame_bytes <= ASSET_FRAME_CAPACITY) {
@@ -875,7 +877,7 @@ int asset_player_command(const char *line)
 
 void asset_player_help(void)
 {
-    cc35_console_write("ASSET LIST | COPY | FORGET | SAVE | ERASE | SRC flash|psram|xflash | PLAY <id> [loops=1] | ANIM <id>\r\n"
+    cc35_console_write("ASSET LIST | COPY | FORGET | SAVE | ERASE | SRC flash|psram|xflash | PLAY <id> [loops=1] [noaudio] | ANIM <id>\r\n"
         "ASSET LOAD <bytes> <crc32hex> [baud=1000000] [xflash] (tools/packload.py) | XINFO | VERIFY\r\n");
 #if CC35_VIDEO_PROFILE
     cc35_console_write("MEM BENCH\r\n");

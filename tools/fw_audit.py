@@ -285,7 +285,10 @@ def audit():
     assert 'FlashWFF3' in allocation and re.search(r'\b0000[0-7][0-9a-f]{3}\s+Flash(?:Program|SectorErase)', text), 'SDK flash critical code must run from CRAM'
     image_size = (build / 'toolbox/primary_vendor_image.sign.bin').stat().st_size
     assert image_size <= slot, f'SIGNED IMAGE DOES NOT FIT: {image_size} > {slot}'
-    assert slot - image_size >= 65536, 'Signed app headroom below 64 KiB'
+    # Only the demo image (LVGL demos linked in) may run the slot full (DEMO1).
+    demos = bool(re.search(r'^\s*[0-9a-f]{8}\s+ui_lvdemos_create\b', text, re.M))
+    headroom_floor = 0 if demos else 65536
+    assert slot - image_size >= headroom_floor, 'Signed app headroom below 64 KiB'
     modules = {}
     summary = text.split('MODULE SUMMARY', 1)[1].split('GLOBAL SYMBOLS', 1)[0]
     for match in re.finditer(r'^\s+((?:lvgl_|ui_)\w+\.obj)\s+(\d+)\s+(\d+)\s+(\d+)\s*$', summary, re.M):
@@ -298,6 +301,7 @@ def audit():
               'placements': placements,
               'app_slot_bytes': slot,
               'app_slot_headroom': slot - image_size,
+              'app_slot_headroom_floor': headroom_floor,
               'store': {'physical': 0xdb000, 'logical': 0xa00db000, 'region_bytes': 0x140000,
                         'capacity': 0x140000 - 64, 'request_address': 0x2807ffe0, 'request_bytes': 32},
               'asset_pack_bytes': pack_bytes,
@@ -313,7 +317,9 @@ def audit():
               'lvgl_pool_bytes': 65536, 'lvgl_stack_bytes': 12288, 'console_stack_bytes': 4096,
               'freertos_heap_bytes': int(heap[1], 0)}
     (build / 'memory.json').write_text(json.dumps(report, indent=2) + '\n')
-    print('P2+A5+X2 audit passed: store region, NOINIT request/retained pack, X2 stream ring (present only with xflash), CRAM flash routines, internal I2S DMA/SDK state, SPI/UART channels 0..3 + X1 SPI0 4/5 (11 reserved), pool/stacks, signed slot + 64 KiB headroom')
+    print(f'P2+A5+X2 audit passed: store region, NOINIT request/retained pack, X2 stream ring, '
+          f'CRAM flash routines, internal I2S DMA/SDK state, DMA channels, pool/stacks, '
+          f'signed slot + {headroom_floor:,} B required headroom')
     print(json.dumps(report, indent=2))
 
 

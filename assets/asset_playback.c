@@ -1,5 +1,29 @@
 #include "asset_playback.h"
+#include <ctype.h>
+#include <stdlib.h>
 #include <string.h>
+
+bool asset_playback_options(unsigned count, char *const *args, uint32_t *loops, bool *noaudio)
+{
+    *loops = 1;
+    *noaudio = false;
+    if (count && isdigit((unsigned char)args[0][0])) {
+        char *end;
+        unsigned long value = strtoul(args[0], &end, 10);
+        if (*end || value == 0 || value > 1000) { return false; }
+        *loops = (uint32_t)value;
+        ++args;
+        --count;
+    }
+    if (count == 0) { return true; }
+    if (count != 1) { return false; }
+    const char *token = args[0];
+    for (const char *expected = "noaudio"; *expected; ++expected, ++token) {
+        if (tolower((unsigned char)*token) != *expected) { return false; }
+    }
+    *noaudio = *token == '\0';
+    return *noaudio;
+}
 
 int asset_playback_frame(asset_video_t *video, asset_pipeline_t *pipeline,
                           const asset_playback_io_t *io, asset_playback_frame_t *stats)

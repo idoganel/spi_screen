@@ -50,7 +50,7 @@ def classify(output, owner, section):
         name = owner.lower().rsplit("/", 1)[-1]
         if name.startswith("lvgl_"):
             return "LVGL"
-        if name.startswith("ui_"):
+        if name.startswith(("ui_", "lv_demo_")):
             return "UI"
         if name.startswith(("asset_", "asset_blob", "video_prefetch", "video_profile")):
             return "assets"

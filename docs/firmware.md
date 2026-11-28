@@ -27,7 +27,7 @@ the console refuse (`ASSET SRC xflash refused reason=CC35_XFLASH=0`,
 | `ASSET XINFO` | `ASSET XINFO present=1 jedec= name= device_bytes= limited= capacity= hz= store=valid\|none\|interrupted_upload\|<reason> [bytes= pack_crc= seq= entries= selected=]`. The host loader asks this for the capacity |
 | `ASSET SRC xflash` | Opens the store (envelope + pack header + manifest checks, no payload read). Failure: `ASSET SRC xflash refused reason=<absent\|none\|interrupted_upload\|magic\|version\|header_crc\|size\|pack_header\|pack_manifest\|read> [detail=<pack error>]`, then `ASSET ERROR ...`; the previous source stays. `ASSET SRC flash\|psram` deselects it |
 | `ASSET LIST` | With xflash selected: `ASSET LIST src=xflash restored=0 seq= bytes= entries= psram_base= capacity= valid= anim_errors= store_capacity= ring_bytes= xflash_capacity=` and one line per entry in the usual format (descriptor tables are read in windows). Every source's LIST now also prints `ring_bytes=` |
-| `ASSET PLAY <id> [loops]` | Streams a VIDEO from the selected store (see below). `ASSET PLAY <id> src=xflash error=not_found\|not_video\|unsupported reason=audio_on_xflash` for the clear refusals |
+| `ASSET PLAY <id> [loops=1] [noaudio]` | Streams a VIDEO from the selected store (see below). `noaudio` plays only the video of a pack that has an `<id>_audio` entry (no audio task; the "video + update" demo), also from xflash, where the audio pack is otherwise refused. `ASSET PLAY <id> src=xflash error=not_found\|not_video\|unsupported reason=audio_on_xflash` for the clear refusals |
 | `ASSET VERIFY` | Whole-pack CRC against the envelope: `ASSET VERIFY crc=ok bytes= pack_crc= seq= entries= verify_ms= KB/s= xf_hz=` or `ASSET VERIFY crc=fail reason=<crc\|read\|...>`. Works on the store whether or not it is selected |
 | `ASSET LOAD <bytes> <crc32hex> [baud=1000000] xflash` | UART upload straight into the store, same protocol as before; ends with `ASSET DONE ... dest=xflash xflash_valid=1 program_ms= erase_ms= verify_ms= entries= seq= xf_hz=`. Refusals before the baud switch: `ASSET LOAD xflash refused reason=<absent\|busy\|size capacity=<n>\|erase\|...>` |
 | `XF ...` | While an xflash upload or a stream runs everything except `XF STATUS` answers `XF error=busy`; `ASSET LOAD ... xflash` and `ASSET PLAY` on xflash refuse with `reason=busy` while `XF BENCH` runs |
@@ -667,7 +667,7 @@ Commands are case-insensitive and reject extra/invalid arguments.
 |---|---|
 | `LV STATS` | Snapshot/reset window: FPS, frames, bands/bytes per frame, render/wait/swap us per frame, task busy %, pool used/free/high-water, stack minimum free, errors |
 | `LV MODE dtcm8s\|dtcm8c\|dmem16` | Drain/switch buffers and format; invalidate; reset stats |
-| `LV SCENE fan\|full` | Recreate shared scene; reset stats |
+| `LV SCENE fan\|full\|assets\|app` | Recreate shared scene; reset stats. `CC35_LVGL_DEMOS=1` adds `widgets\|benchmark\|music\|stress` (see DEMO1 below); `fan` returns to the live fan screen |
 | `LV PERF 0\|1` | Hide/pause or show/resume sysmon; reset stats |
 | `LV DEMO off\|sweep\|realistic\|live` | Hold current setpoints, select a deterministic demo profile, or `live` (measured RPM, knob sets the PWM; the boot default); recreate scene/reset stats |
 | `LV PROF [seconds]` | Default 5, range 1..60; warm up/reset/capture current scene/profile and print top 15 tags; requires `LV_PROF=1` |
@@ -680,6 +680,97 @@ Commands are case-insensitive and reject extra/invalid arguments.
 `TIMEBASE source=... hz=...`, `LCD INIT OK`, and
 `LVGL 9.6.0 mode=dtcm8s pool=65536 stack=12288 DMEM band_rows=34 buffers=2`.
 The animated fan appears immediately.
+
+## DEMO1 LVGL demos on the board (`CC35_LVGL_DEMOS`)
+
+Four animated demos run on the panel with no input, for the 2026-11-29 demo. They are
+trimmed, 240x240 re-implementations of the LVGL 9.6 demos in `ui/lvdemos/` (MIT, copyright
+lines kept in each file and in `ui/lvdemos/LICENCE.txt`); `third_party/` is untouched.
+They use only `lvgl.h`, so the simulator renders the same code.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `CC35_LVGL_DEMOS=1` | 0 | Builds `ui/lvdemos/*.c`, enables flex/bar/button/tabview in `config/lv_conf.h` (only under `SPI_TARGET_CC35 && CC35_LVGL_DEMOS`, or on the host), adds the console commands below and `lvgl_demos=widgets,benchmark,music,stress` to `BENCH INFO` (`lvgl_demos=0` when off). Never in the lite image (forced to 0). |
+| `CC35_DEMO=1` | 0 | **Demo preset**: `CC35_SIV_OTA=1` + `CC35_LVGL_DEMOS=1` (each still overridable on the command line); every other default is kept (`CC35_MEDIA_PRIO=2`, `CC35_LZ4_FAST=2`, xflash, trace, audio, video). |
+
+Build the demo image with one command (signed, ready for `scripts/flash.ps1`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -MakeVariables "CC35_DEMO=1"
+```
+
+The audit waives the 64 KiB slot headroom floor for an image that links the demos
+(`tools/fw_audit.py`); it still fails if the signed image does not fit the slot.
+
+| Console | Result |
+|---|---|
+| `LV SCENE widgets\|benchmark\|music\|stress` | Delete the current scene's objects and start the demo (only the built ones parse; the help line lists them) |
+| `LV SCENE fan` | Free the demo (its timers, animations and display listener go with its root object) and return to the live fan screen |
+| `LV DEMO RESULT` | Benchmark demo only: `LV DEMO RESULT loops=N scene=<current> fps rectangle=.. rectangles=.. labels=.. arcs=.. scroll=..` (`pending` for scenes not yet measured). Printed on request only |
+| `LV STATS` | `scene=` is the demo name; `pool_high` is the LVGL pool high-water |
+| `ASSET PLAY <id> [loops] [noaudio]` | Plays a video whose pack has an `<id>_audio` entry without audio (the "video + update" highlight) |
+
+What each demo does (all keep moving without touch):
+
+| Demo | What the panel shows | Trimmed against upstream |
+|---|---|---|
+| `widgets` | Tabview (Profile, Analytics, Shop) whose slideshow scrolls each tab down and back, then slides to the next tab, forever | Own cards instead of upstream's images, charts, tables, switches and sliders; fonts 14 and 20 only |
+| `benchmark` | Five scenes of 3.5 s each, looping: single rectangle, nine rectangles, ten labels, four arcs, scrolling containers; all colour/angle/scroll animated | Upstream's long render-scene list cut to five; no image/shadow/alpha scenes; FPS summary only on `LV DEMO RESULT` |
+| `music` | Radial 32-bar spectrum driven by the upstream `spectrum_1` table, rotating, with a note icon | No track list, album art, playlist or buttons; auto-plays from the first sample |
+| `stress` | A 3x3 grid of coloured cards that keeps adding and deleting bars and buttons with looping animations (object create/delete churn) | Capped at nine live cards; fixed palette |
+
+No new fonts: the demos use Montserrat 14/20 (already in the product) and the built-in
+symbols. LVGL pool high-water in the simulator at 240x240 (`spi_sim --bench 4000 --scene X`):
+widgets 14,236 B, benchmark 8,040 B, music 11,116 B, stress 10,872 B. The existing 64 KiB
+pool in DMEM is enough (the largest is 22% of it), so `LV_MEM_SIZE`, the pool placement and
+the DMEM layout are unchanged and the DMEM audit result is unchanged (DRAM 495,805 B used,
+same as the SIV image). `check.ps1` fails a demo above 32 KiB of pool.
+
+### Flash size table (unsigned main FLASH from the linker map; signed = unsigned + 6,700 B)
+
+| Build | Main FLASH | Signed | Slot headroom (1,806,336 B) |
+|---|---:|---:|---:|
+| Default product (this change) | 1,733,812 | 1,740,512 | 65,824 (floor 65,536; HEAD was 65,984, +160 B for `noaudio` parsing and the help/BENCH INFO text) |
+| `CC35_SIV_OTA=1` | 1,741,992 | 1,748,692 | 57,644 |
+| **Demo preset `CC35_DEMO=1`** | 1,756,264 | **1,762,952** (measured) | **43,384** (floor waived for this image) |
+| Demo preset + `CC35_XFLASH=0` | 1,738,532 | 1,745,232 | 61,104 |
+| Demo preset + `CC35_BENCH_TRACE=0` | 1,755,432 | 1,762,132 | 44,204 |
+| Lite B (`CC35_OTA_LITE=1 CC35_SIV_OTA=1 OTA_LITE_VARIANT=B`) | n/a | 1,331,804 (unchanged) | n/a |
+
+The preset fits without turning anything off: 1,806,336 - 1,762,952 = 43,384 B spare. Cost of
+the demos over the SIV image: **+14,272 B** flash (linker FLASH used; module-summary diff below):
+
+| Part | Flash B | Notes |
+|---|---:|---|
+| `lv_demo_widgets` | 1,296 | |
+| `lv_demo_benchmark` | 1,646 | +56 B RW |
+| `lv_demo_music` | 2,531 | 1,813 B is the spectrum table |
+| `lv_demo_stress` | 504 | |
+| `ui_lvdemos` | 427 | scene registry, helpers |
+| LVGL flex layout | 3,108 | stress grid |
+| LVGL bar | 2,039 | widgets, stress |
+| LVGL tabview | 1,277 | widgets |
+| LVGL button, core, misc, console glue | ~1,500 | |
+
+Switches that give room back, if a later image needs it: `CC35_XFLASH=0` -17,732 B (loses
+the external-flash video store, `ASSET SRC xflash`, `XF ...`; pointless once the 16 MB part is
+the main flash), `CC35_BENCH_TRACE=0` -832 B (loses `SYS TRACE`). They are not part of the preset.
+
+### DEMO1 board procedure (reviewer; not run by the implementation agent)
+
+1. `scripts/build-fw.ps1 -MakeVariables "CC35_DEMO=1"`, flash as usual, `FAN 100` before looking.
+2. `BENCH INFO`: expect `lvgl_demos=widgets,benchmark,music,stress`. `HELP` lists the four scenes.
+3. `LV SCENE widgets`: tab bar on top; Profile card scrolls down and back, then the tabs slide
+   Profile -> Analytics (bar chart, target bar) -> Shop (three product cards) -> Profile.
+4. `LV SCENE benchmark`: colour-cycling square, 3x3 rounded squares, ten "Hello LVGL!" labels
+   in changing colours, four rotating arcs, a scrolling list; title in the top-left names the
+   scene; repeats every 17.5 s. After a minute `LV DEMO RESULT` prints loops>=1 and an fps per scene.
+5. `LV SCENE music`: purple/pink radial bars around a note icon, rotating and pulsing.
+6. `LV SCENE stress`: 3x3 grid that keeps filling and replacing cards, bars and check-mark buttons pulsing.
+7. After each, `LV STATS` (scene name, `pool_high` below ~15,000, errors=0), then `LV SCENE fan`:
+   the live fan screen returns; knob still drives the PWM.
+8. Video + update highlight: `ASSET PLAY <id> 5 noaudio` on a pack with an `_audio` entry plays
+   the video with no audio.
 
 ## A2 asset playback
 
@@ -757,7 +848,7 @@ Console additions:
 | `ASSET LIST` | Source/validity/capacity and manifest, type/format/version, packed/raw bytes and codec counts; P1 adds `restored=0\|1 seq=<n>` right after `src=` |
 | `ASSET COPY` | Invalidate PSRAM, CPU-copy embedded pack, report copy us/MB/s, validate pack before exposing it |
 | `ASSET SRC flash\|psram` | Select validated source; PSRAM selection fails when invalid |
-| `ASSET PLAY <id> [loops=1]` | VIDEO only, loops 1..1000; synchronous end statistics; restores prior pause state |
+| `ASSET PLAY <id> [loops=1] [noaudio]` | VIDEO only, loops 1..1000; with `noaudio` an `_audio` partner is not started (video-only loop, same frame timing); synchronous end statistics; restores prior pause state |
 | `ASSET ANIM <id>` | Choose an ANIM/IMAGE with decoded size <=43,200 B; recreate asset scene if active |
 | `LV SCENE assets` | Shared dark-background screen, centered ANIM, corner IMAGE, ID/FPS label |
 | `LV BENCH [seconds]` / `LV STATS` | Existing render/FPS/transport/memory records plus `ASSET LV src=...` |

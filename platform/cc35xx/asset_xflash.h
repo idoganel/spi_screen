@@ -1,5 +1,6 @@
 #ifndef ASSET_XFLASH_H
 #define ASSET_XFLASH_H
+#include <stdbool.h>
 #include "asset_runtime.h"
 #include "asset_stream.h"
 #include "asset_xstore.h"
@@ -49,7 +50,7 @@ typedef struct {
     uint32_t read_us, bytes_read, xf_hz;
 } asset_xflash_play_t;
 asset_xflash_play_t *asset_xflash_play_state(void);
-int asset_xflash_play_find(const char *id, asset_entry_t *entry, asset_xflash_play_t *play);
+int asset_xflash_play_find(const char *id, asset_entry_t *entry, asset_xflash_play_t *play, bool noaudio);
 int asset_xflash_play_begin(asset_xflash_play_t *play, uint32_t loops);
 /* Blocks until the next frame is in the ring; fills `view` for asset_video_begin().
  * Nonzero when the producer failed (nothing more will arrive). */

@@ -85,7 +85,12 @@
 #define LV_USE_THEME_DEFAULT 0
 #define LV_USE_THEME_SIMPLE 0
 #define LV_USE_THEME_MONO 0
+#if defined(SPI_TARGET_HOST) || (defined(SPI_TARGET_CC35) && defined(CC35_LVGL_DEMOS) && CC35_LVGL_DEMOS)
+#define LV_CONF_LVDEMOS 1
+#define LV_USE_FLEX 1
+#else
 #define LV_USE_FLEX 0
+#endif
 #define LV_USE_GRID 0
 #define LV_CACHE_DEF_SIZE 0
 #define LV_IMAGE_HEADER_CACHE_DEF_CNT 0
@@ -105,8 +110,13 @@
 #define LV_LABEL_TEXT_SELECTION 0
 #define LV_USE_ANIMIMG 0
 #define LV_USE_ARCLABEL 0
+#ifdef LV_CONF_LVDEMOS
+#define LV_USE_BAR 1
+#define LV_USE_BUTTON 1
+#else
 #define LV_USE_BAR 0
 #define LV_USE_BUTTON 0
+#endif
 #ifdef SPI_TARGET_HOST
 /* The Windows IME handler references these classes even without text inputs. */
 #define LV_USE_BUTTONMATRIX 1
@@ -137,7 +147,11 @@
 #define LV_USE_SPINNER 0
 #define LV_USE_SWITCH 0
 #define LV_USE_TABLE 0
+#ifdef LV_CONF_LVDEMOS
+#define LV_USE_TABVIEW 1
+#else
 #define LV_USE_TABVIEW 0
+#endif
 #define LV_USE_TILEVIEW 0
 #define LV_USE_WIN 0
 

@@ -1,5 +1,6 @@
 #ifndef ASSET_PLAYBACK_H
 #define ASSET_PLAYBACK_H
+#include <stdbool.h>
 #include "asset_runtime.h"
 #include "asset_video.h"
 typedef struct {
@@ -30,6 +31,8 @@ typedef struct {
     uint32_t profile[ASSET_PROFILE_COUNT];
 #endif
 } asset_playback_frame_t;
+/* Parse the tokens following the video ID in ASSET PLAY. */
+bool asset_playback_options(unsigned count, char *const *args, uint32_t *loops, bool *noaudio);
 /* One frame, allocation-free. Always drains pending DMA, including on error. */
 int asset_playback_frame(asset_video_t *video, asset_pipeline_t *pipeline,
                           const asset_playback_io_t *io, asset_playback_frame_t *stats);
