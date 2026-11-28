@@ -36,12 +36,12 @@ The owner wants the board to run LVGL's own demos in their 2026-11-29 demo, for 
 
 ## Boundaries
 
-No git writes, no hardware, COM ports, flashing or network. Never open `secrets/`. `third_party/`, doom_cc35 and `C:/ti` are read-only. Don't edit `docs/ROADMAP.md` or the plan files at the repo root. AGENTS rule 9 (antivirus). The default product build (`CC35_LVGL_DEMOS=0`) must keep passing `fw_audit.py` with its current headroom; report its signed-size estimate (unsigned plus 6,848 B).
+No git writes, no hardware, COM ports, flashing or network. Never open `secrets/`. `third_party/`, doom_cc35 and `C:/ti` are read-only. Don't edit `docs/ROADMAP.md` or the plan files at the repo root. AGENTS rule 9 (antivirus). The default product build (`CC35_LVGL_DEMOS=0`) must keep passing `fw_audit.py` with its current headroom (65,984 B after FS1, so 448 B spare; the signed image is unsigned + 6,700 B). `CC35_FAN_DIAG` (FS1) shows the pattern for a section switch.
 
 ## Acceptance criteria
 
 - [ ] `scripts/check.ps1` passes, including the demo simulator smoke tests and any player test
-- [ ] Unsigned links with 0 project warnings: default product (audit passes, size unchanged or explained), the demo preset (fits the slot, arithmetic shown), `CC35_SIV_OTA=1`, lite B (`CC35_OTA_LITE=1 CC35_SIV_OTA=1`)
+- [ ] Unsigned links with 0 project warnings: default product (audit passes, size unchanged or explained), the demo preset (fits the slot, arithmetic shown), `CC35_SIV_OTA=1`, lite B (`CC35_OTA_LITE=1 CC35_SIV_OTA=1 OTA_LITE_VARIANT=B`, must stay 1,331,804 B signed)
 - [ ] `BENCH INFO` shows `lvgl_demos=` for both settings of the variable
 
 ## Final message format
