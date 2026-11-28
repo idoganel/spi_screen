@@ -10,13 +10,21 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 
-from demo_gui.protocol import Console, Telemetry, clip_info, cpu_groups, demos, fan_status, line_kind
+from demo_gui.protocol import (Console, RpmFilter, Telemetry, clip_info, cpu_groups, demos, fan_status,
+                               line_kind, update_version, wifi_status)
 from demo_gui.replay import Replay
 from demo_gui.settings import Settings, load, validate
 from demo_gui.workers import BoardWorker, Cancel
+import siv_pack
+from wifi import Network
 
 
 FIXTURE = ROOT / 'tests/fixtures/demo_gui/showcase.log'
+
+
+def write_siv(path, version):
+    """A container that passes siv_pack.parse: the header and one all-zero chunk. Nothing decrypts it."""
+    path.write_bytes(siv_pack.make_header(100, 4096, version, bytes(16)) + bytes(16 + 100))
 
 
 class ProtocolTests(unittest.TestCase):
@@ -65,6 +73,30 @@ class ProtocolTests(unittest.TestCase):
         telemetry.reset(zero=True)
         self.assertEqual(telemetry.feed(first).fps(True), 30)
         self.assertIsNone(telemetry.feed({'t': 0}))
+
+    def test_wifi_status_rpm_filter_and_update_version(self):
+        up = wifi_status('WIFI UP ip=10.1.2.3 rssi=-52 channel=6 uptime_ms=1000 heap_free=1 reason=0')
+        self.assertEqual(up, dict(up=True, ip='10.1.2.3', rssi=-52, channel=6, uptime_ms=1000))
+        down = wifi_status('WIFI DOWN ip=0.0.0.0 rssi=0 channel=0 uptime_ms=0 reason=2')
+        self.assertEqual(down, dict(up=False, ip='', rssi=None, channel=None, uptime_ms=None))
+        self.assertEqual(wifi_status('WIFI LOST reason=2'), {})
+        # A 2x outlier in any position of a window of three never reaches the chart (the first sample cannot be judged).
+        median = RpmFilter()
+        self.assertEqual([median.push(rpm) for rpm in (3037, 6065, 3037, 3040, 6080, 3040, 3041)],
+                         [3037, 3037, 3037, 3040, 3040, 3040, 3041])
+        median.clear()
+        self.assertEqual(median.push(1000), 1000)
+        # A real step shows up one sample later.
+        self.assertEqual([median.push(rpm) for rpm in (4900, 4900, 4900)], [1000, 4900, 4900])
+        build = ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=build) as directory:
+            good, bad = Path(directory) / 'good.siv', Path(directory) / 'bad.siv'
+            write_siv(good, (0, 4, 0, 7))
+            bad.write_bytes(b'not a container')
+            self.assertEqual(update_version(good), '0.4.0.7')
+            self.assertEqual(update_version(bad), '')
+            self.assertEqual(update_version(Path(directory) / 'missing.siv'), '')
 
     def test_cpu_groups(self):
         rows = ['SYS CPU task=lvgl id=1 pct=10.00 runtime_us=100000',
@@ -204,6 +236,135 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(commands.count('WIFI JOIN'), 5)
         for command in ('HTTP accept', 'HTTP reject'):
             self.assertEqual(commands[commands.index(command) + 1], 'HTTP reboot')
+
+    def test_product_install_with_ota_install(self):
+        # O1c: the full product reports ota=install, so the lite install workflow runs on it unchanged.
+        self.replay.bench = 'install'
+        self.start()
+        worker = self.worker
+        self.assertEqual((worker.ota_mode, worker.flash_mb, worker.product, worker.ota.get('running_slot')),
+                         ('install', 16, True, 1))
+        self.worker.submit('verify', Settings().updates[1])
+        self.assertEqual(self.until('result')['reason'], 'tag')
+        for after in ('rollback', 'accept'):
+            self.worker.submit('install', Settings().highlight_update)
+            self.until('connection', lambda data: data['ota'].get('state') == 'staged')
+            self.worker.submit('reboot')
+            self.assertEqual(self.until('reboot', lambda status: status.startswith('Trial')), 'Trial 0.2.0.0')
+            # The board came back as the same product image (BENCH INFO again), now in its trial.
+            self.assertEqual((worker.ota_mode, worker.product, worker.ota.get('trial')), ('install', True, True))
+            self.worker.submit(after)
+            self.until('reboot', lambda status: status == 'Accepted' if after == 'accept'
+                       else status.startswith('Rolled back'))
+        commands = self.replay.commands
+        self.assertGreaterEqual(commands.count('WIFI JOIN'), 4)
+        self.assertGreaterEqual(commands.count('BENCH INFO'), 5)
+        for command in ('HTTP accept', 'HTTP reject'):
+            self.assertEqual(commands[commands.index(command) + 1], 'HTTP reboot')
+
+    def test_update_capability_with_and_without_the_ota_field(self):
+        # BENCH INFO ota=verify wins over any status; no field falls back to today's detection.
+        for bench, lite, expected in (('verify', False, 'verify'), ('', False, 'verify'), ('', True, 'install')):
+            with self.subTest(bench=bench, lite=lite):
+                replay = Replay(FIXTURE)
+                replay.bench, replay.lite = bench, lite
+                events = Queue()
+                worker = BoardWorker(Settings(), lambda *event: events.put(event), replay)
+                worker.start()
+                try:
+                    modes = set()
+                    end = time.monotonic() + 9
+                    while time.monotonic() < end:
+                        try:
+                            key, value = events.get(timeout=0.1)
+                        except Empty:
+                            continue
+                        if key == 'connection' and value['board']:
+                            modes.add(value['ota_mode'])
+                        if key == 'status' and value == 'Ready':
+                            break
+                    self.assertEqual(modes - {''}, {expected})
+                finally:
+                    worker.close()
+                    worker.join(6)
+
+    def test_network_card_values_and_session_bytes(self):
+        self.replay.networks = (Network('Tira-Guest', 'never-shown', 'WPA2'), Network('Lab-5GHz', 'x', 'OPEN'))
+        self.start()
+        net = self.until('net', lambda value: value['state'] == 'connected' and value['rssi'] is not None)
+        self.assertEqual((net['ssid'], net['ip'], net['rssi'], net['channel'], net['uptime_ms']),
+                         ('Tira-Guest', '192.0.2.28', -15, 12, 1000))
+        self.assertEqual(net['profiles'], ('Tira-Guest', 'Lab-5GHz'))
+        self.assertNotIn('never-shown', repr(net))
+        # The pack and the verify each count what the PC sent: 4,110,000 + 150,000 bytes.
+        self.worker.submit('highlight', True)
+        self.until('summary')
+        final = self.until('net', lambda value: value['session_bytes'] == 4_260_000)
+        self.assertEqual(final['state'], 'connected')
+
+    def test_wifi_lost_notice_rejoins_the_saved_network(self):
+        self.start()
+        self.until('net', lambda value: value['state'] == 'connected')
+        joins = self.replay.commands.count('WIFI JOIN')
+        self.replay.joined = False
+        self.replay.current.inject('WIFI LOST reason=2')
+        self.until('net', lambda value: value['state'] == 'lost')
+        states = ['lost']
+        end = time.monotonic() + 9
+        while time.monotonic() < end and states[-1] != 'connected':
+            try:
+                key, value = self.events.get(timeout=0.1)
+            except Empty:
+                continue
+            if key == 'net' and states[-1] != value['state']:
+                states.append(value['state'])
+        self.assertEqual(states, ['lost', 'connecting', 'connected'])
+        self.assertEqual(self.replay.commands.count('WIFI JOIN'), joins + 1)
+        # A user-requested reconnect leaves the network and joins the chosen profile again.
+        self.worker.submit('reconnect', 'Demo replay')
+        self.until('status', lambda status: status == 'Wi-Fi connected')
+        self.assertEqual(self.replay.commands.count('WIFI JOIN'), joins + 2)
+
+    def test_stop_uses_the_route_and_the_play_ends_early(self):
+        for highlight in (True, False):
+            with self.subTest(highlight=highlight):
+                self.replay.commands.clear()
+                if not self.worker.is_alive():
+                    self.start()
+                self.worker.submit('highlight', highlight)
+                self.until('update_start')
+                began = time.monotonic()
+                self.worker.stop_transfer()
+                self.until('status', lambda status: status == 'Highlight stopped. Fan screen resumed.')
+                # The scripted play lasts 3.25 s; the route ends it about 0.6 s after the request.
+                self.assertLess(time.monotonic() - began, 1.5)
+                commands = self.replay.commands
+                self.assertEqual(commands.count('HTTP stop'), 1)
+                self.assertIn('LV RESUME', commands[commands.index('HTTP stop'):])
+                self.until('busy', lambda value: not value)
+
+    def test_plain_video_stop_uses_the_route(self):
+        self.start()
+        self.worker.submit('video')
+        self.until('play', lambda value: value == (True, None))
+        self.worker.stop_transfer()
+        self.until('status', lambda status: status == 'Video stopped.')
+        commands = self.replay.commands
+        self.assertEqual(commands.count('HTTP stop'), 1)
+        self.assertIn('LV RESUME', commands[commands.index('HTTP stop'):])
+
+    def test_stop_without_the_route_waits_for_the_play(self):
+        self.replay.stop_supported = False
+        self.start()
+        self.worker.submit('highlight', True)
+        self.until('update_start')
+        began = time.monotonic()
+        self.worker.stop_transfer()
+        self.until('status', lambda status: status == 'Stopping after this loop…')
+        self.until('status', lambda status: status == 'Highlight stopped. Fan screen resumed.')
+        # No route: the whole scripted play (3.25 s from its start) still runs.
+        self.assertGreater(time.monotonic() - began, 1.0)
+        self.assertEqual(self.replay.commands.count('HTTP stop'), 1)
 
 
 if __name__ == '__main__':

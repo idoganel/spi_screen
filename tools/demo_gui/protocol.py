@@ -1,10 +1,12 @@
 """Console record routing and telemetry calculations."""
 
+from collections import deque
 from dataclasses import dataclass
 from ipaddress import IPv4Address
 import re
 
 from benchrun import Board, ERRORS, fields
+from siv_pack import read_container
 import wifi
 
 
@@ -164,6 +166,44 @@ def wifi_address(line):
     if line.startswith('WIFI UP '):
         return str(IPv4Address(fields(line, 'WIFI UP ', ('ip',))['ip']))
     return ''
+
+
+def wifi_status(line):
+    """`WIFI UP ...` / `WIFI DOWN ...` as numbers. Zero RSSI and channel (the board's "no link") become None."""
+    for prefix, up in (('WIFI UP ', True), ('WIFI DOWN ', False)):
+        if line.startswith(prefix):
+            row = fields(line, prefix)
+            number = {key: row[key] if type(row.get(key)) is int and row[key] else None
+                      for key in ('rssi', 'channel')}
+            uptime = row.get('uptime_ms')
+            return dict(up=up, ip=str(row.get('ip', '')) if up else '', **number,
+                        uptime_ms=uptime if up and type(uptime) is int else None)
+    return {}
+
+
+class RpmFilter:
+    """Median of the last three fan readings, so one bad tach sample cannot spike the chart.
+
+    With fewer than three samples the lower median is used: a lone outlier after a good reading stays hidden."""
+
+    def __init__(self, size=3):
+        self.samples = deque(maxlen=size)
+
+    def push(self, rpm):
+        self.samples.append(rpm)
+        return sorted(self.samples)[(len(self.samples) - 1) // 2]
+
+    def clear(self):
+        self.samples.clear()
+
+
+def update_version(path):
+    """Version from the SIV container header ("0.3.0.0"), or '' if the file is missing or not a container."""
+    try:
+        with path.open('rb') as stream:
+            return '.'.join(map(str, read_container(stream).version))
+    except (OSError, ValueError):
+        return ''
 
 
 def clip_info(lines, clip):

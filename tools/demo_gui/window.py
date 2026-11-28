@@ -16,8 +16,8 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBo
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
     QSizePolicy, QSlider, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .protocol import CPU_GROUPS, running_slot
-from .settings import save, validate
+from .protocol import CPU_GROUPS, RpmFilter, running_slot, update_version
+from .settings import file_path, save, validate
 from .workers import BoardWorker
 
 
@@ -28,6 +28,33 @@ FAMILIES = ('Segoe UI', 'Segoe UI Variable', 'Arial')
 WIFI_CREDENTIAL_COMMAND = re.compile(r'^\s*WIFI\s+(?:JOIN|SAVE)\b', re.IGNORECASE)
 # The layout is designed for 1280x720 and every size below scales with the window.
 BASE_WIDTH, BASE_HEIGHT, ENGINEERING_HEIGHT = 1280, 720, 190
+INSTALL_STEPS = ('Download', 'Authenticate', 'Write', 'Reboot', 'Trial', 'Accepted')
+VERIFY_STEPS = ('Download', 'Authenticate')
+# Network card: state word and pill colour for each link state the worker reports.
+LINK_STATES = {'connected': ('Connected', 'ok'), 'connecting': ('Connecting…', 'warn'),
+               'lost': ('Lost', 'bad'), 'offline': ('Offline', 'idle')}
+
+
+def uptime_text(ms):
+    seconds = int(ms // 1000)
+    if seconds < 60:
+        return f'{seconds} s'
+    if seconds < 3600:
+        return f'{seconds // 60} min {seconds % 60:02d} s'
+    if seconds < 86400:
+        return f'{seconds // 3600} h {seconds % 3600 // 60:02d} min'
+    return f'{seconds // 86400} d {seconds % 86400 // 3600} h'
+
+
+def bytes_text(count):
+    if count < 1000:
+        return f'{count} B'
+    return f'{count / 1000:.0f} KB' if count < 1_000_000 else f'{count / 1e6:.1f} MB'
+
+
+def signal_bars(rssi):
+    """0-4 bars from RSSI in dBm."""
+    return 0 if rssi is None else sum(rssi >= limit for limit in (-85, -75, -65, -55))
 
 THEME = Template("""
 QWidget { background: $bg; color: $text; font-family: "Segoe UI", "Segoe UI Variable", sans-serif;
@@ -55,6 +82,7 @@ QLabel[badgetext="true"] { color: $amber; font-size: $p12; font-weight: 700; }
 QLabel[result="true"] { font-size: $p21; font-weight: 600; }
 QLabel[status="true"] { color: $muted; font-size: $p14; }
 QLabel[group="true"] { color: $muted; font-size: $p13; }
+QLabel[fact="true"] { font-weight: 600; }
 QPushButton, QComboBox, QLineEdit {
     background: #233a4b; border: 1px solid #44596b; border-radius: $p8; padding: $p6 $p14;
     min-height: $p22; font-weight: 600;
@@ -356,16 +384,25 @@ class Stepper(QWidget):
         self.states = list(states)
         self.update()
 
+    def set_names(self, names):
+        """Install shows the whole path to an accepted image; verify-only just download and authenticate."""
+        if tuple(names) != tuple(self.names):
+            self.names = tuple(names)
+            self.states = ['pending'] * len(self.names)
+            self.update()
+
     def paintEvent(self, _):
         unit, count = self.unit, len(self.names)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         radius, cy = 10 * unit, 12 * unit
-        width = self.width() / count
+        # A short strip would stretch its steps across the card, so cap the cell and centre the group.
+        width = min(self.width() / count, 190 * unit)
+        left = (self.width() - width * count) / 2
         font = QFont(self.font())
         font.setPixelSize(max(9, round(14 * unit)))
         for i, (name, state) in enumerate(zip(self.names, self.states)):
-            cx = (i + 0.5) * width
+            cx = left + (i + 0.5) * width
             if i:
                 lit = self.states[i - 1] == 'done'
                 p.setPen(QPen(QColor(TEAL if lit else '#2f4455'), 3 * unit, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
@@ -400,6 +437,60 @@ class Stepper(QWidget):
                        Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, name)
 
 
+class SignalBars(QWidget):
+    """Four rising bars for the Wi-Fi signal: teal when strong, amber when weak, dim when there is no link."""
+
+    def __init__(self):
+        super().__init__()
+        self.bars, self.unit = 0, 1.0
+        self.setFixedSize(22, 16)
+
+    def set_scale(self, scale):
+        self.unit = scale
+        self.setFixedSize(round(22 * scale), round(16 * scale))
+        self.update()
+
+    def set_bars(self, bars):
+        self.bars = bars
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        width, gap = 4 * self.unit, 1.6 * self.unit
+        lit = AMBER if 0 < self.bars <= 2 else TEAL
+        for i in range(4):
+            height = (0.35 + 0.65 * i / 3) * self.height()
+            p.setBrush(QColor(lit if i < self.bars else '#34495b'))
+            p.drawRoundedRect(QRectF(i * (width + gap), self.height() - height, width, height), 1.2 * self.unit, 1.2 * self.unit)
+
+
+class Elided(QLabel):
+    """One-line text that shortens with an ellipsis instead of forcing the card wider (the full text is the tooltip)."""
+
+    def __init__(self, role=None):
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        if role:
+            self.setProperty(role, True)
+        self.full = ''
+
+    def set_full(self, text):
+        self.full = text
+        self.setToolTip(text if len(text) > 12 else '')
+        self.fit()
+
+    def fit(self):
+        self.setText(self.fontMetrics().elidedText(self.full, Qt.TextElideMode.ElideRight, max(0, self.contentsRect().width())))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
+
+
+
 class ComboBox(QComboBox):
     """The stylesheet removes Qt's arrow, so draw a chevron in the drop-down area."""
 
@@ -426,7 +517,7 @@ class Tabs(QTabWidget):
 class Pill(QFrame):
     """A rounded status chip: a coloured dot and a short text."""
 
-    COLORS = {'ok': TEAL, 'warn': AMBER, 'idle': DIM}
+    COLORS = {'ok': TEAL, 'warn': AMBER, 'bad': RED, 'idle': DIM}
 
     def __init__(self, text, state='idle'):
         super().__init__()
@@ -447,6 +538,8 @@ class Pill(QFrame):
 
     def restyle(self):
         size = max(6, round(10 * self.scale))
+        # The stylesheet radius is 16 px: a pill shorter than that would not round properly.
+        self.setMinimumHeight(round(34 * self.scale))
         self.dot.setFixedSize(size, size)
         self.dot.setStyleSheet(f'background: {self.COLORS[self.state]}; border-radius: {size // 2}px;')
 
@@ -469,6 +562,7 @@ class Metric(QFrame):
             self.setProperty('tile', True)
             layout.setContentsMargins(14, 8, 14, 8)
         head = QHBoxLayout()
+        head.setSpacing(10)
         head.addWidget(label(name, 'caption'))
         head.addStretch()
         head.addWidget(self.detail)
@@ -582,6 +676,11 @@ class Window(QMainWindow):
         self.drops = self.gaps = 0
         self.last_drag = -float('inf')
         self.stop_requested = False
+        self.net = {}
+        # (link up-time in ms, when it was read): the card keeps counting while the console is busy playing.
+        self.link_clock = None
+        self.rpm_filter = RpmFilter()
+        self.rpm_rows = deque(maxlen=40)
         self.build()
         self.apply_scale(1.0)
         self.refresh_controls()
@@ -649,7 +748,11 @@ class Window(QMainWindow):
         cards.addWidget(self.chip_card(), 27)
         cards.addWidget(self.fan_card(), 27)
         outer.addLayout(cards, 10)
-        outer.addWidget(self.update_card(), 7)
+        lower = QHBoxLayout()
+        lower.setSpacing(10)
+        lower.addWidget(self.update_card(), 63)
+        lower.addWidget(self.network_card(), 37)
+        outer.addLayout(lower, 8)
 
         self.engineering = self.engineering_panel()
         self.engineering.hide()
@@ -730,47 +833,94 @@ class Window(QMainWindow):
 
     def update_card(self):
         card, layout = panel('Firmware update', 'AES-SIV over Wi-Fi')
+        # Right of the title: what the running image is, then what it can do.
+        self.running = label('', 'muted')
+        self.capability = Pill('', 'idle')
+        self.capability.hide()
+        card.head.addWidget(self.running)
+        card.head.addWidget(self.capability)
         self.updates = ComboBox()
-        self.updates.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.updates.setMinimumContentsLength(11)
+        self.updates.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.updates.currentIndexChanged.connect(self.refresh_controls)
         self.verify = button('Verify', lambda: self.send_update('verify'))
         self.tampered = button('Send tampered file', self.send_tampered)
-        self.install = button('Install', lambda: self.send_update('install'))
+        self.install = button('Install', lambda: self.send_update('install'), 'primary')
         self.reboot = button('Reboot', lambda: self.request('reboot'))
         self.accept = button('Accept', lambda: self.request('accept'))
         self.rollback = button('Rollback', lambda: self.request('rollback'))
-        for item in (self.updates, self.verify, self.install, self.tampered,
-                     self.reboot, self.accept, self.rollback):
-            card.head.addWidget(item)
-
-        body = QHBoxLayout()
-        body.setSpacing(24)
-        left = QVBoxLayout()
-        left.setSpacing(6)
-        self.steps = Stepper(('Download', 'Authenticate', 'Write', 'Reboot', 'Trial', 'Accepted'))
-        left.addWidget(self.steps)
+        controls = QHBoxLayout()
+        controls.setSpacing(8)
+        for item in (self.updates, self.verify, self.install, self.tampered):
+            controls.addWidget(item)
+        controls.addStretch(1)
+        # The trial controls follow the install on the step strip below: reboot, trial, accepted.
+        for item in (self.reboot, self.accept, self.rollback):
+            controls.addWidget(item)
+        layout.addLayout(controls)
+        self.steps = Stepper(VERIFY_STEPS)
+        layout.addWidget(self.steps)
         self.progress = meter()
         self.progress.setProperty('thick', True)
-        left.addWidget(self.progress)
-        left.addStretch(1)
+        layout.addWidget(self.progress)
+        layout.addStretch(1)
         self.update_message = label('Ready to verify', 'result')
         self.update_message.setWordWrap(True)
-        left.addWidget(self.update_message)
-        left.addStretch(1)
-        body.addLayout(left, 3)
-        self.speed = Metric('Download speed', max(300, self.settings.rate * 1.2), inline=True)
+        layout.addWidget(self.update_message)
+        layout.addStretch(1)
+        return card
+
+    def network_card(self):
+        card, layout = panel('Network')
+        self.link = Pill('Offline', 'idle')
+        card.head.addWidget(self.link)
+        self.profile = ComboBox()
+        self.profile.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.profile.setMinimumContentsLength(8)
+        self.profile.setAccessibleName('Saved Wi-Fi network')
+        self.profile.hide()
+        self.reconnect = button('Reconnect', self.reconnect_clicked)
+        card.head.addWidget(self.profile)
+        card.head.addWidget(self.reconnect)
+
+        # Two columns of "caption  value" rows: compact, and every field stays readable from across a room.
+        facts = QGridLayout()
+        facts.setHorizontalSpacing(10)
+        facts.setVerticalSpacing(2)
+        self.ssid, self.ip = Elided('fact'), Elided('fact')
+        self.channel, self.link_up, self.sent = (Elided('fact') for _ in range(3))
+        self.rssi = Elided('fact')
+        self.bars = SignalBars()
+        signal = QHBoxLayout()
+        signal.setSpacing(6)
+        signal.addWidget(self.bars)
+        signal.addWidget(self.rssi, 1)
+        rows = ((('Network', self.ssid), ('Signal', signal)),
+                (('IP address', self.ip), ('Channel', self.channel)),
+                (('Link up', self.link_up), ('Sent', self.sent)))
+        for row, pair in enumerate(rows):
+            for column, (caption, value) in enumerate(pair):
+                facts.addWidget(label(caption, 'caption'), row, 3 * column)
+                if isinstance(value, QHBoxLayout):
+                    facts.addLayout(value, row, 3 * column + 1)
+                else:
+                    facts.addWidget(value, row, 3 * column + 1)
+        facts.setColumnStretch(1, 5)
+        facts.setColumnStretch(4, 4)
+        facts.setColumnMinimumWidth(2, 14)
+        layout.addLayout(facts)
+        self.speed = Metric('Upload speed', max(300, self.settings.rate * 1.2), big=False, inline=True)
         self.speed.show_text('—', 'KB/s')
-        body.addWidget(self.speed, 2)
-        layout.addLayout(body, 1)
+        # The card is at its minimum height on a 1280x720 screen; keep the chart readable there.
+        self.speed.chart.setMinimumHeight(64)
+        layout.addWidget(self.speed, 1)
         return card
 
     def engineering_panel(self):
         frame, layout = panel('Engineering')
         tabs = Tabs()
-        self.raw, self.cpu_text, self.bench, self.result_text = (QPlainTextEdit() for _ in range(4))
+        self.raw, self.cpu_text, self.bench, self.result_text, self.fan_text = (QPlainTextEdit() for _ in range(5))
         self.raw.setMaximumBlockCount(2000)
-        for widget, name in ((self.raw, 'Console'), (self.cpu_text, 'SYS CPU'),
+        for widget, name in ((self.raw, 'Console'), (self.cpu_text, 'SYS CPU'), (self.fan_text, 'Fan raw'),
                              (self.bench, 'BENCH INFO'), (self.result_text, 'Last result JSON')):
             widget.setReadOnly(True)
             widget.setMinimumHeight(64)
@@ -802,11 +952,14 @@ class Window(QMainWindow):
         for pill in self.findChildren(Pill):
             pill.scale = scale
             pill.restyle()
+        self.bars.set_scale(scale)
         self.steps.set_scale(scale)
         self.slider.setMinimumHeight(round(26 * scale))
         self.progress.setFixedHeight(max(8, round(14 * scale)))
         for bar, _ in self.groups.values():
             bar.setFixedHeight(max(6, round(8 * scale)))
+        for text in self.findChildren(Elided):
+            text.fit()
 
     def fit_scale(self):
         # The engineering panel needs room too, so the dashboard shrinks a little while it is open.
@@ -822,15 +975,39 @@ class Window(QMainWindow):
         self.worker = BoardWorker(self.settings, self.events.received.emit, self.replay)
         self.worker.start()
 
+    def update_labels(self):
+        """Each update shows its version, read from the SIV container header (blank if the file is not there yet)."""
+        labels = []
+        for item in self.settings.updates:
+            try:
+                version = update_version(file_path(item.path))
+            except ValueError:
+                version = ''
+            labels.append(f'{item.name} · {version}' if version else item.name)
+        return labels
+
+    def ota_mode(self):
+        """'install' or 'verify'. Prefer the board's own BENCH INFO ota= claim; older firmware is judged by
+        whether it answers with a running slot."""
+        ota = self.connection.get('ota', {})
+        return self.connection.get('ota_mode') or ('install' if running_slot(ota) or ota.get('supported') else 'verify')
+
     def refresh_controls(self, *_):
-        if not self.updates.count():
+        labels = self.update_labels()
+        if [self.updates.itemText(i) for i in range(self.updates.count())] != labels:
             with QSignalBlocker(self.updates):
-                for item in self.settings.updates:
-                    self.updates.addItem(item.name)
+                current = self.updates.currentIndex()
+                self.updates.clear()
+                self.updates.addItems(labels)
+                self.updates.setCurrentIndex(max(0, current))
         connected, ready = self.connection.get('board'), not (self.busy or self.closing or self.restarting)
         ip, product = self.connection.get('ip'), self.connection.get('product')
+        if self.net.get('state') in ('lost', 'connecting'):
+            # The address is stale until the board is back on the network: nothing that needs Wi-Fi can start.
+            ip = ''
         ota = self.connection.get('ota', {})
-        capable = bool(running_slot(ota) or ota.get('supported'))
+        capable = self.ota_mode() == 'install'
+        self.steps.set_names(INSTALL_STEPS if capable else VERIFY_STEPS)
         trial = bool(ota.get('trial'))
         staged = bool(ota.get('reboot_pending'))
         noaudio = self.connection.get('noaudio', True)
@@ -854,6 +1031,8 @@ class Window(QMainWindow):
         self.accept.setEnabled(bool(ip and ready and trial and ota.get('accept') and not staged))
         self.rollback.setEnabled(bool(ip and ready and trial and not staged))
         self.settings_button.setEnabled(ready)
+        self.reconnect.setEnabled(bool(connected and ready and self.net.get('profiles')))
+        self.profile.setEnabled(bool(ready))
         self.command.setEnabled(bool(connected))
 
     def set_fan(self, value):
@@ -876,7 +1055,7 @@ class Window(QMainWindow):
     def request(self, action, value=None):
         if self.worker and not self.busy:
             self.busy = True
-            self.stop_requested = action in ('highlight', 'verify', 'install')
+            self.stop_requested = action in ('highlight', 'video', 'verify', 'install')
             if action in ('highlight', 'video'):
                 self.summary.clear()
                 self.status.setText('Preparing the clip…')
@@ -887,7 +1066,14 @@ class Window(QMainWindow):
         self.worker.stop_transfer()
         self.stop_requested = False
         self.refresh_controls()
-        self.status.setText('Stopping the upload · waiting for video…' if self.playing else 'Stopping the upload…')
+        # The board's own answer follows: "Stopping…" if it ends the play at once, or
+        # "Stopping after this loop…" on firmware without POST /asset/stop.
+        self.status.setText('Stopping…')
+
+    def reconnect_clicked(self):
+        ssid = self.profile.currentText() if self.profile.isVisible() else None
+        self.request('reconnect', ssid)
+        self.status.setText('Reconnecting Wi-Fi…')
 
     def send_update(self, action):
         self.request(action, self.settings.updates[self.updates.currentIndex()])
@@ -939,8 +1125,6 @@ class Window(QMainWindow):
         if event == 'connection':
             self.connection = value
             self.board.set('Board online' if value['board'] else 'Board offline', 'ok' if value['board'] else 'warn')
-            ip = value['ip']
-            self.wifi.set(f'Wi-Fi {ip}' if ip else 'Wi-Fi offline', 'ok' if ip else 'warn')
             slot = running_slot(value['ota'])
             name = {1: 'A', 2: 'B'}.get(slot.get('slot'))
             version = slot.get('version') or value['version']
@@ -948,22 +1132,36 @@ class Window(QMainWindow):
                      *([f'Slot {name}'] if name else [])]
             self.version.set(' · '.join(known), 'idle')
             self.version.setVisible(bool(known))
+            running = [*([f'Running {version.removeprefix("v")}'] if version else []), *([f'slot {name}'] if name else [])]
+            self.running.setText(' · '.join(running))
+            self.show_capability(value.get('flash_mb', 0))
             with QSignalBlocker(self.demo):
                 self.demo.clear()
                 self.demo.addItems(value['demos'])
                 self.demo.setCurrentIndex(-1)
+            if not value['board']:
+                self.show_net(dict(self.net, state='offline', ip='', rssi=None, channel=None, uptime_ms=None))
+            self.show_link()
             self.refresh_controls()
+        elif event == 'net':
+            self.show_net(value)
         elif event == 'metrics':
             self.show_metrics(*value)
         elif event == 'fan':
-            rpm, duty = value
+            raw, duty = value
             if not self.slider.isSliderDown():
                 with QSignalBlocker(self.slider):
                     self.slider.setValue(duty)
             self.rpm.detail.setText(f'Target {duty}%')
+            # A single bad tach sample (twice the real speed) must not spike the chart: show the median of three.
+            rpm = self.rpm_filter.push(raw)
             self.rpm.set(f'{rpm:,}', rpm, duty * 49, unit='RPM')
+            self.rpm_rows.append(f'raw {raw:>6,} RPM   shown {rpm:>6,} RPM   duty {duty}%')
+            self.fan_text.setPlainText('\n'.join(reversed(self.rpm_rows)))
         elif event == 'play':
             self.playing, _ = value
+            # The fan is not read during a play, so the old samples are stale on both sides of it.
+            self.rpm_filter.clear()
             if self.playing:
                 self.drops = self.gaps = 0
                 self.rpm.detail.setText(f'Target {self.slider.value()}% · paused')
@@ -985,20 +1183,22 @@ class Window(QMainWindow):
         elif event == 'bench':
             self.bench.setPlainText(value)
         elif event == 'pack':
-            sent, total = value
+            sent, total, rate = value
             self.light(-1)
             self.progress.setValue(round(1000 * sent / total))
             self.set_message(f'Loading demo clip · {100 * sent / total:.0f}%')
+            self.show_speed(rate, sent == total)
         elif event == 'update_start':
             self.light(0)
             self.progress.setValue(0)
             self.speed.set('—', 0, unit='KB/s')
+            self.speed.detail.setText('')
             self.set_message('Starting installation…' if value else 'Starting verification…')
         elif event == 'progress':
             sent, total, rate = value
             self.light(1 if sent == total else 0)
             self.progress.setValue(round(1000 * sent / total))
-            self.speed.set(f'{rate:,.0f}', rate, unit='KB/s')
+            self.show_speed(rate, sent == total)
             eta = round((total - sent) / (rate * 1000)) if rate else None
             self.set_message('Waiting for board verdict…' if sent == total else
                              f'{100 * sent / total:.0f}%' + (f' · ETA {eta} s' if eta is not None else ''))
@@ -1008,6 +1208,63 @@ class Window(QMainWindow):
             self.light(5 if value == 'Accepted' else 4 if value.startswith('Trial') else 3,
                        complete=value == 'Accepted')
             self.set_message(value, ok=value == 'Accepted')
+
+    def show_speed(self, rate, done):
+        """Upload speed on the Network card: live during a transfer, then kept and labelled as the last one."""
+        self.speed.set(f'{rate:,.0f}', rate, unit='KB/s')
+        self.speed.detail.setText('last transfer' if done else 'live')
+
+    def show_capability(self, flash_mb):
+        """The chip next to the title: what the running image can do with an update."""
+        mode = self.ota_mode() if self.connection.get('board') else ''
+        text = {'install': 'Install enabled', 'verify': 'Verify only'}.get(mode, '')
+        if text and flash_mb:
+            text += f' · {flash_mb} MB flash'
+        self.capability.set(text, 'ok' if mode == 'install' else 'idle')
+        self.capability.setVisible(bool(text))
+
+    def show_link(self):
+        """Header pill: the board's Wi-Fi state, with the address when it is up."""
+        state, ip = self.net.get('state', 'offline'), self.connection.get('ip')
+        if state in ('lost', 'connecting'):
+            self.wifi.set(f'Wi-Fi {LINK_STATES[state][0].lower()}', LINK_STATES[state][1])
+        else:
+            self.wifi.set(f'Wi-Fi {ip}' if ip else 'Wi-Fi offline', 'ok' if ip else 'warn')
+
+    def show_net(self, net):
+        changed = (net.get('state'), net.get('profiles')) != (self.net.get('state'), self.net.get('profiles'))
+        self.net = net
+        state = net.get('state', 'offline')
+        self.link.set(*LINK_STATES[state])
+        up = state == 'connected'
+        dash = '—'
+        self.ssid.set_full(net.get('ssid') or dash)
+        self.ip.set_full(net.get('ip') or dash if up else dash)
+        rssi = net.get('rssi') if up else None
+        self.rssi.set_full(f'{rssi} dBm' if rssi is not None else dash)
+        self.bars.set_bars(signal_bars(rssi))
+        self.channel.set_full(str(net['channel']) if up and net.get('channel') else dash)
+        self.link_clock = (net['uptime_ms'], time.monotonic()) if up and net.get('uptime_ms') is not None else None
+        self.show_uptime()
+        self.sent.set_full(bytes_text(net.get('session_bytes', 0)))
+        profiles = tuple(net.get('profiles', ()))
+        if profiles != tuple(self.profile.itemText(i) for i in range(self.profile.count())):
+            with QSignalBlocker(self.profile):
+                chosen = self.profile.currentText()
+                self.profile.clear()
+                self.profile.addItems(profiles)
+                self.profile.setCurrentIndex(max(0, self.profile.findText(chosen or net.get('ssid', ''))))
+        self.profile.setVisible(len(profiles) > 1)
+        self.show_link()
+        if changed:
+            self.refresh_controls()
+
+    def show_uptime(self, now=None):
+        if self.link_clock is None:
+            self.link_up.set_full('—')
+        else:
+            ms, read_at = self.link_clock
+            self.link_up.set_full(uptime_text(ms + ((now or time.monotonic()) - read_at) * 1000))
 
     def show_metrics(self, sample, playing):
         fps = sample.fps(playing)
@@ -1040,6 +1297,8 @@ class Window(QMainWindow):
             self.set_message('Rejected: authentication failed (tag)', True)
         elif reason == 'cancelled':
             self.set_message('Upload stopped')
+            if not self.playing:
+                self.status.setText('Upload stopped.')
         else:
             self.light(1, True)
             self.set_message(f'Update failed ({reason})', True)
@@ -1066,6 +1325,7 @@ class Window(QMainWindow):
         now = time.monotonic()
         for metric in (self.fps, self.cpu, self.rpm, self.speed):
             metric.chart.refresh(now)
+        self.show_uptime(now)
         if self.worker and not self.worker.is_alive():
             self.worker = None
             if self.closing:

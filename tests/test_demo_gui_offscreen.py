@@ -21,8 +21,11 @@ except ModuleNotFoundError as error:
     print('GUI smoke test requires PySide6.')
     raise SystemExit(77) from None
 
+from tempfile import TemporaryDirectory
+
+import siv_pack
 from demo_gui.replay import Replay
-from demo_gui.settings import DEFAULT_PATH, ROOT, Settings
+from demo_gui.settings import DEFAULT_PATH, ROOT, Settings, Update
 from demo_gui.window import Window
 
 
@@ -34,15 +37,23 @@ class WindowTest(unittest.TestCase):
     def test_dashboard_fits_at_supported_sizes(self):
         window = Window(Settings(), DEFAULT_PATH, start=False)
         for size in ((1280, 720), (1366, 768), (1536, 864), (1920, 1080)):
-            for lite in (False, True):
-                with self.subTest(size=size, lite=lite):
+            # verify: product that only verifies (also today's firmware); lite: SIV lite image without BENCH INFO
+            # ota=; install: product image with ota=install (O1c).
+            for mode in ('verify', 'lite', 'install'):
+                lite, installs = mode == 'lite', mode != 'verify'
+                with self.subTest(size=size, mode=mode):
                     window.resize(*size)
                     window.show()
                     ota = dict(running_slot=2, trial=True, accept=True,
-                               slots=[dict(slot=2, version='0.2.0.0')]) if lite else {}
+                               slots=[dict(slot=2, version='0.2.0.0')]) if installs else {}
                     window.receive('connection', dict(board=True, ip='192.0.2.28',
                                    product=not lite, version='', ota=ota, noaudio=True,
+                                   ota_mode='' if lite else mode, flash_mb=0 if lite else 16,
                                    demos=() if lite else ('widgets', 'benchmark', 'stress', 'music')))
+                    # The longest realistic SSID (32 bytes) must be shortened, not clipped or push the card wider.
+                    window.receive('net', dict(state='connected', ssid='Tira-Guest-Network-With-A-Long-Name', ip='192.0.2.28',
+                                   rssi=-52, channel=6, uptime_ms=754000, session_bytes=4_259_000,
+                                   profiles=('Tira-Guest-Network-With-A-Long-Name', 'Lab')))
                     window.receive('summary', '150 KB/s · 30.0 fps · 0 dropped · audio OK')
                     window.receive('fan', (2450, 50))
                     window.show_result({'ok': True, 'kb_s': 150})
@@ -54,9 +65,14 @@ class WindowTest(unittest.TestCase):
                     scroll = window.centralWidget()
                     self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
                     self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
-                    self.assertEqual(window.version.isVisible(), lite)
+                    self.assertEqual(window.version.isVisible(), installs)
                     self.assertFalse(window.engineering.isVisible())
-                    self.assertEqual(window.install.isVisible(), lite)
+                    self.assertEqual(window.install.isVisible(), installs)
+                    self.assertEqual(len(window.steps.names), 6 if installs else 2)
+                    self.assertEqual(window.capability.text.text().split(' · ')[0],
+                                     'Install enabled' if installs else 'Verify only')
+                    self.assertTrue(window.profile.isVisible())
+                    self.assertTrue(window.link.isVisible() and window.reconnect.isEnabled())
                     for widget in window.findChildren(QWidget):
                         if widget.isVisible() and isinstance(widget, (QLabel, QPushButton, QComboBox)):
                             parent = widget.parentWidget()
@@ -76,6 +92,78 @@ class WindowTest(unittest.TestCase):
                     bottom = window.status.mapTo(window, window.status.rect().bottomLeft()).y()
                     self.assertLess(window.height() - bottom, 30)
         window.close()
+
+    def test_network_card_states_and_values(self):
+        window = Window(Settings(), DEFAULT_PATH, start=False)
+        window.resize(1280, 720)
+        window.show()
+        window.receive('connection', dict(board=True, ip='10.100.102.28', product=True, version='0.3.0.0',
+                                          ota={}, ota_mode='install', flash_mb=16, noaudio=True, demos=()))
+        net = dict(state='connected', ssid='Tira-Guest', profiles=('Tira-Guest',), ip='10.100.102.28',
+                   rssi=-52, channel=6, uptime_ms=754000, session_bytes=4_259_000)
+        window.receive('net', net)
+        self.app.processEvents()
+        texts = {widget: widget.text() for widget in (window.ssid, window.ip, window.rssi, window.channel,
+                                                      window.link_up, window.sent, window.link.text, window.wifi.text)}
+        self.assertEqual(list(texts.values()), ['Tira-Guest', '10.100.102.28', '-52 dBm', '6', '12 min 34 s', '4.3 MB',
+                                                'Connected', 'Wi-Fi 10.100.102.28'])
+        self.assertEqual((window.bars.bars, window.link.state, window.profile.isVisible()), (4, 'ok', False))
+        self.assertTrue(window.reconnect.isEnabled())
+        self.assertEqual((window.running.text(), window.capability.text.text()),
+                         ('Running 0.3.0.0', 'Install enabled · 16 MB flash'))
+        # The link drops: the card and the header both say so, and the numbers that no longer apply go blank.
+        window.receive('net', dict(net, state='lost', rssi=None, uptime_ms=None, ip=''))
+        self.assertEqual((window.link.text.text(), window.link.state, window.wifi.text.text(), window.wifi.state),
+                         ('Lost', 'bad', 'Wi-Fi lost', 'bad'))
+        self.assertEqual((window.ip.text(), window.rssi.text(), window.link_up.text(), window.bars.bars),
+                         ('—', '—', '—', 0))
+        # Nothing that needs the network can start until the board is back.
+        self.assertFalse(window.av.isEnabled() or window.verify.isEnabled())
+        window.receive('net', dict(net, state='connecting', rssi=None, uptime_ms=None, ip=''))
+        self.assertEqual((window.link.text.text(), window.wifi.text.text()), ('Connecting…', 'Wi-Fi connecting…'))
+        window.receive('net', net)
+        self.assertTrue(window.av.isEnabled() and window.verify.isEnabled())
+        # Throughput: live while sending, labelled once the transfer is done.
+        window.receive('progress', (45000, 150000, 148.0))
+        self.assertEqual((window.speed.value.text(), window.speed.detail.text()), ('148 KB/s', 'live'))
+        window.receive('progress', (150000, 150000, 150.0))
+        self.assertEqual(window.speed.detail.text(), 'last transfer')
+        # The board disappears: the card goes offline but keeps the session total.
+        window.receive('connection', dict(board=False, ip='', product=False, version='', ota={}, noaudio=True,
+                                          demos=(), ota_mode='', flash_mb=0))
+        self.assertEqual((window.link.text.text(), window.sent.text(), window.reconnect.isEnabled()),
+                         ('Offline', '4.3 MB', False))
+        window.close()
+
+    def test_fan_chart_plots_the_median_of_three(self):
+        window = Window(Settings(), DEFAULT_PATH, start=False)
+        for raw in (3037, 6065, 3037, 3040):
+            window.receive('fan', (raw, 56))
+        plotted = [values[0] for _, values in window.rpm.chart.samples]
+        self.assertEqual(plotted, [3037, 3037, 3037, 3040])
+        self.assertEqual(window.rpm.value.text(), '3,040 RPM')
+        # The raw readings stay visible in the Engineering panel only.
+        window.receive('fan', (3041, 56))
+        self.assertIn('raw  6,065 RPM   shown  3,037 RPM', window.fan_text.toPlainText())
+        # Stale samples from before a play must not vote after it.
+        window.receive('play', (True, None))
+        window.receive('play', (False, None))
+        window.receive('fan', (6000, 56))
+        self.assertEqual(window.rpm.chart.samples[-1][1][0], 6000)
+        window.close()
+
+    def test_update_list_shows_container_versions(self):
+        build = ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=build) as directory:
+            good = Path(directory) / 'good.siv'
+            good.write_bytes(siv_pack.make_header(100, 4096, (0, 4, 0, 0), bytes(16)) + bytes(16 + 100))
+            settings = Settings(updates=(Update('update 0.4', str(good.relative_to(ROOT)), False),
+                                         Update('tampered', 'build/not-there.siv', True)))
+            window = Window(settings, DEFAULT_PATH, start=False)
+            self.assertEqual([window.updates.itemText(i) for i in range(window.updates.count())],
+                             ['update 0.4 · 0.4.0.0', 'tampered'])
+            window.close()
 
     def test_engineering_panel_fits_on_a_full_hd_screen(self):
         window = Window(Settings(), DEFAULT_PATH, start=False)

@@ -41,12 +41,18 @@ class Replay:
         self.loaded = False
         self.joined = False
         self.lite = False
+        # '' is today's product (BENCH INFO without ota=), 'verify' and 'install' answer the O1c field.
+        self.bench = ''
+        # False behaves like firmware before PS1: POST /asset/stop is a 404.
+        self.stop_supported = True
         self.phase = 'initial'
         self.pending = ''
         self.duty = 0
+        self.current = None
 
     def port(self):
-        return ReplayPort(self)
+        self.current = ReplayPort(self)
+        return self.current
 
     def record(self, command):
         with self.lock:
@@ -55,10 +61,17 @@ class Replay:
     def json_reply(self, key):
         return json.loads(self.script[key][-1][1])
 
+    def stop(self, ip):
+        self.record('HTTP stop')
+        if not self.stop_supported:
+            return 404, {}
+        port = self.current
+        return 200, {'ok': True, 'playing': int(bool(port and port.interrupt()))}
+
     def control(self, ip, action):
         self.record('HTTP ' + action)
         if action == 'status':
-            if not self.lite:
+            if not (self.lite or self.bench == 'install'):
                 return 404, {}
             return 200, self.json_reply('HTTP status ' + self.phase)
         if action in ('accept', 'reject'):
@@ -101,6 +114,9 @@ class ReplayPort:
         self.next_stream = None
         self.elapsed = 0
         self.playing = False
+        self.silent = False
+        # The HTTP thread interrupts a play while the board thread reads, so both touch `output` under this.
+        self.lock = Lock()
 
     def __enter__(self):
         return self
@@ -108,13 +124,31 @@ class ReplayPort:
     def __exit__(self, *_):
         pass
 
+    def inject(self, line):
+        """An unsolicited UART line, such as a `WIFI LOST` notice."""
+        with self.lock:
+            self.output.append((time.monotonic(), line + '\r\n', False))
+
+    def interrupt(self):
+        """POST /asset/stop: end the running play with the transcript's `ASSET STOP` reply. True if one was running."""
+        with self.lock:
+            if not self.playing:
+                return False
+            replies = self.replay.script['ASSET STOP noaudio' if self.silent else 'ASSET STOP']
+            now = time.monotonic()
+            self.output.clear()
+            for offset, record in replies:
+                self.output.append((now + offset, record + '\r\n', False))
+            self.output.append((now + replies[-1][0], '> ', True))
+            return True
+
     def write(self, data):
         command = data.decode('ascii').strip()
         replay = self.replay
         replay.record('WIFI JOIN' if command.startswith('WIFI JOIN ') else command)
         key = command
-        if replay.lite and command == 'BENCH INFO':
-            key = 'BENCH INFO lite'
+        if command == 'BENCH INFO' and (replay.lite or replay.bench):
+            key = 'BENCH INFO ' + ('lite' if replay.lite else replay.bench)
         if command == 'WIFI STATUS':
             key += ' up' if replay.joined else ' down'
         if command.startswith('WIFI JOIN '):
@@ -139,24 +173,29 @@ class ReplayPort:
             self.playing = True
             clip = command.split()[2]
             mode = ' noaudio' if command.endswith(' noaudio') else ''
+            self.silent = bool(mode)
             count = '1' if command.split()[3] == '1' and not mode else '6'
             key = f'ASSET PLAY {clip} {count}{mode}'
         replies = replay.script.get(key, [(0, 'ERROR unknown command; HELP')])
         now = time.monotonic()
-        self.output.append((now, command + '\r\n', False))
-        # Replay replies use the same line endings and unterminated prompts as UART.
-        for offset, record in replies:
-            record = record.replace('{duty}', str(replay.duty)).replace('{rpm}', str(49 * replay.duty))
-            self.output.append((now + offset, record + '\r\n', False))
-        self.output.append((now + replies[-1][0], '> ', play))
+        with self.lock:
+            self.output.append((now, command + '\r\n', False))
+            # Replay replies use the same line endings and unterminated prompts as UART.
+            for offset, record in replies:
+                record = record.replace('{duty}', str(replay.duty)).replace('{rpm}', str(49 * replay.duty))
+                self.output.append((now + offset, record + '\r\n', False))
+            self.output.append((now + replies[-1][0], '> ', play))
         return len(data)
 
     def read(self, size):
         deadline = time.monotonic() + 0.025
         while not self.pending and time.monotonic() < deadline:
             now = time.monotonic()
-            if self.output and now >= self.output[0][0]:
-                _, item, play_end = self.output.popleft()
+            with self.lock:
+                due = self.output and now >= self.output[0][0]
+                item_row = self.output.popleft() if due else None
+            if item_row:
+                _, item, play_end = item_row
                 self.pending = item.encode('ascii')
                 if play_end:
                     self.playing = False

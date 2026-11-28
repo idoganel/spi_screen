@@ -1,6 +1,11 @@
 # Synthetic UART and HTTP records. Seconds before a record schedule its arrival.
 > BENCH INFO
 BENCH build=replay variant=product-siv spi_hz=40000000 hsm=polling prio=media-high lvgl_demos=widgets,benchmark,stress,music
+# O1c: BENCH INFO names what the running image can do. The first section above is today's firmware (no ota= field).
+> BENCH INFO install
+BENCH build=replay variant=product-siv spi_hz=40000000 hsm=polling prio=media-high version=0.3.0.0 ota=install flash_mb=16 lvgl_demos=widgets,benchmark,stress,music
+> BENCH INFO verify
+BENCH build=replay variant=product-siv spi_hz=40000000 hsm=polling prio=media-high version=0.3.0.0 ota=verify flash_mb=4 lvgl_demos=widgets,benchmark,stress,music
 > BENCH INFO lite
 ERROR unknown command; HELP
 > SYS VERSION
@@ -80,6 +85,13 @@ LV OK
 3.0|SYS t=3000 cpu_idle=69 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=90 underruns=0 i2s_running=0 idle_ticks=2070 over50=0
 3.25|ASSET PLAY v_real src=psram frames=97 achieved_fps=30.000 errors=0 over50=0
 3.25|ASSET OK
+# PS1: POST /asset/stop ends the play within a frame; the result line says interrupted=1.
+> ASSET STOP
+0.3|ASSET AV v_real frames=21 late=0 dropped=0 underruns=0 interrupted=1 error=0 over50=0 reason=stop
+0.3|ASSET OK
+> ASSET STOP noaudio
+0.3|ASSET PLAY v_real src=psram frames=21 achieved_fps=30.000 errors=0 over50=0 interrupted=1 reason=stop
+0.3|ASSET OK
 > HTTP pack
 0.1|2000000/4110000
 0.3|4110000/4110000

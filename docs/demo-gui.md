@@ -7,8 +7,9 @@ and pyserial. The window opens maximized. Close any serial terminal using COM17 
 python -B tools/demo_gui.py
 ```
 
-The header shows the board connection, Wi-Fi IP, and running version and
-slot when the firmware reports them. Press **F11** to toggle full screen.
+The header shows the board connection, Wi-Fi IP (or **Wi-Fi lost** and
+**Wi-Fi connecting…**), and running version and slot when the firmware
+reports them. Press **F11** to toggle full screen.
 
 The window is laid out for 1280x720 and fills any larger window (1366x768,
 1536x864, 1920x1080) by scaling text and stretching the cards and charts.
@@ -18,8 +19,9 @@ drawn by the panel itself (60 s window, y scale from zero, 30 fps sits on
 the top grid line), so only PySide6 and pyserial are needed. Text uses
 Segoe UI.
 
-Use **Engineering** to see the console, per-task CPU table, build info and
-last update result. **Copy log** copies the console text. The panel uses the
+Use **Engineering** to see the console, per-task CPU table, the raw fan
+readings, build info and last update result. **Copy log** copies the console
+text. The panel uses the
 saved credentials file for Wi-Fi and masks the password in the console.
 
 ## Settings
@@ -41,18 +43,35 @@ from the repository root.
 
 Put the files in place before connecting. Use the product image with
 `CC35_SIV_OTA=1`, FS1 and DEMO1 for both highlights and live fan controls.
-The lite SIV image is a separate run for install, trial, accept and rollback.
-It reports version and slot through `GET /ota/status`. Product firmware
-without that endpoint can show any version included in `BENCH INFO`.
+The update list shows each file's version, read from its SIV container
+header (for example **update 0.2 · 0.2.0.0**); a file that is not there
+yet shows its name only.
+
+## What the running image can do
+
+The firmware says it in `BENCH INFO` (`ota=verify|install`, `flash_mb=`, O1c).
+The panel shows it as a chip next to the **Firmware update** title, with
+the running version and slot ("Running 0.3.0.0 · slot A"):
+
+| Image | Chip | Buttons | Step strip |
+|---|---|---|---|
+| `ota=install` (product on the 16 MB flash, or the lite image) | **Install enabled** · 16 MB flash | Verify, Install, Send tampered file, Reboot, Accept, Rollback | Download, Authenticate, Write, Reboot, Trial, Accepted |
+| `ota=verify` (product on the 4 MB flash) | **Verify only** · 4 MB flash | Verify, Send tampered file | Download, Authenticate |
+| no `ota=` field (older firmware) | by detection: **Install enabled** if `GET /ota/status` reports a running slot (lite), otherwise **Verify only** | as above | as above |
+
+Install, trial, accept and rollback are the same on the lite and the
+product image: the panel reconnects over UART across the reboots, rejoins
+Wi-Fi, shows the trial version and slot and asks for accept or rollback.
 
 ## Controls
 
 | Control | Board commands |
 |---|---|
 | Connect automatically | `BENCH INFO` (`SYS VERSION` on lite), `WIFI STATUS`, and if needed `WIFI LEAVE` and `WIFI JOIN` via the Wi-Fi helper. Reads `GET /ota/status` when Wi-Fi comes up |
+| **Reconnect** (Network card) | `WIFI LEAVE`, then `WIFI JOIN` with the saved profile. With several profiles in the credentials file a chooser appears next to it and the chosen one is tried first |
 | **Video + audio + update** | `ASSET LIST`. If the clip or audio entry is missing, upload the pack to `POST /pack`, select it with `ASSET SRC psram` and list again. Send `SYS RESET`, `SYS LOG 500`, `LV PAUSE`, and `ASSET PLAY <clip> <loops>`. Start `POST /ota/verify` about one second after the first observed video frames. Send `LV RESUME` when play ends |
 | **Video + update** | Same sequence with `ASSET PLAY <clip> <loops> noaudio`. Firmware that rejects silent playback causes the button to be disabled for that connection |
-| **Stop** | Cancels the active SIV request. Playback finishes at the scheduled end and the panel sends `LV RESUME` |
+| **Stop** | Cancels the active SIV request and calls `POST /asset/stop` (PS1). The play ends within about a second, the result line says `interrupted=1`, and the panel sends `LV RESUME`. If the route answers 404 (older firmware), the status line says "Stopping after this loop…" and playback finishes at its scheduled end. Works for both highlights and the plain **Video** button |
 | **Fan screen** | `LV RESUME`, `LV SCENE fan`, `LV DEMO live` |
 | **Video** | Loads the clip if needed, then sends `LV PAUSE`, `ASSET PLAY <clip> 1` and `LV RESUME` |
 | **LVGL demo** | `LV SCENE <name>`. The list comes from `lvgl_demos=` in `BENCH INFO` |
@@ -64,10 +83,20 @@ without that endpoint can show any version included in `BENCH INFO`.
 The Display and Chip cards use 500 ms telemetry. A dropped frame is a
 video presentation gap over 50 ms. The Fan card uses `FAN STATUS` at 4 Hz
 while the console is free. Its dashed line shows the target at 4,900 RPM
-per 100%. Playback blocks console commands, so the fan reading pauses and
-queued commands run when the console returns. Download speed during
-transfer is estimated from PC-side bytes sent. The final speed comes from
-the board's result.
+per 100%. The number and chart show the median of the last three readings,
+so one bad tach sample cannot spike them; the raw readings are in
+**Engineering**, tab **Fan raw**. Playback blocks console commands, so the
+fan reading pauses and queued commands run when the console returns.
+
+## Network card
+
+| Field | Source |
+|---|---|
+| State pill: **Connected**, **Connecting…**, **Lost**, **Offline** | `WIFI STATUS`, a `WIFI LOST` notice, and the panel's own join attempts. **Lost** also turns the header Wi-Fi pill red and disables everything that needs the network until the board rejoins (the panel rejoins by itself, or use **Reconnect**) |
+| Network | The saved profile's name from the credentials file (the password is never read into the display or logged). With a board that was already joined and several profiles, it shows the first |
+| IP address, signal bars and dBm, channel, link up-time | `WIFI STATUS`, polled every 2 s while the console is free. While a play holds the console the last values stay on screen and the up-time keeps counting |
+| Upload speed | PC-side bytes sent, about every 0.25 s, during pack and update transfers: **live** while sending, then **last transfer** |
+| Sent | PC-side total of all pack and update bytes this session |
 
 ## Five-minute demo
 
@@ -75,7 +104,7 @@ the board's result.
    by side. Start **Video + audio + update**. The first run may show pack
    loading before the clip starts.
 2. **0:30–1:30** — Follow the frame rate, dropped frames, audio and CPU
-   while download speed appears. Let playback finish to show the summary.
+   while the upload speed appears on the Network card. Let playback finish to show the summary.
    On a clean replay the summary is **150 KB/s · 30.0 fps · 0 dropped · audio OK**.
 3. **1:30–2:30** — Run **Video + update**. Compare the CPU chart and show
    **audio off** in the second summary.
@@ -84,7 +113,8 @@ the board's result.
    is available.
 5. **3:30–5:00** — Click **Verify**, then **Send tampered file**. Show
    **Authentication passed** followed by the red **Rejected:
-   authentication failed (tag)** verdict. For a separate lite-image run,
+   authentication failed (tag)** verdict. On an image that shows
+   **Install enabled** (the product on the 16 MB flash, or the lite image),
    click **Install**, **Reboot**, wait for **Trial**, then **Accept** or
    **Rollback**. Check the slot and version after reconnecting.
 
@@ -96,9 +126,11 @@ python -B tools/demo_gui.py --replay tests/fixtures/demo_gui/showcase.log
 
 Replay supplies synthetic UART records, asset pack progress and OTA
 results. Both highlights, standalone verification and tamper rejection
-are available without the board or demo files. The automated replay test
-also exercises the lite installation and reboot state sequence.
+are available without the board or demo files. The automated replay tests
+also exercise the lite and the product (`ota=install`) installation and
+reboot state sequences, `WIFI LOST` and reconnect, and Stop through the
+route and through the 404 fallback.
 The sample uses `> COMMAND` headers and optional `seconds|record` prefixes
 for timed replies. Its `HTTP` sections contain byte counts and result JSON.
 The offscreen test exercises both buttons and the dashboard layout
-through Qt. CTest reports it as skipped if its Python cannot import PySide6.
+(verify-only, lite and product install, at four window sizes) through Qt. CTest reports it as skipped if its Python cannot import PySide6.

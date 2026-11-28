@@ -74,6 +74,11 @@ def play(address, entry, loops=1):
     return request(address, 'POST', '/play?' + urlencode({'id': entry, 'loops': loops}))
 
 
+def stop(address, timeout=5):
+    """End a running ASSET PLAY: {"ok":true,"playing":0|1}. Older firmware answers HTTP 404 (RuntimeError)."""
+    return request(address, 'POST', '/asset/stop', timeout=timeout)
+
+
 def selftest():
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import tempfile

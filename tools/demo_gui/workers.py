@@ -15,8 +15,13 @@ import siv_push
 import wifi
 
 from .protocol import (Console, Rejected, Telemetry, clip_info, cpu_groups,
-                       demos, fan_status, running_slot, wifi_address)
+                       demos, fan_status, running_slot, wifi_address, wifi_status)
 from .settings import file_path
+
+# Console poll for the Network card; WIFI STATUS is cheap but the console is shared with playback.
+WIFI_POLL_SECONDS = 2
+# POST /asset/stop is dropped if the board has not started the play yet, so ask again for a while.
+STOP_TRIES, STOP_RETRY_SECONDS = 12, 0.25
 
 
 class Cancel:
@@ -55,6 +60,18 @@ class Http:
 
     def pack(self, ip, path, progress):
         return packpush.push(ip, path, progress=progress)
+
+    def stop(self, ip):
+        """(HTTP status, JSON). 404 means firmware without POST /asset/stop (before PS1)."""
+        try:
+            return 200, packpush.stop(ip)
+        except RuntimeError as error:
+            if str(error).startswith('HTTP 404'):
+                return 404, {}
+            raise
+        except ValueError:
+            # A 404 page that is not JSON also lands here.
+            return 404, {}
 
     def update(self, ip, update, rate, progress, install, cancel):
         if cancel.event.is_set():
@@ -100,6 +117,15 @@ class BoardWorker(Thread):
         self.ip = ''
         self.info = {}
         self.ota = {}
+        # BENCH INFO `ota=verify|install` and `flash_mb=` (O1c). Empty on older firmware.
+        self.ota_mode = ''
+        self.flash_mb = 0
+        self.net = dict(state='offline', ssid='', profiles=(), ip='', rssi=None, channel=None,
+                        uptime_ms=None, session_bytes=0)
+        self.link_was_up = False
+        self.joining = False
+        self.play_active = False
+        self.stop_sent = False
         # The board also prints its update verdict on the UART ("OTA DATA verify {json}").
         # It is the fallback when the board rejects early and resets the TCP connection
         # before the HTTP reply reaches the PC (seen on a tampered file, 2026-11-28).
@@ -118,7 +144,7 @@ class BoardWorker(Thread):
         self.fan_pending = None
 
     def submit(self, action, value=None):
-        if action in ('highlight', 'verify', 'install'):
+        if action in ('highlight', 'video', 'verify', 'install'):
             self.stop_requested.clear()
         self.jobs.put((action, value))
 
@@ -134,16 +160,44 @@ class BoardWorker(Thread):
         self.quit.set()
 
     def tick(self):
-        if self.cancel and self.stop_requested.is_set() and not self.cancel.event.is_set():
+        if not self.stop_requested.is_set():
+            return
+        if self.cancel and not self.cancel.event.is_set():
             self.cancel.stop()
+        if self.play_active and not self.stop_sent:
+            self.stop_sent = True
+            self.network.submit(self.stop_play)
+
+    def stop_play(self):
+        """Runs on the HTTP queue, after the cancelled upload has released the board's HTTP server."""
+        for _ in range(STOP_TRIES):
+            if not self.play_active:
+                return
+            try:
+                code, result = self.http.stop(self.ip) if self.ip else (404, {})
+            except (OSError, ValueError, RuntimeError, HTTPException):
+                break
+            if code == 200 and result.get('playing'):
+                self.emit('status', 'Stopping…')
+                return
+            if code != 200:
+                break
+            time.sleep(STOP_RETRY_SECONDS)
+        # No stop route (older firmware) or no answer: the play can only run to its end.
+        if self.play_active:
+            self.emit('status', 'Stopping after this loop…')
 
     def receive(self, kind, value):
-        if kind == 'log' and isinstance(value, str) and value.startswith('OTA DATA ') and '{' in value:
-            try:
-                self.ota_notice = json.loads(value[value.index('{'):])
-                self.ota_notice_seen.set()
-            except ValueError:
-                pass
+        if kind == 'log' and isinstance(value, str):
+            if value.startswith('OTA DATA ') and '{' in value:
+                try:
+                    self.ota_notice = json.loads(value[value.index('{'):])
+                    self.ota_notice_seen.set()
+                except ValueError:
+                    pass
+            elif value.startswith('WIFI LOST') and not self.joining:
+                self.emit_net(state='lost', rssi=None, uptime_ms=None)
+                self.next_wifi = 0
         if kind != 'sys':
             self.emit(kind, value)
             return
@@ -157,14 +211,34 @@ class BoardWorker(Thread):
     def command(self, command, prefix='LV OK', timeout=5):
         return self.console.command(command, prefix, timeout)
 
+    def emit_net(self, **changes):
+        """The Network card's data; each event carries the whole picture (SSID and profile names only, no secrets)."""
+        self.net.update(changes)
+        self.emit('net', dict(self.net))
+
     def check_link(self):
         line, _ = self.command('WIFI STATUS', ('WIFI UP ', 'WIFI DOWN '))
+        status = wifi_status(line)
+        if status.get('up'):
+            self.link_was_up = True
+            profiles = self.net['profiles']
+            self.emit_net(state='connected', ip=status['ip'], rssi=status['rssi'], channel=status['channel'],
+                          uptime_ms=status['uptime_ms'], ssid=self.net['ssid'] or (profiles[0] if profiles else ''))
+        elif status:
+            # A board that never joined is "offline"; one that had a link and lost it is "lost".
+            self.emit_net(state='lost' if self.link_was_up else 'offline', ip='', rssi=None,
+                          channel=None, uptime_ms=None)
         return wifi_address(line)
 
     def snapshot(self, connected=True):
+        # `ota_mode` is the board's own claim (BENCH INFO ota=). Older firmware doesn't say, so fall back to
+        # what the image has shown it can do: a running-slot status (lite SIV) means install.
+        mode = self.ota_mode or ('install' if running_slot(self.ota) or self.ota.get('supported')
+                                 else 'verify' if self.product else '')
         self.emit('connection', dict(board=connected, ip=self.ip if connected else '',
                   product=connected and self.product, demos=demos(self.info) if connected else (),
                   version=self.version if connected else '', ota=self.ota if connected else {},
+                  ota_mode=mode if connected else '', flash_mb=self.flash_mb if connected else 0,
                   noaudio=self.noaudio))
 
     def wait(self, future):
@@ -187,7 +261,7 @@ class BoardWorker(Thread):
                     self.ota = result
             except (OSError, ValueError, RuntimeError, HTTPException):
                 pass
-        if not self.ota and self.info.get('variant') == 'lite-siv':
+        if not self.ota and (self.info.get('variant') == 'lite-siv' or self.ota_mode == 'install'):
             # The advertised firmware is capable even if status is temporarily
             # unavailable. Trial controls still require a validated status.
             self.ota = {'supported': True}
@@ -196,12 +270,21 @@ class BoardWorker(Thread):
     def connect(self, port, networks):
         self.console = Console(port, self.receive, self.tick, networks)
         self.info, self.ota, self.version, self.ip = {}, {}, '', ''
+        self.ota_mode, self.flash_mb = '', 0
         self.telemetry.reset()
         self.noaudio = True
+        self.link_was_up = False
+        profiles = tuple(item.ssid for item in (self.replay.networks if self.replay else networks))
+        self.emit_net(state='offline', ssid=profiles[0] if profiles else '', profiles=profiles,
+                      ip='', rssi=None, channel=None, uptime_ms=None)
         try:
             line, _ = self.command('BENCH INFO', 'BENCH build=')
             self.info = fields(line, 'BENCH ')
             self.version = str(self.info.get('version', ''))
+            mode = str(self.info.get('ota', '')).lower()
+            self.ota_mode = mode if mode in ('verify', 'install') else ''
+            flash = self.info.get('flash_mb')
+            self.flash_mb = flash if type(flash) is int and flash > 0 else 0
             self.emit('bench', line)
             self.product = not str(self.info.get('variant', '')).startswith('lite')
         except Rejected:
@@ -224,19 +307,38 @@ class BoardWorker(Thread):
             # Some product builds omit Wi-Fi.
             self.ip = ''
         self.refresh_status()
-        self.next_wifi = time.monotonic() + 3
+        self.next_wifi = time.monotonic() + WIFI_POLL_SECONDS
         if self.pending_reboot:
             self.finish_reboot()
         else:
             self.emit('status', 'Ready' if self.ip else 'Board connected · Wi-Fi offline')
 
-    def join_wifi(self, networks):
+    def join_wifi(self, networks, first=None):
+        """Try the saved profiles, `first` (or the one that worked last) before the others."""
         if self.replay:
             networks = self.replay.networks
-        if wifi.join(self.console.port, networks, exchange_command=self.console.wifi_exchange,
-                     report=lambda line: None):
-            return self.check_link()
+        first = first or self.net['ssid']
+        self.joining = True
+        self.emit_net(state='connecting', rssi=None, uptime_ms=None)
+        try:
+            # One profile per call so we know which SSID the link belongs to.
+            for network in sorted(networks, key=lambda item: item.ssid != first):
+                if wifi.join(self.console.port, [network], exchange_command=self.console.wifi_exchange,
+                             report=lambda line: None):
+                    self.emit_net(ssid=network.ssid)
+                    return self.check_link()
+        finally:
+            self.joining = False
+        self.emit_net(state='lost' if self.link_was_up else 'offline')
         return ''
+
+    def reconnect(self, ssid):
+        if not (self.console.networks or self.replay):
+            raise Rejected('No saved Wi-Fi network. Add a credentials file in Settings.')
+        self.emit('status', 'Reconnecting Wi-Fi…')
+        self.ip = self.join_wifi(self.console.networks, ssid)
+        self.refresh_status()
+        self.emit('status', 'Wi-Fi connected' if self.ip else 'Wi-Fi did not connect')
 
     def connect_forever(self):
         while not self.quit.is_set():
@@ -286,7 +388,7 @@ class BoardWorker(Thread):
         if self.product and now >= self.next_cpu:
             self.read_cpu()
         if now >= self.next_wifi:
-            self.next_wifi = now + 3
+            self.next_wifi = now + WIFI_POLL_SECONDS
             try:
                 ip = self.check_link()
             except Rejected:
@@ -342,6 +444,8 @@ class BoardWorker(Thread):
                 self.command('LV SCENE ' + value)
         elif action == 'raw':
             self.command(value, None, 120)
+        elif action == 'reconnect':
+            self.reconnect(value)
         elif action in ('verify', 'install'):
             self.cancel = Cancel()
             try:
@@ -367,7 +471,7 @@ class BoardWorker(Thread):
         self.emit('status', 'Loading the demo clip…')
         try:
             self.wait(self.network.submit(self.http.pack, self.ip, file_path(self.settings.pack),
-                     lambda sent, total: self.emit('pack', (sent, total))))
+                                          self.meter('pack')))
         except (OSError, ValueError, RuntimeError, HTTPException):
             raise Rejected('Could not load the demo clip. Check the configured pack and Wi-Fi.') from None
         self.command('ASSET SRC psram', 'ASSET OK')
@@ -380,22 +484,31 @@ class BoardWorker(Thread):
     def start_update(self, update, install=False):
         return self.network.submit(self.transfer, self.ip, update, install, self.cancel)
 
-    def transfer(self, ip, update, install, cancel):
-        self.emit('update_start', install)
+    def meter(self, event):
+        """Progress callback for one transfer: emits `event` with (sent, total, KB/s) about every 0.25 s and
+        adds the bytes to the session total shown on the Network card."""
         began = last = time.monotonic()
-        last_sent = 0
+        last_sent = counted = 0
 
         def progress(sent, total):
-            nonlocal last, last_sent
+            nonlocal last, last_sent, counted
+            self.net['session_bytes'] += sent - counted
+            counted = sent
             now = time.monotonic()
             elapsed = now - last
             if elapsed >= 0.25 or sent == total:
                 rate = (sent - last_sent) / max(elapsed, 0.001) / 1000
                 if elapsed < 0.25:
                     rate = sent / max(now - began, 0.001) / 1000
-                self.emit('progress', (sent, total, rate))
+                self.emit(event, (sent, total, rate))
+                self.emit_net()
                 last, last_sent = now, sent
 
+        return progress
+
+    def transfer(self, ip, update, install, cancel):
+        self.emit('update_start', install)
+        progress = self.meter('progress')
         self.ota_notice = None
         self.ota_notice_seen.clear()
         try:
@@ -454,8 +567,8 @@ class BoardWorker(Thread):
                 if needed > 1000:
                     raise Rejected('The update needs a higher rate cap to fit during playback.')
                 loops = max(loops, needed)
-            if self.cancel and self.cancel.event.is_set():
-                self.emit('status', 'Highlight stopped.')
+            if self.stop_requested.is_set():
+                self.emit('status', 'Highlight stopped.' if is_highlight else 'Video stopped.')
                 return
             if is_highlight:
                 self.command('SYS RESET', 'SYS RESET OK')
@@ -469,12 +582,16 @@ class BoardWorker(Thread):
             self.emit('status', 'Playing video…')
             argument = ' noaudio' if highlight is False else ''
             waiting_for_play = True
+            self.stop_sent = False
+            self.play_active = True
             try:
                 ack, lines = self.command(f'ASSET PLAY {self.settings.clip} {loops}{argument}',
                                           ('ASSET OK', 'ASSET ERROR'), seconds_per_loop * loops * 2 + 15)
             except Rejected:
                 waiting_for_play = False
                 raise
+            finally:
+                self.play_active = False
             waiting_for_play = False
             self.play_sample = None
             self.playing = False
@@ -482,7 +599,10 @@ class BoardWorker(Thread):
             paused = self.resume_needed = False
             self.emit('play', (False, highlight))
             result_line = next((line for line in lines if line.startswith(('ASSET AV ', 'ASSET PLAY '))), '')
-            if ack.startswith('ASSET ERROR') or (highlight is False and result_line.startswith('ASSET AV ')):
+            # PS1: a play ended by POST /asset/stop reports interrupted=1 (and may answer ASSET ERROR).
+            stopped = self.stop_requested.is_set() and 'interrupted=1' in result_line
+            if not stopped and (ack.startswith('ASSET ERROR')
+                                or (highlight is False and result_line.startswith('ASSET AV '))):
                 unsupported = (first_frame_at is None and 'invalid command' in ack
                                or result_line.startswith('ASSET AV '))
                 if highlight is False and unsupported:
@@ -492,7 +612,7 @@ class BoardWorker(Thread):
                 raise Rejected('Video playback failed.')
             if is_highlight:
                 result = self.wait(pending) if pending else {}
-                if self.cancel.event.is_set():
+                if self.cancel.event.is_set() or stopped:
                     self.emit('status', 'Highlight stopped. Fan screen resumed.')
                 elif not result.get('ok'):
                     self.emit('status', 'Update failed.' if pending else 'Video ended before the update started.')
@@ -512,7 +632,7 @@ class BoardWorker(Thread):
                     self.emit('summary', message)
                     self.emit('status', 'Highlight complete. Fan screen resumed.')
             else:
-                self.emit('status', 'Video complete.')
+                self.emit('status', 'Video stopped.' if stopped else 'Video complete.')
         finally:
             self.play_sample = None
             self.playing = False
