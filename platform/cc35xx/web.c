@@ -234,6 +234,12 @@ static void web_client(int socket)
             if (request.route != ASSET_HTTP_PACK) {
                 if (consumed != (size_t)count) { web_error(socket, 400, "unexpected body"); return; }
                 if (request.route == ASSET_HTTP_STATUS) { web_status(socket); }
+#if CC35_PLAY_STOP
+                else if (request.route == ASSET_HTTP_STOP) {
+                    web_reply(socket, 200, asset_service_stop() ? "{\"ok\":true,\"playing\":1}" :
+                                                                  "{\"ok\":true,\"playing\":0}");
+                }
+#endif
                 else if (request.route == ASSET_HTTP_SAVE) {
                     const char *reason;
                     int code = asset_service_save(&reason);

@@ -15,6 +15,9 @@ typedef struct { unsigned operation; uint32_t size, loops; char id[32]; } asset_
 static QueueHandle_t asset_service_queue;
 static SemaphoreHandle_t asset_service_done, asset_service_lock;
 static _Atomic int asset_service_pending;
+#if CC35_PLAY_STOP
+volatile int asset_service_stop_flag, asset_service_play_flag;
+#endif
 static char asset_service_snapshot[ASSET_SERVICE_JSON];
 static int asset_service_paused, asset_service_active, asset_service_result;
 static void *asset_service_destination;
@@ -38,6 +41,13 @@ int asset_service_init(void)
     asset_service_refresh(); return 0;
 }
 int asset_service_upload_pending(void) { return atomic_load(&asset_service_pending); }
+#if CC35_PLAY_STOP
+int asset_service_stop(void)
+{
+    asset_service_stop_flag = 1;
+    return asset_service_play_flag;
+}
+#endif
 size_t asset_service_json(char *out, size_t capacity)
 {
     xSemaphoreTake(asset_service_lock, portMAX_DELAY);

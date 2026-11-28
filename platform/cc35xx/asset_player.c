@@ -1,4 +1,5 @@
 #include "asset_player.h"
+#include "play_stop.h"
 #include "asset_runtime.h"
 #include "asset_retain.h"
 #include "asset_flash_store.h"
@@ -383,9 +384,19 @@ static void asset_player_frame_stats(uint32_t frames, uint32_t *completion, uint
     *completion = now;
 }
 
+#if CC35_PLAY_STOP
+#define PLAY_INTERRUPT_FMT " interrupted=%u%s"
+#define PLAY_INTERRUPT_ARGS , interrupt[0] != '\0', interrupt
+#else
+#define PLAY_INTERRUPT_FMT ""
+#define PLAY_INTERRUPT_ARGS
+#endif
 static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
 {
     asset_entry_t e;
+#if CC35_PLAY_STOP
+    const char *interrupt = "";
+#endif
 #if CC35_XFLASH
     /* The pack stays on the external flash and frames stream through the PSRAM ring. */
     /* DMEM state owned by asset_xflash.c: the console task stack is only 4 KiB. */
@@ -457,7 +468,15 @@ static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
         for (uint32_t f = 0; f < e.frames && !errors; ++f) {
 #if CC35_WIFI
             /* Yield pack ownership at a frame boundary before an HTTP upload. */
-            if (asset_service_upload_pending()) { goto playback_done; }
+#if CC35_PLAY_STOP
+            if (asset_service_stop_requested()) { interrupt = " reason=stop"; goto playback_done; }
+#endif
+            if (asset_service_upload_pending()) {
+#if CC35_PLAY_STOP
+                interrupt = " reason=upload";
+#endif
+                goto playback_done;
+            }
 #endif
             uint32_t frame_start = prof_cycles();
 #if CC35_XFLASH
@@ -530,14 +549,14 @@ playback_done:
     st7789_window_stats_t windows = st7789_window_stats();
     uint32_t ticks = (uint32_t)xTaskGetTickCount() - start_tick;
     uint32_t idle_pct = ticks ? (cc35_idle_ticks() - idle) * 100U / ticks : 0;
-    snprintf(text, capacity, "ASSET PLAY %s src=%s frames=%lu target_fps=%lu/%lu achieved_fps=%lu.%03lu late=%lu decode_us_avg=%llu decode_us_max=%llu spi_wait_us/frame=%llu decoded_bytes/frame=%llu sent_bytes/frame=%llu compressed_bytes/frame=%llu elapsed_us=%llu errors=%lu windows_cmd=%lu windows_continued=%lu idle_pct=%lu",
+    snprintf(text, capacity, "ASSET PLAY %s src=%s frames=%lu target_fps=%lu/%lu achieved_fps=%lu.%03lu late=%lu decode_us_avg=%llu decode_us_max=%llu spi_wait_us/frame=%llu decoded_bytes/frame=%llu sent_bytes/frame=%llu compressed_bytes/frame=%llu elapsed_us=%llu errors=%lu windows_cmd=%lu windows_continued=%lu idle_pct=%lu" PLAY_INTERRUPT_FMT,
         e.name, asset_player_source_name(), (unsigned long)frames, (unsigned long)e.fps_num, (unsigned long)e.fps_den,
         (unsigned long)(fps / 1000), (unsigned long)(fps % 1000), (unsigned long)late,
         (unsigned long long)(frames ? asset_player_us(decode) / frames : 0),
         (unsigned long long)asset_player_us(maximum), (unsigned long long)(frames ? asset_player_us(wait) / frames : 0),
         (unsigned long long)(frames ? decoded / frames : 0), (unsigned long long)(frames ? sent / frames : 0),
         (unsigned long long)(frames ? compressed / frames : 0), (unsigned long long)us, (unsigned long)errors,
-        (unsigned long)windows.windows_cmd, (unsigned long)windows.windows_continued, (unsigned long)idle_pct);
+        (unsigned long)windows.windows_cmd, (unsigned long)windows.windows_continued, (unsigned long)idle_pct PLAY_INTERRUPT_ARGS);
     size_t used = strlen(text);
 #if CC35_XFLASH
     if (stream) {
@@ -846,7 +865,13 @@ int asset_player_command(const char *line)
     } else if (count >= 3 && !strcmp(args[1], "PLAY")) {
         bool noaudio;
         if (asset_playback_options(count - 3, args + 3, &a, &noaudio)) {
+#if CC35_WIFI && CC35_PLAY_STOP
+            asset_service_play_begin();
+#endif
             status = asset_player_play(args[2], a, noaudio);
+#if CC35_WIFI && CC35_PLAY_STOP
+            asset_service_play_end();
+#endif
         }
     } else if (count == 3 && !strcmp(args[1], "ANIM")) {
         asset_entry_t e;

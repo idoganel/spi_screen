@@ -26,11 +26,15 @@
 
 static uint64_t t_us;
 static uint64_t dma_end;
-static unsigned waits, stall_at, sends;
+static unsigned waits, stall_at, sends, stop_at;
+static void fake_pump(void);
 
 /* --- RTOS, profiler and console fakes --- */
 uint32_t xTaskGetTickCount(void) { return (uint32_t)(t_us / 1000U); }
-void vTaskDelay(TickType_t ticks) { t_us = (t_us / 1000U + ticks) * 1000U; CHECK(t_us < 120000000U); }
+void vTaskDelay(TickType_t ticks) { t_us = (t_us / 1000U + ticks) * 1000U; CHECK(t_us < 120000000U); fake_pump(); }
+/* PS1: the stop request (a flag the HTTP task sets) and the upload flag. */
+volatile int asset_service_stop_flag, asset_service_play_flag;
+int asset_service_upload_pending(void) { return 0; }
 uint32_t prof_cycles(void) { return (uint32_t)(t_us * 160U); }
 uint32_t prof_cycles_to_us(uint32_t delta) { return delta / 160U; }
 uint32_t prof_hz(void) { return 160000000U; }
@@ -132,7 +136,7 @@ static int io_wait(void *context)
 static int io_send(void *context, unsigned band, const void *pixels, uint32_t bytes)
 {
     (void)context; (void)band; (void)pixels; (void)bytes;
-    ++sends;
+    if (++sends >= stop_at && stop_at) { asset_service_stop_flag = 1; }
     t_us += DECODE_US;
     dma_end = t_us + XFER_US;
     return 0;
@@ -245,6 +249,28 @@ int main(void)
     for (uint32_t p = 0; p < total; ++p) { CHECK(captured[p * 2U] == clip_left(p)); }
     CHECK(!av_player_play(&video, &audio, 1, &io, text, sizeof(text)));
     CHECK(fake.starts == 2);
+
+    /* 4. A stop request ends the play at a frame boundary and the audio ends on silence, not a
+     * sample mid-waveform (an abrupt stop clicks). */
+    reset_run(6, 0);
+    stop_at = 100; asset_service_stop_flag = 0;
+    CHECK(!av_player_play(&video, &audio, 6, &io, text, sizeof(text)));
+    stop_at = 0; asset_service_stop_flag = 0;
+    CHECK(strstr(text, " interrupted=1 reason=stop error=0 "));
+    CHECK(!strstr(text, " frames=72 "));
+    CHECK(sends >= 100u && sends < 100u + 8u); /* at most the frame in flight finished */
+    CHECK(fake.stops == 1 && fake.starts == 1);
+    {
+        uint32_t last = 0;
+        for (uint32_t p = 0; p < captured_frames; ++p) { if (captured[p * 2U] || captured[p * 2U + 1U]) { last = p; } }
+        CHECK(last > 2U * BLOCK && last < captured_frames - BLOCK);
+        int32_t tail = captured[last * 2U] < 0 ? -captured[last * 2U] : captured[last * 2U];
+        CHECK(tail <= 600); /* ramped to silence; an abrupt cut would end at full-scale audio */
+    }
+    /* A new play starts normally: the stop request belongs to the earlier play. */
+    reset_run(1, 0);
+    CHECK(!av_player_play(&video, &audio, 1, &io, text, sizeof(text)));
+    CHECK(strstr(text, " interrupted=0 error=0 "));
 
     free(captured); free(blob.data);
     puts("av_player PASS: loop wrap keeps audio running and records every gap, held frames add no false gap, a late frame still counts");

@@ -74,6 +74,11 @@ def play(address, entry, loops=1):
     return request(address, 'POST', '/play?' + urlencode({'id': entry, 'loops': loops}))
 
 
+def stop(address, timeout=10):
+    """Stop a running ASSET PLAY within a frame; returns {'ok': True, 'playing': 0|1}."""
+    return request(address, 'POST', '/asset/stop', timeout=timeout)
+
+
 def selftest():
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import tempfile
@@ -83,7 +88,7 @@ def selftest():
     entry = b'fixture\0'.ljust(32, b'\0') + struct.pack('<12I', 3, 1, 1, 1, 30, 1, 2, 0, 112, 14, zlib.crc32(region), 1)
     data = bytearray(b'SPASSET1' + struct.pack('<6I', 1, 126, 1, 80, 32, 0) + entry + region)
     struct.pack_into('<I', data, 28, zlib.crc32(data))
-    state = {'uploads': 0, 'plays': 0, 'status': 0}
+    state = {'uploads': 0, 'plays': 0, 'status': 0, 'stops': 0}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -97,6 +102,10 @@ def selftest():
             self.wfile.write(body)
 
         def do_POST(self):
+            if self.path == '/asset/stop':
+                state['stops'] += 1
+                self.reply(200, {'ok': True, 'playing': state['plays'] - state['stops'] + 1 if state['plays'] else 0})
+                return
             if self.path.startswith('/play?'):
                 state['plays'] += 1
                 self.reply(202, {'ok': True, 'queued': True})
@@ -130,6 +139,7 @@ def selftest():
             result, rate = push(address, pack)
             assert result['bytes'] == 126 and rate > 0
             assert play(address, 'fixture')['queued']
+            assert stop(address) == {'ok': True, 'playing': 1}
             assert request(address, 'GET', '/status')['pack']['psram_valid']
             pack.write_bytes(data[:-1] + b'\xff')
             try:
@@ -143,7 +153,7 @@ def selftest():
             reply = connection.getresponse()
             assert reply.status == 422
             reply.read(); connection.close()
-            assert state == {'uploads': 1, 'plays': 1, 'status': 1}
+            assert state == {'uploads': 1, 'plays': 1, 'status': 1, 'stops': 1}
     finally:
         server.shutdown(); server.server_close(); thread.join()
     print('packpush selftest PASS (local fake server, streamed POST/CRC/play/status/errors)')
@@ -154,6 +164,7 @@ def main(argv=None):
     parser.add_argument('ip', nargs='?')
     parser.add_argument('pack', nargs='?', type=Path)
     parser.add_argument('--play')
+    parser.add_argument('--stop', action='store_true', help='stop a running play (POST /asset/stop)')
     parser.add_argument('--loops', type=int, default=1)
     parser.add_argument('--polls', type=int, default=1)
     parser.add_argument('--interval', type=float, default=0.1)
@@ -170,6 +181,8 @@ def main(argv=None):
             print(json.dumps(result), f'host_kb_s={rate:.1f}')
         if args.play:
             print(json.dumps(play(args.ip, args.play, args.loops)))
+        if args.stop:
+            print(json.dumps(stop(args.ip, args.timeout)))
         for i in range(args.polls):
             if i:
                 time.sleep(args.interval)

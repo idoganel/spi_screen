@@ -141,6 +141,20 @@ could ARP/reach the board. JOIN/DHCP success alone does not prove HTTP reachabil
 | `POST /pack` | Raw pack body with one decimal Content-Length, 32..8,056,768 bytes; 200 after CRC/validation (the pack is then also committed to the retained PSRAM header, so it survives `RESET`), 413 above capacity, 411 without length, 422 invalid pack/CRC, 400 short body/timeout/invalid request |
 | `GET /status` | 200 JSON: `wifi`, `pack` (`source`, `psram_valid`, `restored` and `seq` (P1: pack came back after a soft reset, upload sequence), `bytes`, `capacity`, `entries`), `uploading`, `last_upload` |
 | `POST /play?id=<id>[&loops=n]` | VIDEO queued to console/player, or ANIM selected and `LV SCENE assets` queued; 202 immediately, 404 unknown/unsupported entry, 409 busy/full queue; loops 1..1000, default 1 |
+| `POST /asset/stop` | PS1, **demo image only** (the default product has no flash headroom for it; it answers 404 there): stops a running `ASSET PLAY` (video-only or A/V) at the next frame boundary. 200 `{"ok":true,"playing":0\|1}`, where `playing` says whether a play was running. Never waits for the player. No query or body. `python -B tools/packpush.py <IP> --stop` or `packpush.stop(ip)` |
+
+**Stopping a play (PS1).** `ASSET PLAY` runs on the console task, so a long
+`ASSET PLAY v_real 1000` blocks console commands until it ends. `POST /asset/stop`
+sets a request that both play loops check at every frame boundary (the same place
+they check for an upload). The play ends within one frame; an A/V play then ramps
+the audio to silence and drains the I2S ring, about 70 ms at 22.05 kHz, so the
+stream ends with no click. The result line carries `interrupted=1 reason=stop`
+(`reason=upload` for an upload; `interrupted=0` and no reason otherwise; the
+video-only `ASSET PLAY` line gains these fields only on the demo image). The
+request is cleared when the next play starts, so a stop that arrives before a
+queued play has started is lost (answer `playing:0`; send it again). The UART has
+no equivalent: its driver has no receive hook, and the console task is the one
+that is busy, so Ctrl-C is not handled.
 
 Entry metadata is `id`, numeric `type` (VIDEO=1, ANIM=2, IMAGE=3), `frames`,
 `fps_num`, `fps_den`, `playable`. IDs preserve case; IMAGE is listed but cannot
