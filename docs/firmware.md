@@ -60,7 +60,8 @@ upload (a bench started first blocks them instead).
 ### X2 board procedure (reviewer; nothing here has been run)
 
 Build the packs (see assets.md) and the firmware (`scripts/build-fw.ps1`, default), flash,
-open the console at 115200. Use the console port of your PC (COM8 in the X1 run).
+and open the console at the [configured rate](#console-baud). Use the console port of your PC
+(COM8 in the X1 run).
 
 1. **Regression.** Boot. `ASSET LIST`, then `ASSET PLAY v_motion 5`.
    Expect `ASSET LIST src=builtin ... capacity=7008192 ... ring_bytes=1048576` (the PSRAM pack
@@ -73,12 +74,14 @@ open the console at 115200. Use the console port of your PC (COM8 in the X1 run)
    xflash_valid=1 program_ms=... erase_ms=... verify_ms=... entries=1 seq=1 xf_hz=40000000`
    and `Host achieved ... KB/s`. Estimates (not measurements): program ~31 s (383 kB/s),
    erase ~15 s (180 blocks x 81 ms), verify ~7 s (3.4 MB/s read plus three CRC passes),
-   total at 1 Mbaud about 170-200 s. Then in the console: `ASSET SRC xflash`, `ASSET LIST`,
+   total at 1 Mbaud about 170-200 s. To compare with that estimate, use a 115200 console build
+   and start packload with `--console-baud 115200`. Then in the console: `ASSET SRC xflash`, `ASSET LIST`,
    expect `src=xflash ... seq=1 bytes=11716034 entries=1 ... xflash_capacity=16773120` and
    `m15 type=VIDEO 240x240 frames=225 fps=15/1 format=1 version=1 packed=11715922
    raw=25920000 payload=11694322 skip/lz4/raw/adpcm=0/.../.../0`. Repeat with `--baud
    2000000`, `3000000`, `4000000` on `build/x2_m30.bin` (10,625,664 B): `naks` should stay 0
-   and the host rate should rise; keep 1 Mbaud as the default unless a higher rate is clean.
+   and the host rate should rise until the XDS110 saturates. All those requests use 4 Mbaud
+   with the default console build.
 3. **Persistence.** `SYS RESET`; no boot delay from the store (boot does not read it).
    `ASSET SRC xflash`, `ASSET LIST`: same pack. `ASSET VERIFY`: expect `crc=ok` and about 5-8 s.
 4. **Streaming.** `ASSET PLAY m15`, `ASSET PLAY m20`, `ASSET PLAY m30` (re-upload m20/m30 or
@@ -454,12 +457,33 @@ powershell -ExecutionPolicy Bypass -File scripts/test-fw-host.ps1
 powershell -ExecutionPolicy Bypass -File scripts/flash.ps1 -DryRun
 ```
 
-The fixed configuration is board #2X, PSRAM=1, IS25WJ032F, OTA disabled,
-115200 baud. Tool locations are in `firmware/cc35xx/paths.mk`; environment
+The fixed configuration is board #2X, PSRAM=1, IS25WJ032F, OTA disabled.
+Tool locations are in `firmware/cc35xx/paths.mk`. Environment
 variables or `-MakeVariables NAME=value` override tool paths. The board
 configuration is intentionally fixed. A3's `configure-wifi.ps1` generates a
 worktree-local SysConfig input with the optional SDK kernel/crypto settings;
 the board pin/memory/signing template stays shared.
+
+### Console baud
+
+Product, demo and lite firmware default to **4,000,000 baud, 8N1, no flow control**.
+The boot banner reports the build's `UART1` rate. To build for an older terminal or adapter, pass
+`-MakeVariables CC35_CONSOLE_BAUD=115200` to `scripts/build-fw.ps1`.
+
+In SDK 10.20, `UART2WFF3.c` passes half the 160 MHz CPU clock to
+`UARTConfigSetExpClk`. The UART divider is `80 MHz / (16 × baud)`, rounded to
+1/64 (CC35xx TRM §17.3.2). At 4 Mbaud it is exactly `1 + 16/64`, yielding
+4,000,000 baud and 0% divider error. At 3 Mbaud it rounds to `1 + 43/64`,
+yielding 2,990,654 baud (−0.312%). The doom_cc35 M1.3 measurements recorded
+zero board-to-PC errors at 4 Mbaud and a PC-to-board ceiling near 131 KB/s
+over the XDS110.
+
+PC tools share the 4 Mbaud default. Set `$env:CC35_BAUD = '115200'` to target
+a legacy image, or pass `--baud 115200` where supported. `packload.py` uses
+`--console-baud` for the base rate and keeps `--baud` for the requested upload
+rate. The panel accepts a numeric `baud` in its settings. `console.py`,
+`benchrun.py` and the panel probe with `MEM`, retry once at 115200 if needed,
+and report the responding rate.
 
 Firmware builds are incremental and compile in parallel. Use `-Jobs N` or
 `MAKE_JOBS` to set the compiler job count and `-Clean` to start over. See
@@ -878,10 +902,11 @@ uses ASCII replies instead of the reference project's binary telemetry and
 stop-and-wait instead of go-back-N, keeping the new target console independent.
 There is no authentication or persistent flash write; CRC protects transport.
 
-1. Host opens 115200 8N1 and sends `ASSET LOAD size crc baud\n`, waiting for
-   `ASSET BAUD baud` at the old rate. The blocking UART write drains the ACK.
-2. Board reopens the UART at requested baud (115200..4,000,000), waits 150 ms
-   for the host switch, and sends `ASSET READY` at that rate.
+1. Host opens at the configured console rate and sends `ASSET LOAD size crc baud\n`.
+   The board replies `ASSET BAUD <effective-rate>` at the console rate. The
+   effective rate is the higher of the console rate and requested rate (115200..4,000,000).
+2. If the effective rate is higher, both ends switch to it. The board waits
+   150 ms before sending `ASSET READY` at the effective rate.
 3. Each host packet is `41 50 | sequence:u32le | length:u16le | payload | CRC32(payload):u32le`.
    Length is 1..4096; sequence begins at zero. Packet size is length+12 bytes.
    The receiver scans for AP, rejects bad lengths/CRCs, and only writes the
@@ -896,18 +921,18 @@ There is no authentication or persistent flash write; CRC protects transport.
    `ASSET DONE <asset_error> bytes=... crc=... elapsed_us=... KB/s=... naks=... psram_valid=...`
    reports transfer plus final validation time. The DONE crc field echoes the
    requested CRC; status zero means that value matched the computed CRC.
-6. Host verifies DONE status/length/CRC/validity and sends `X`; board reopens
-   115200 and resumes its prior UI state. Until X or 5s idle, the board caches
+6. Host verifies DONE status/length/CRC/validity and sends `X`. If the rate
+   changed, both ends restore the console rate. Until X or 5s idle, the board caches
    DONE and replays it for a duplicate final packet. A 5s receive idle timeout
    invalidates the partial PSRAM pack. Recovery can take up to 10s across both
-   receive and replay windows; close the host/terminal and reopen at 115200.
+   receive and replay windows. Reconnect at the configured console rate.
 
 Only the host tool imports pyserial, and only for a real upload. Selftest and
 all build/test operations avoid opening COM ports. Install dependencies
 separately if needed; this repository's offline checks do not install anything.
-At default 1 Mbaud the 8N1 ceiling is 100 KB/s; 60–95 KB/s is a provisional
-transport estimate, not a board result. Actual board and host rates include
-different startup/finalization intervals, so retain both reported values.
+The upload request defaults to 1 Mbaud on legacy firmware and uses the console
+rate when it is already higher. Actual board and host rates include different
+startup/finalization intervals, so retain both reported values.
 
 **X2 destination.** `ASSET LOAD <size> <crc> [baud] xflash` speaks exactly this protocol; steps
 1-4 are unchanged except that each accepted chunk is **programmed into the external flash
@@ -923,7 +948,7 @@ data). The PSRAM pack and its retained header are not touched.
 ### A2 board procedure (reviewer only)
 
 Flash with `powershell -ExecutionPolicy Bypass -File scripts/flash.ps1 -Serial LS4205DO`,
-then open COM17 at 115200 8N1. Run the complete sequence in
+then open COM17 at the [configured rate](#console-baud), 8N1. Run the complete sequence in
 [docs/assets.md](assets.md#a2-board-playback-offline-implemented-board-measurements-pending):
 LIST and each VIDEO from flash; COPY and repeat from PSRAM; assets scene/BENCH
 in both sources; build the detailed Mandelbrot clip at 15 FPS and upload it
@@ -1033,7 +1058,7 @@ in order at time zero, before the first demo frame; malformed scripts fail.
 ### F3 board review (implementation used no hardware)
 
 After reviewing/flashing the default signed image with the existing procedure,
-open **COM17 at 115200 baud, 8N1, no flow control**, reset, and leave the
+open **COM17 at the configured rate, 8N1, no flow control**, reset, and leave the
 physical controls untouched during this remote test:
 
 ```text
@@ -1112,7 +1137,7 @@ No hardware was accessed during implementation. Run these steps on board #2X:
    powershell -ExecutionPolicy Bypass -File scripts/flash.ps1 -Serial LS4205DO
    ```
 
-   Expect successful programming of LS4205DO. Open **COM17, 115200 baud,
+   Expect successful programming of LS4205DO. Open **COM17 at the configured rate,
    8 data bits, no parity, 1 stop bit, no flow control**, and reset physically.
    Expect the F2/LVGL banners above, a timebase near 160,000,000 Hz, positive
    memory free counts and prompt. The dark 240x240 fan screen should animate
@@ -1379,7 +1404,7 @@ relative mode ranking and actual swap/render times require the board.
    This is the minimal application's layout, not the reference stored-data
    layout; preserve any desired old data separately before replacing it.
 
-2. Open **COM17, 115200 baud, 8N1, no flow control**, then reset physically.
+2. Open **COM17 at the configured rate, 8N1, no flow control**, then reset physically.
    Expect the F2 build/configuration banner, `TIMEBASE` near 160,000,000 Hz,
    `LCD INIT OK`, positive memory/heap free counts, help and `> `. The panel is
    initialized and shows the animated fan. LCD commands pause LVGL first;

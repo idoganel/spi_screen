@@ -598,7 +598,8 @@ class SettingsDialog(QDialog):
         form = QFormLayout()
         layout.addLayout(form)
         self.inputs = {}
-        for key, caption in (('port', 'Serial port'), ('credentials', 'Wi-Fi credentials file'),
+        for key, caption in (('port', 'Serial port'), ('baud', 'Console baud'),
+                             ('credentials', 'Wi-Fi credentials file'),
                              ('pack', 'Asset pack'), ('clip', 'Clip ID'), ('loops', 'Minimum loops'),
                              ('rate', 'Rate cap (KB/s)')):
             edit = QLineEdit(str(getattr(settings, key)))
@@ -638,7 +639,7 @@ class SettingsDialog(QDialog):
     def accept(self):
         data = {key: edit.text() for key, edit in self.inputs.items()}
         try:
-            data.update(loops=int(data['loops']), rate=int(data['rate']), updates=[
+            data.update(loops=int(data['loops']), rate=int(data['rate']), baud=int(data['baud']), updates=[
                 dict(name=self.updates.item(row, 0).text(), path=self.updates.item(row, 1).text(),
                      tampered=self.updates.item(row, 2).checkState() == Qt.CheckState.Checked)
                 for row in range(self.updates.rowCount())])

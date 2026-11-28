@@ -5,13 +5,12 @@ Each command waits until the port has been quiet for idle_s seconds (max 120 s
 per command). An empty "" command just drains what the board already printed.
 Commands that stay silent while they run (LV BENCH, long XF TEST) need an
 idle_s longer than their run time.
+CC35_BAUD overrides the initial console rate.
 """
 import sys
 import time
 
-import serial
-
-BAUD = 115200
+from serial_config import console_baud, detect_baud
 
 
 def console_drain(port, idle, limit=120.0):
@@ -31,7 +30,10 @@ def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     name, idle = sys.argv[1], float(sys.argv[2])
-    with serial.Serial(name, BAUD, timeout=0.05) as port:
+    import serial
+    with serial.Serial(name, console_baud(), timeout=0.05, write_timeout=3) as port:
+        startup = detect_baud(port, report=lambda line: print(line, file=sys.stderr))
+        print(startup.decode('latin-1'), end='')
         print(console_drain(port, idle), end="")
         for command in sys.argv[3:]:
             print(f"\n>>> {command}")
@@ -40,4 +42,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError, ImportError) as error:
+        sys.exit(str(error))

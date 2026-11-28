@@ -79,7 +79,8 @@ FW_MAKE_JOBS ?= $(or $(MAKE_JOBS),$(NUMBER_OF_PROCESSORS),1)
 # F1 deliberately supports only the proven board #2X image configuration.
 override CC35_HAVE_PSRAM := 1
 override CC35_FLASH := IS25WJ032F
-UART_BAUD := 115200
+CC35_CONSOLE_BAUD ?= 4000000
+console_cflags = $(if $(filter main_app.c ota_lite.c bringup.c asset_player.c,$(notdir $(1))), -DCC35_CONSOLE_BAUD=$(CC35_CONSOLE_BAUD) -DCC35_CONSOLE_BAUD_TEXT=\"$(CC35_CONSOLE_BAUD)\")
 CC35_WIFI ?= 1
 ifeq ($(filter $(CC35_WIFI),0 1),)
 $(error CC35_WIFI must be 0 or 1)
@@ -375,7 +376,7 @@ ifneq ($(filter compile link,$(MAKECMDGOALS)),)
 BUILD_ID_FLAG := -DCC35_BUILD_ID=\"$(GIT_SHA)\"
 APP_EPOCH := $(BUILD_EPOCH)
 endif
-source_cflags = $(if $(filter $(1),$(ID_SOURCES)),$(BUILD_ID_FLAG)) \
+source_cflags = $(if $(filter $(1),$(ID_SOURCES)),$(BUILD_ID_FLAG))$(call console_cflags,$(1)) \
     $(if $(filter $(1),$(APP_SOURCE)),-DCC35_VIDEO_PREFETCH_NAME=$(CC35_VIDEO_PREFETCH) -DCC35_VIDEO_XFER_NAME=$(CC35_VIDEO_XFER)) \
     $(if $(filter main_app.c asset_player.c av_player.c asset_playback.c video_profile.c st7789.c,$(notdir $(1))),-DCC35_VIDEO_PROFILE=$(CC35_VIDEO_PROFILE)) \
     $(if $(filter main_app.c asset_player.c av_player.c asset_playback.c video_prefetch.c video_profile.c,$(notdir $(1))),-DCC35_VIDEO_PREFETCH=$(VIDEO_PREFETCH)) \

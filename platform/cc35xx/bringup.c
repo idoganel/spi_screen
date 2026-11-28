@@ -15,6 +15,8 @@ static SemaphoreHandle_t cc35_console_mutex;
 #include <ti/drivers/UART2.h>
 #include "ti_drivers_config.h"
 
+_Static_assert(CC35_CONSOLE_BAUD >= 115200 && CC35_CONSOLE_BAUD <= 4000000,
+    "CC35_CONSOLE_BAUD must be 115200..4000000");
 static UART2_Handle cc35_uart;
 #if CC35_FLASH_RADIO_TEST
 static volatile uint32_t cc35_uart_overruns;
@@ -56,7 +58,7 @@ void cc35_console_init(void)
 {
     cc35_console_mutex = xSemaphoreCreateMutex();
     if (!cc35_console_mutex) { cc35_fail(); }
-    if (cc35_console_reopen(115200) != 0) { cc35_fail(); }
+    if (cc35_console_reopen(CC35_CONSOLE_BAUD) != 0) { cc35_fail(); }
 }
 
 int cc35_console_reopen(uint32_t baud)

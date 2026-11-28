@@ -9,6 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import zlib
 
 
@@ -19,6 +20,7 @@ import bench_compare
 import bench_trace
 import bench_containers
 import ota_extrapolate
+from serial_config import BAUD, LEGACY_BAUD, console_baud, detect_baud
 from siv_pack import read_container
 
 BUILD = Path(sys.argv.pop(1)) if len(sys.argv) > 1 else Path('build/bench')
@@ -167,6 +169,81 @@ class FakeSerial:
             self.buffer = (self.pending.popleft() + '\r\n').encode('ascii')
         result, self.buffer = self.buffer[:size], self.buffer[size:]
         return result
+
+
+class BaudTests(unittest.TestCase):
+    class Port:
+        def __init__(self, rate):
+            self.rate, self.baudrate = rate, BAUD
+            self.now = 0
+            self.probes = []
+            self.clears = 0
+            self.pending = bytearray()
+
+        def clock(self):
+            return self.now
+
+        def write(self, data):
+            assert data == b'\nMEM\n'
+            self.probes.append(self.baudrate)
+            if self.baudrate == self.rate:
+                self.pending.extend(b'SPI SCREEN boot\r\n> MEM\r\nMEM DTCM used=12 free=34 '
+                                    b'DMEM used=56 free=78 heap_free=90\r\n> ')
+            else:
+                self.pending.extend(b'> MEM\r\nMEM DTCM used=garbled\r\n')
+            return len(data)
+
+        def read(self, size):
+            self.now += 0.05
+            count = min(size, 13)
+            data = bytes(self.pending[:count])
+            del self.pending[:count]
+            return data
+
+        def reset_input_buffer(self):
+            self.clears += 1
+            self.pending.clear()
+
+    def test_shared_default_and_overrides(self):
+        args = ['--port', 'fake', '--ip', '192.0.2.1', '--out', 'build/test', '--scenarios', 'B2']
+        with patch.dict('os.environ', clear=True):
+            self.assertEqual(console_baud(), 4000000)
+            self.assertEqual(benchrun.parse_args(args).baud, 4000000)
+        with patch.dict('os.environ', CC35_BAUD='115200'):
+            self.assertEqual(benchrun.parse_args(args).baud, LEGACY_BAUD)
+            self.assertEqual(benchrun.parse_args(args + ['--baud', '3000000']).baud, 3000000)
+
+    def test_default_and_legacy_replies(self):
+        for rate, probes in ((BAUD, [BAUD]), (LEGACY_BAUD, [BAUD, LEGACY_BAUD])):
+            with self.subTest(rate=rate):
+                port = self.Port(rate)
+                reports = []
+                output = detect_baud(port, report=reports.append, clock=port.clock)
+                self.assertTrue(output.startswith(b'SPI SCREEN boot\r\n'))
+                self.assertNotIn(b'MEM', output)
+                self.assertEqual(port.probes, probes)
+                self.assertEqual(port.clears, len(probes) - 1)
+                self.assertEqual(port.baudrate, rate)
+                self.assertEqual(reports, [f'Console answered at {rate} baud'])
+
+    def test_no_reply_retries_only_once(self):
+        port = self.Port(None)
+        with self.assertRaises(TimeoutError):
+            benchrun.Board(port, clock=port.clock).detect_baud()
+        self.assertEqual(port.probes, [BAUD, LEGACY_BAUD])
+        self.assertEqual(port.baudrate, LEGACY_BAUD)
+        with self.assertRaises(TimeoutError):
+            detect_baud(port, clock=port.clock)
+        self.assertEqual(port.probes, [BAUD, LEGACY_BAUD, LEGACY_BAUD])
+
+    def test_prompt_confirms_the_rate(self):
+        port = self.Port(None)
+        port.pending.extend(b'> ')
+        with patch.object(port, 'write', return_value=5) as write:
+            output = detect_baud(port, report=lambda line: None, clock=port.clock)
+        write.assert_called_once_with(b'\nMEM\n')
+        self.assertEqual(output, b'> ')
+        self.assertEqual(port.baudrate, BAUD)
 
 
 class BenchmarkTests(unittest.TestCase):

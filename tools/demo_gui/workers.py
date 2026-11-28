@@ -11,6 +11,7 @@ import time
 
 from benchrun import fields
 import packpush
+from serial_config import detect_baud
 import siv_push
 import wifi
 
@@ -351,6 +352,8 @@ class BoardWorker(Thread):
                     except (OSError, ValueError):
                         pass
                 with self.open_port() as port:
+                    if not self.replay:
+                        detect_baud(port, report=lambda line: self.emit('log', line))
                     self.connect(port, networks)
                     self.idle()
                 if self.pending_reboot:
@@ -370,7 +373,7 @@ class BoardWorker(Thread):
         if self.replay:
             return self.replay.port()
         from serial import Serial
-        return Serial(self.settings.port, 115200, timeout=0.04, write_timeout=5)
+        return Serial(self.settings.port, self.settings.baud, timeout=0.04, write_timeout=5)
 
     def run(self):
         self.network.start()

@@ -10,6 +10,8 @@ import sys
 import time
 import zlib
 
+from serial_config import BAUD, LEGACY_BAUD, add_baud_option, parse_baud
+
 CAPACITY = 8 * 1024 * 1024 - 4096
 CHUNK = 4096
 # Read-back CRC plus header/manifest/entry/block validation of up to ~16 MB, on the board.
@@ -73,8 +75,8 @@ def upload(port, data, baud=1000000, timeout=2.0, corrupt_chunk=None, dest='psra
         raise ValueError(f'Pack must be 32..{capacity} bytes for {dest}')
     if data[:8] != b'SPASSET1' or struct.unpack_from('<I', data, 12)[0] != len(data):
         raise ValueError('Invalid pack header/length')
-    if not 115200 <= baud <= 4000000:
-        raise ValueError('Baud must be 115200..4000000')
+    base_baud = port.baudrate
+    baud = max(base_baud, parse_baud(baud))
     crc = zlib.crc32(data)
     suffix = ' xflash' if dest == 'xflash' else ''
     command = f'ASSET LOAD {len(data)} {crc:08x} {baud}{suffix}\n'.encode('ascii')
@@ -83,7 +85,8 @@ def upload(port, data, baud=1000000, timeout=2.0, corrupt_chunk=None, dest='psra
     ready_timeout = max(timeout, 5.0) if dest == 'xflash' else timeout
     if response(port, ('ASSET BAUD ',), ready_timeout) != f'ASSET BAUD {baud}':
         raise RuntimeError('Baud ACK missing; board may need 10 seconds to recover')
-    port.baudrate = baud
+    if baud != base_baud:
+        port.baudrate = baud
     if response(port, ('ASSET READY',), ready_timeout) != 'ASSET READY':
         raise RuntimeError('READY missing')
     began = time.monotonic()
@@ -127,11 +130,12 @@ def upload(port, data, baud=1000000, timeout=2.0, corrupt_chunk=None, dest='psra
 
 def selftest():
     class FakePort:
-        def __init__(self, bad_done=False, xflash_capacity=16773120, xflash_present=True, fail_reason=None):
+        def __init__(self, bad_done=False, xflash_capacity=16773120, xflash_present=True, fail_reason=None,
+                     baud=BAUD):
             self.lines = deque()
             self.data = bytearray()
             self.sequence = 0
-            self.baudrate = 115200
+            self.baudrate = baud
             self.bad_done = bad_done
             self.confirmed = False
             self.corruptions = 0
@@ -211,15 +215,15 @@ def selftest():
             pass
     assert packet(7, b'123456789')[-4:] == bytes.fromhex('2639f4cb')
     # --dest psram never asks about the external flash and sends the original command.
-    assert port.commands == [f'ASSET LOAD {len(data)} {zlib.crc32(data):08x} 1000000']
+    assert port.commands == [f'ASSET LOAD {len(data)} {zlib.crc32(data):08x} {BAUD}'] and port.baudrate == BAUD
     # --dest xflash: capacity comes from the board, the command names the destination.
     port = FakePort()
     upload(port, data, timeout=0.002, corrupt_chunk=1, dest='xflash')
     assert bytes(port.data) == data and port.confirmed and port.corruptions == 1
-    assert port.commands == ['ASSET XINFO', f'ASSET LOAD {len(data)} {zlib.crc32(data):08x} 1000000 xflash']
-    port = FakePort()
+    assert port.commands == ['ASSET XINFO', f'ASSET LOAD {len(data)} {zlib.crc32(data):08x} {BAUD} xflash']
+    port = FakePort(baud=LEGACY_BAUD)
     upload(port, data, baud=4000000, timeout=0.002, dest='xflash')
-    assert port.commands[-1].endswith('4000000 xflash') and bytes(port.data) == data
+    assert port.commands[-1].endswith('4000000 xflash') and port.baudrate == 4000000 and bytes(port.data) == data
     # A pack above the board's flash capacity is refused before LOAD is sent, even though
     # it would fit the PSRAM check; one exactly at the capacity is accepted.
     port = FakePort(xflash_capacity=len(data) - 1)
@@ -256,7 +260,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('port', nargs='?')
     parser.add_argument('pack', nargs='?', type=Path)
-    parser.add_argument('--baud', type=int, default=1000000)
+    add_baud_option(parser, '--console-baud')
+    parser.add_argument('--baud', type=parse_baud, default=1000000, help='minimum upload baud (default 1000000)')
     parser.add_argument('--corrupt-chunk', type=int)
     parser.add_argument('--dest', choices=('psram', 'xflash'), default='psram',
                         help='psram (default): PSRAM pack; xflash: external SPI NOR store (X2)')
@@ -269,14 +274,15 @@ def main():
         parser.error('COM port and pack.bin required')
     data = args.pack.read_bytes()
     import serial
-    with serial.Serial(args.port, 115200, timeout=0.05, write_timeout=3) as port:
+    with serial.Serial(args.port, args.console_baud, timeout=0.05, write_timeout=3) as port:
         try:
             line, speed = upload(port, data, args.baud, corrupt_chunk=args.corrupt_chunk, dest=args.dest)
             print(f'{line}\nHost achieved {speed:.1f} KB/s')
             time.sleep(0.25)
         finally:
-            # Board reopens at 115200 after X or a bounded receive/replay timeout.
-            port.baudrate = 115200
+            # The board restores the console rate after X or a receive/replay timeout.
+            if port.baudrate != args.console_baud:
+                port.baudrate = args.console_baud
 
 
 if __name__ == '__main__':

@@ -69,7 +69,7 @@ static void cc35_app(void *arg)
     ota_lite_start();
 #else
     snprintf(banner, sizeof(banner),
-        "\r\nSPI SCREEN build=%s %s %s board=#2X ET PSRAM=1 assets flash=IS25WJ032F UART1=115200 CC35_FLASH_RADIO_TEST=%d CC35_WIFI_BOUNCE_CPU=%d\r\n",
+        "\r\nSPI SCREEN build=%s %s %s board=#2X ET PSRAM=1 assets flash=IS25WJ032F UART1=" CC35_CONSOLE_BAUD_TEXT " CC35_FLASH_RADIO_TEST=%d CC35_WIFI_BOUNCE_CPU=%d\r\n",
         CC35_BUILD_ID, __DATE__, __TIME__, CC35_FLASH_RADIO_TEST, CC35_WIFI_BOUNCE_CPU);
     cc35_console_write(banner);
     cc35_memory_report();

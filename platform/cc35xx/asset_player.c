@@ -37,6 +37,7 @@
 #include <task.h>
 
 #define ASSET_FRAME_CAPACITY (120U * 120U * 3U)
+#define ASSET_LOAD_MAX_BAUD 4000000U
 /* Both play modes have one console owner and leave room for the xflash fields. */
 static char asset_player_play_text[896] __attribute__((section(".internalRAM.bss.assets")));
 extern const uint8_t asset_flash_begin[], asset_flash_end[];
@@ -657,10 +658,14 @@ static int asset_player_load(uint32_t size, uint32_t crc, uint32_t baud, int xfl
     }
     memset(&asset_player_wire, 0, sizeof(asset_player_wire));
     char text[96];
+    /* A slower request keeps the console open. At the protocol ceiling the
+     * switch can be compiled out entirely. */
+    bool switch_baud = CC35_CONSOLE_BAUD < ASSET_LOAD_MAX_BAUD && baud > CC35_CONSOLE_BAUD;
+    if (!switch_baud) { baud = CC35_CONSOLE_BAUD; }
     snprintf(text, sizeof(text), "ASSET BAUD %lu\r\n", (unsigned long)baud);
     cc35_console_write(text);
-    if (cc35_console_reopen(baud)) {
-        (void)cc35_console_reopen(115200);
+    if (switch_baud && cc35_console_reopen(baud)) {
+        (void)cc35_console_reopen(CC35_CONSOLE_BAUD);
 #if CC35_XFLASH
         if (xflash) { asset_xflash_upload_abort(); }
 #endif
@@ -733,7 +738,7 @@ static int asset_player_load(uint32_t size, uint32_t crc, uint32_t baud, int xfl
             asset_player_ack(sequence, status); cc35_console_write(asset_player_done);
         }
     }
-    (void)cc35_console_reopen(115200);
+    if (switch_baud) { (void)cc35_console_reopen(CC35_CONSOLE_BAUD); }
     return error ? -1 : 0;
 }
 
@@ -887,7 +892,7 @@ int asset_player_command(const char *line)
         if ((arguments == 4 || arguments == 5) &&
             !asset_player_number(args[2], 10, xflash ? UINT32_MAX : ASSET_PSRAM_CAPACITY, &a) &&
             !asset_player_number(args[3], 16, UINT32_MAX, &b) &&
-            (arguments == 4 || !asset_player_number(args[4], 10, 4000000, &baud)) && baud >= 115200) {
+            (arguments == 4 || !asset_player_number(args[4], 10, ASSET_LOAD_MAX_BAUD, &baud)) && baud >= 115200) {
 #if !CC35_XFLASH
             if (xflash) { cc35_console_write("ASSET LOAD xflash refused reason=CC35_XFLASH=0\r\n"); }
             else

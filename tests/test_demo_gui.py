@@ -117,7 +117,9 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(defaults.highlight_update.name, 'update 0.2')
         self.assertTrue(defaults.updates[1].tampered)
         self.assertEqual(validate({'port': 'com9'}).port, 'COM9')
+        self.assertEqual(validate({'baud': 115200}).baud, 115200)
         for settings in ({'port': 'COM0'}, {'clip': 'test\nSTOP'}, {'loops': True}, {'rate': -1},
+                         {'baud': 0}, {'baud': '4000000'},
                          {'pack': 'build/../secrets/never-open.bin'}, {'credentials': 'SeCrEtS/never-open.json'},
                          {'updates': []}, {'updates': [{'name': 'x', 'path': None}]}):
             with self.subTest(settings=settings), self.assertRaises(ValueError):
