@@ -185,6 +185,23 @@ current method keeps no state between readings:
   the span, so it cannot inflate the RPM.
 - `FAN STATUS glitches=` shows the extra edges in the current window.
 
+**Doubled reading under load (PS1, 2026-11-28).** On the demo image with the
+LVGL demos running, `FAN 56` read about 2,960 RPM on the fan screen but 5,912-5,933
+(exactly 2x, `glitches=0`) on the widgets and benchmark scenes. When every period
+carries one extra falling edge, all intervals are split evenly and the median-span
+method above cannot see it: it rejects a *minority* of extra edges, not a majority.
+The owner traced it to the logic-analyzer probe injecting noise on the tach line;
+with the probe removed the reading is clean, so no firmware change was made.
+If it comes back on a real build, the planned fix is a pulse-width filter: take
+both edges (the SDK GPIO driver has no both-edges mode, so re-arm the opposite
+edge in the interrupt and read the pad level back) and commit a falling edge only
+when the line stayed low for at least 500 us (a real low half-period at 6,000 RPM
+is about 2.5 ms; a bounce on the rising edge is microseconds). It needs about
+250 B of flash, which the default product does not have (headroom 224 B above the
+64 KiB floor). Hardware hint: an RC filter at the MCU pin (about 1 kohm in series
+and 10 nF to ground) and the tach wire routed away from the SPI lines and the PWM
+output.
+
 Results after the change, from a 0% start:
 
 | Duty | Interrupt RPM | Polled-edge RPM | Ratio | 10 s at fixed duty, min / avg / max |

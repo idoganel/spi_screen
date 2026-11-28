@@ -9,7 +9,7 @@ static uint8_t test_input[4096], test_psram[128];
 static size_t test_size, test_offset, test_segment;
 static char test_output[65536];
 static size_t test_sent;
-static unsigned test_begins, test_finishes, test_cancels, test_plays;
+static unsigned test_begins, test_finishes, test_cancels, test_plays, test_stops;
 static int test_valid, test_busy, test_send_blocked;
 static uint32_t test_clock;
 uint32_t xTaskGetTickCount(void) { return test_clock++; }
@@ -58,13 +58,15 @@ int asset_service_finish(uint32_t size,int cancel,uint32_t *crc,uint32_t *entrie
     *crc=error ? 0 : asset_read_u32(test_psram+29);*entries=error ? 0 : pack.count;
     test_valid=!error;return error;
 }
+static int test_playing;
+int asset_service_stop(void) { ++test_stops; return test_playing; }
 int asset_service_play(const char *id,uint32_t loops)
 { ++test_plays;CHECK(loops==2);return test_busy ? 409 : !strcmp(id,"demo") ? 202 : 404; }
 static void run(const char *header,const uint8_t *body,size_t bytes,size_t segment)
 {
     test_size=strlen(header);memcpy(test_input,header,test_size);memcpy(test_input+test_size,body,bytes);test_size+=bytes;
     test_offset=test_sent=0;test_output[0]=0;test_segment=segment;test_clock=0;
-    test_begins=test_finishes=test_cancels=test_plays=0;
+    test_begins=test_finishes=test_cancels=test_plays=test_stops=0;
     web_client(1);
 }
 int main(void)
@@ -93,6 +95,16 @@ int main(void)
     CHECK(strstr(test_output,"202 Accepted") && test_plays==1);
     test_busy=1;
     run("POST /play?id=demo&loops=2 HTTP/1.1\r\n\r\n",pack,0,1);CHECK(strstr(test_output,"409 Error"));test_busy=0;
+    test_playing=1;
+    run("POST /asset/stop HTTP/1.1\r\nContent-Length: 0\r\n\r\n",pack,0,1);
+    CHECK(strstr(test_output,"200 OK") && strstr(test_output,"{\"ok\":true,\"playing\":1}") && test_stops==1 && !test_plays);
+    test_playing=0;
+    run("POST /asset/stop HTTP/1.1\r\n\r\n",pack,0,3);
+    CHECK(strstr(test_output,"{\"ok\":true,\"playing\":0}") && test_stops==1);
+    /* A stop must work during an upload handoff too: it never waits on the player. */
+    test_busy=1;
+    run("POST /asset/stop HTTP/1.1\r\n\r\n",pack,0,1);CHECK(strstr(test_output,"200 OK") && test_stops==1);
+    test_busy=0;
     test_valid=1;
     run("POST /save HTTP/1.1\r\nContent-Length: 0\r\n\r\n",pack,0,1);
     CHECK(strstr(test_output,"202 Accepted") && strstr(test_output,"\"reset\":true"));

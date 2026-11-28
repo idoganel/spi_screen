@@ -58,6 +58,9 @@ static int asset_http_parse(asset_http_t *r, uint32_t capacity)
     if (!strcmp(line, "GET") && !strcmp(target, "/status") && !query) { r->route = ASSET_HTTP_STATUS; }
 #if !CC35_OTA_LITE
     else if (!strcmp(line, "POST") && !strcmp(target, "/save") && !query) { r->route = ASSET_HTTP_SAVE; }
+#if CC35_PLAY_STOP
+    else if (!strcmp(line, "POST") && !strcmp(target, "/asset/stop") && !query) { r->route = ASSET_HTTP_STOP; }
+#endif
     else if (!strcmp(line, "POST") && !strcmp(target, "/play") && asset_http_query(r, query)) { r->route = ASSET_HTTP_PLAY; }
 #endif
 #if CC35_SIV_OTA

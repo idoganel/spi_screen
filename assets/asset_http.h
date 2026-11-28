@@ -1,6 +1,7 @@
 #ifndef ASSET_HTTP_H
 #define ASSET_HTTP_H
 #include "asset_pack.h"
+#include "play_stop.h"
 #if CC35_OTA_LITE
 #define ASSET_HTTP_HEADERS 1460U
 #else
@@ -8,6 +9,9 @@
 #endif
 typedef enum {
     ASSET_HTTP_PACK = 1, ASSET_HTTP_STATUS, ASSET_HTTP_PLAY, ASSET_HTTP_SAVE,
+#if CC35_PLAY_STOP
+    ASSET_HTTP_STOP,
+#endif
 #if CC35_SIV_OTA
     ASSET_HTTP_OTA_VERIFY,
 #if CC35_OTA_LITE
