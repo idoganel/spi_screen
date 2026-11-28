@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import select
+from contextlib import nullcontext
 import sys
 import time
 
@@ -16,7 +17,8 @@ TIMEOUT = 120  # Slot erase and failure cleanup can each stall TCP.
 
 
 def checked_path(path):
-    if any(part.casefold() == 'secrets' for candidate in (path, path.resolve()) for part in candidate.parts):
+    if (any(part.casefold() == 'secrets' for part in path.parts)
+            or any(part.casefold() == 'secrets' for part in path.resolve().parts)):
         raise ValueError('choose a container outside secrets')
     return path
 
@@ -28,8 +30,8 @@ def result_json(response):
     return result
 
 
-def control(address, command):
-    connection = http.client.HTTPConnection(str(ipaddress.IPv4Address(address)), timeout=TIMEOUT)
+def control(address, command, *, timeout=TIMEOUT):
+    connection = http.client.HTTPConnection(str(ipaddress.IPv4Address(address)), timeout=timeout)
     try:
         connection.request('GET' if command == 'status' else 'POST', f'/ota/{command}')
         response = connection.getresponse()
@@ -38,7 +40,7 @@ def control(address, command):
         connection.close()
 
 
-def push(address, path, rate=None, progress=None, *, install=False):
+def push(address, path, rate=None, progress=None, *, install=False, socket_context=None):
     address = str(ipaddress.IPv4Address(address))
     route = '/ota/install' if install else '/ota/verify'
     if rate is not None:
@@ -54,25 +56,26 @@ def push(address, path, rate=None, progress=None, *, install=False):
             connection.putheader('Content-Type', 'application/octet-stream')
             connection.putheader('Content-Length', str(length))
             connection.endheaders()
-            while sent < length and not select.select([connection.sock], [], [], 0)[0]:
-                chunk = stream.read(min(16384, length - sent))
-                if not chunk:
-                    raise ValueError('container changed during upload')
-                try:
-                    connection.send(chunk)
-                except OSError as error:
-                    # A board can reply and close while the sender still has bytes queued.
+            with socket_context(connection.sock) if socket_context else nullcontext():
+                while sent < length and not select.select([connection.sock], [], [], 0)[0]:
+                    chunk = stream.read(min(16384, length - sent))
+                    if not chunk:
+                        raise ValueError('container changed during upload')
                     try:
-                        response = connection.getresponse()
-                    except (OSError, http.client.HTTPException) as response_error:
-                        raise error from response_error
-                    break
-                sent += len(chunk)
-                if progress:
-                    progress(sent, length)
-            else:
-                response = connection.getresponse()
-            result = result_json(response)
+                        connection.send(chunk)
+                    except OSError as error:
+                        # A board can reply and close while the sender still has bytes queued.
+                        try:
+                            response = connection.getresponse()
+                        except (OSError, http.client.HTTPException) as response_error:
+                            raise error from response_error
+                        break
+                    sent += len(chunk)
+                    if progress:
+                        progress(sent, length)
+                else:
+                    response = connection.getresponse()
+                result = result_json(response)
             if response.status == 200 and result.get('ok') is True:
                 info = parse(header, length)
                 if sent != length or result.get('bytes') != info.size or result.get('chunks') != info.count:

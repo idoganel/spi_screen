@@ -1,0 +1,556 @@
+"""Serial orchestration and a separate, single HTTP work queue."""
+
+from concurrent.futures import Future, TimeoutError as FutureTimeout
+from contextlib import contextmanager
+from http.client import HTTPException
+import json
+from queue import Empty, Queue
+import socket
+from threading import Event, Lock, Thread
+import time
+
+from benchrun import fields
+import packpush
+import siv_push
+import wifi
+
+from .protocol import (Console, Rejected, Telemetry, clip_info, cpu_groups,
+                       demos, fan_status, running_slot, wifi_address)
+from .settings import file_path
+
+
+class Cancel:
+    def __init__(self):
+        self.event = Event()
+        self.lock = Lock()
+        self.socket = None
+
+    def stop(self):
+        self.event.set()
+        with self.lock:
+            if self.socket is not None:
+                try:
+                    self.socket.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    @contextmanager
+    def watching(self, sock):
+        with self.lock:
+            if self.event.is_set():
+                raise InterruptedError
+            self.socket = sock
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.socket = None
+
+
+class Http:
+    def control(self, ip, action):
+        if action == 'status':
+            return siv_push.control(ip, action, timeout=5)
+        return siv_push.control(ip, action)
+
+    def pack(self, ip, path, progress):
+        return packpush.push(ip, path, progress=progress)
+
+    def update(self, ip, update, rate, progress, install, cancel):
+        if cancel.event.is_set():
+            raise InterruptedError
+        return siv_push.push(ip, file_path(update.path), rate, progress, install=install,
+                             socket_context=cancel.watching)
+
+    def bytes_for(self, update):
+        return file_path(update.path).stat().st_size
+
+
+class NetworkWorker(Thread):
+    def __init__(self):
+        super().__init__(name='demo-http', daemon=True)
+        self.jobs = Queue()
+
+    def submit(self, call, *args):
+        future = Future()
+        self.jobs.put((future, call, args))
+        return future
+
+    def run(self):
+        while (job := self.jobs.get()) is not None:
+            future, call, args = job
+            try:
+                future.set_result(call(*args))
+            except Exception as error:
+                future.set_exception(error)
+
+
+class BoardWorker(Thread):
+    def __init__(self, settings, emit, replay=None):
+        super().__init__(name='demo-board', daemon=True)
+        self.settings, self.emit, self.replay = settings, emit, replay
+        self.http = replay.http if replay else Http()
+        self.network = NetworkWorker()
+        self.jobs = Queue()
+        self.quit = Event()
+        self.stop_requested = Event()
+        self.cancel = None
+        self.console = None
+        self.telemetry = Telemetry()
+        self.ip = ''
+        self.info = {}
+        self.ota = {}
+        self.version = ''
+        self.product = False
+        self.noaudio = True
+        self.playing = False
+        self.play_sample = None
+        self.resume_needed = False
+        self.next_fan = self.next_cpu = self.next_wifi = 0
+        self.pending_reboot = ''
+        self.expected_slot = None
+        self.fan_lock = Lock()
+        self.fan_pending = None
+
+    def submit(self, action, value=None):
+        if action in ('highlight', 'verify', 'install'):
+            self.stop_requested.clear()
+        self.jobs.put((action, value))
+
+    def fan(self, duty):
+        with self.fan_lock:
+            self.fan_pending = duty
+
+    def stop_transfer(self):
+        self.stop_requested.set()
+
+    def close(self):
+        self.stop_transfer()
+        self.quit.set()
+
+    def tick(self):
+        if self.cancel and self.stop_requested.is_set() and not self.cancel.event.is_set():
+            self.cancel.stop()
+
+    def receive(self, kind, value):
+        if kind != 'sys':
+            self.emit(kind, value)
+            return
+        sample = self.telemetry.feed(value)
+        if sample is None:
+            return
+        self.emit('metrics', (sample, self.playing))
+        if self.play_sample:
+            self.play_sample(sample)
+
+    def command(self, command, prefix='LV OK', timeout=5):
+        return self.console.command(command, prefix, timeout)
+
+    def check_link(self):
+        line, _ = self.command('WIFI STATUS', ('WIFI UP ', 'WIFI DOWN '))
+        return wifi_address(line)
+
+    def snapshot(self, connected=True):
+        self.emit('connection', dict(board=connected, ip=self.ip if connected else '',
+                  product=connected and self.product, demos=demos(self.info) if connected else (),
+                  version=self.version if connected else '', ota=self.ota if connected else {},
+                  noaudio=self.noaudio))
+
+    def wait(self, future):
+        while True:
+            self.tick()
+            if self.console is not None:
+                self.console.read()
+            try:
+                return future.result(timeout=0.04)
+            except FutureTimeout:
+                if future.done():
+                    return future.result()
+
+    def refresh_status(self):
+        self.ota = {}
+        if self.ip:
+            try:
+                code, result = self.wait(self.network.submit(self.http.control, self.ip, 'status'))
+                if code == 200 and result.get('ok') and running_slot(result):
+                    self.ota = result
+            except (OSError, ValueError, RuntimeError, HTTPException):
+                pass
+        if not self.ota and self.info.get('variant') == 'lite-siv':
+            # The advertised firmware is capable even if status is temporarily
+            # unavailable. Trial controls still require a validated status.
+            self.ota = {'supported': True}
+        self.snapshot()
+
+    def connect(self, port, networks):
+        self.console = Console(port, self.receive, self.tick, networks)
+        self.info, self.ota, self.version, self.ip = {}, {}, '', ''
+        self.telemetry.reset()
+        self.noaudio = True
+        try:
+            line, _ = self.command('BENCH INFO', 'BENCH build=')
+            self.info = fields(line, 'BENCH ')
+            self.version = str(self.info.get('version', ''))
+            self.emit('bench', line)
+            self.product = not str(self.info.get('variant', '')).startswith('lite')
+        except Rejected:
+            self.product = False
+            line, _ = self.command('SYS VERSION', 'SYS VERSION ')
+            self.version = line.removeprefix('SYS VERSION ')
+            self.emit('bench', f'{line}\nBENCH INFO unavailable on this image.')
+        self.snapshot()
+        if self.product:
+            if self.resume_needed:
+                self.command('LV RESUME')
+                self.resume_needed = False
+            self.command('SYS LOG 500', 'SYS LOG OK')
+        try:
+            self.ip = self.check_link()
+            if not self.ip and (networks or self.replay):
+                self.emit('status', 'Joining Wi-Fi…')
+                self.ip = self.join_wifi(networks)
+        except Rejected:
+            # Some product builds omit Wi-Fi.
+            self.ip = ''
+        self.refresh_status()
+        self.next_wifi = time.monotonic() + 3
+        if self.pending_reboot:
+            self.finish_reboot()
+        else:
+            self.emit('status', 'Ready' if self.ip else 'Board connected · Wi-Fi offline')
+
+    def join_wifi(self, networks):
+        if self.replay:
+            networks = self.replay.networks
+        if wifi.join(self.console.port, networks, exchange_command=self.console.wifi_exchange,
+                     report=lambda line: None):
+            return self.check_link()
+        return ''
+
+    def connect_forever(self):
+        while not self.quit.is_set():
+            networks = ()
+            try:
+                if not self.replay:
+                    try:
+                        path = file_path(self.settings.credentials)
+                        networks = wifi.parse_networks(json.loads(path.read_text(encoding='utf-8-sig')))
+                    except (OSError, ValueError):
+                        pass
+                with self.open_port() as port:
+                    self.connect(port, networks)
+                    self.idle()
+                if self.pending_reboot:
+                    self.snapshot(False)
+                    self.quit.wait(self.replay.reboot_delay if self.replay else 2)
+            except (OSError, ValueError, Rejected):
+                self.snapshot(False)
+                self.emit('status', 'Reconnecting…' if self.pending_reboot else 'Waiting for the board…')
+                self.quit.wait(2)
+            except ImportError:
+                self.emit('status', 'Live mode requires pyserial.')
+                return
+            finally:
+                self.console = None
+
+    def open_port(self):
+        if self.replay:
+            return self.replay.port()
+        from serial import Serial
+        return Serial(self.settings.port, 115200, timeout=0.04, write_timeout=5)
+
+    def run(self):
+        self.network.start()
+        try:
+            self.connect_forever()
+        finally:
+            self.network.jobs.put(None)
+            self.network.join()
+
+    def poll(self, now):
+        if self.product and now >= self.next_fan:
+            self.next_fan = now + 0.25
+            line, _ = self.command('FAN STATUS', 'FAN duty=')
+            self.emit('fan', fan_status(line))
+        if self.product and now >= self.next_cpu:
+            self.read_cpu()
+        if now >= self.next_wifi:
+            self.next_wifi = now + 3
+            try:
+                ip = self.check_link()
+            except Rejected:
+                ip = ''
+            if not ip and (self.ip or self.pending_reboot) and (self.console.networks or self.replay):
+                ip = self.join_wifi(self.console.networks)
+            if ip != self.ip or (self.pending_reboot and not running_slot(self.ota)):
+                self.ip = ip
+                self.refresh_status()
+                if self.pending_reboot:
+                    self.finish_reboot()
+
+    def read_cpu(self):
+        self.next_cpu = time.monotonic() + 3
+        _, lines = self.command('SYS CPU', 'SYS CPU window_ms=')
+        self.emit('cpu', (cpu_groups(lines), '\n'.join(line for line in lines if line.startswith('SYS CPU '))))
+
+    def idle(self):
+        while not self.quit.is_set():
+            try:
+                action, value = self.jobs.get_nowait()
+            except Empty:
+                with self.fan_lock:
+                    duty, self.fan_pending = self.fan_pending, None
+                if duty is not None and self.product:
+                    self.command(f'FAN {duty}', 'FAN OK duty=')
+                try:
+                    self.poll(time.monotonic())
+                except Rejected:
+                    self.next_fan = time.monotonic() + 3
+                self.console.read()
+                continue
+            try:
+                if self.dispatch(action, value):
+                    return
+            except (Rejected, ValueError) as error:
+                self.emit('status', str(error))
+            except OSError:
+                self.emit('status', 'Console connection interrupted.')
+                raise
+            finally:
+                if action != 'raw' and not self.pending_reboot:
+                    self.emit('busy', False)
+
+    def dispatch(self, action, value):
+        if action in ('highlight', 'video'):
+            self.play(value if action == 'highlight' else None)
+        elif action == 'fan_screen':
+            for command in ('LV RESUME', 'LV SCENE fan', 'LV DEMO live'):
+                self.command(command)
+        elif action == 'scene':
+            if value in demos(self.info):
+                self.command('LV SCENE ' + value)
+        elif action == 'raw':
+            self.command(value, None, 120)
+        elif action in ('verify', 'install'):
+            self.cancel = Cancel()
+            try:
+                self.tick()
+                self.wait(self.start_update(value, action == 'install'))
+                if action == 'install':
+                    self.refresh_status()
+            finally:
+                self.cancel = None
+        elif action in ('reboot', 'accept', 'rollback'):
+            self.reboot(action)
+            return True
+        return False
+
+    def ensure_clip(self, audio):
+        clip = self.settings.clip
+        _, lines = self.command('ASSET LIST', 'ASSET OK', 15)
+        duration, has_audio = clip_info(lines, clip)
+        if duration and (not audio or has_audio):
+            return duration
+        if not self.ip:
+            raise Rejected('Connect Wi-Fi to load the demo clip.')
+        self.emit('status', 'Loading the demo clip…')
+        try:
+            self.wait(self.network.submit(self.http.pack, self.ip, file_path(self.settings.pack),
+                     lambda sent, total: self.emit('pack', (sent, total))))
+        except (OSError, ValueError, RuntimeError, HTTPException):
+            raise Rejected('Could not load the demo clip. Check the configured pack and Wi-Fi.') from None
+        self.command('ASSET SRC psram', 'ASSET OK')
+        _, lines = self.command('ASSET LIST', 'ASSET OK', 15)
+        duration, has_audio = clip_info(lines, clip)
+        if not duration or (audio and not has_audio):
+            raise Rejected('The demo pack is missing the clip or its audio track.')
+        return duration
+
+    def start_update(self, update, install=False):
+        return self.network.submit(self.transfer, self.ip, update, install, self.cancel)
+
+    def transfer(self, ip, update, install, cancel):
+        self.emit('update_start', install)
+        began = last = time.monotonic()
+        last_sent = 0
+
+        def progress(sent, total):
+            nonlocal last, last_sent
+            now = time.monotonic()
+            elapsed = now - last
+            if elapsed >= 0.25 or sent == total:
+                rate = (sent - last_sent) / max(elapsed, 0.001) / 1000
+                if elapsed < 0.25:
+                    rate = sent / max(now - began, 0.001) / 1000
+                self.emit('progress', (sent, total, rate))
+                last, last_sent = now, sent
+
+        try:
+            code, result = self.http.update(ip, update, self.settings.rate, progress, install, cancel)
+            if code != 200 and result.get('ok'):
+                result = {'ok': False, 'reason': f'HTTP {code}'}
+        except (OSError, ValueError, RuntimeError, HTTPException):
+            result = {'ok': False, 'reason': 'transfer_failed'}
+        if cancel.event.is_set() and not result.get('ok'):
+            result = {'ok': False, 'reason': 'cancelled'}
+        self.emit('result', result)
+        return result
+
+    def play(self, highlight):
+        # None means one ordinary playback. The highlight variants carry an
+        # explicit audio boolean so video-only still runs the update workflow.
+        is_highlight = highlight is not None
+        if is_highlight and (not self.ip or (not highlight and not self.noaudio)):
+            raise Rejected('This highlight is unavailable.')
+        update = self.settings.highlight_update
+        self.cancel = Cancel() if is_highlight else None
+        pending = None
+        first_frame_at = None
+        seconds = frames = 0
+        paused = False
+        waiting_for_play = False
+
+        def advance(sample):
+            nonlocal pending, first_frame_at, seconds, frames
+            if sample.video:
+                if first_frame_at is None:
+                    first_frame_at = time.monotonic()
+                else:
+                    seconds += sample.seconds
+                    frames += sample.video
+            if (is_highlight and first_frame_at is not None and pending is None
+                    and not self.stop_requested.is_set()
+                    and time.monotonic() >= first_frame_at + (self.replay.overlap_delay if self.replay else 1)):
+                pending = self.start_update(update)
+
+        try:
+            self.tick()
+            seconds_per_loop = self.ensure_clip(is_highlight)
+            loops = self.settings.loops if is_highlight else 1
+            if is_highlight and not self.replay:
+                try:
+                    size = self.http.bytes_for(update)
+                except OSError:
+                    raise Rejected('The configured update file is unavailable.') from None
+                estimated = size / ((self.settings.rate or 125) * 1000)
+                needed = int((1.5 * estimated + 3) / seconds_per_loop) + 1
+                if needed > 1000:
+                    raise Rejected('The update needs a higher rate cap to fit during playback.')
+                loops = max(loops, needed)
+            if self.cancel and self.cancel.event.is_set():
+                self.emit('status', 'Highlight stopped.')
+                return
+            if is_highlight:
+                self.command('SYS RESET', 'SYS RESET OK')
+                self.telemetry.reset(zero=True)
+                self.command('SYS LOG 500', 'SYS LOG OK')
+            paused = True
+            self.resume_needed = True
+            self.command('LV PAUSE')
+            self.playing, self.play_sample = True, advance
+            self.emit('play', (True, highlight))
+            self.emit('status', 'Playing video…')
+            argument = ' noaudio' if highlight is False else ''
+            waiting_for_play = True
+            try:
+                ack, lines = self.command(f'ASSET PLAY {self.settings.clip} {loops}{argument}',
+                                          ('ASSET OK', 'ASSET ERROR'), seconds_per_loop * loops * 2 + 15)
+            except Rejected:
+                waiting_for_play = False
+                raise
+            waiting_for_play = False
+            self.play_sample = None
+            self.playing = False
+            self.command('LV RESUME')
+            paused = self.resume_needed = False
+            self.emit('play', (False, highlight))
+            result_line = next((line for line in lines if line.startswith(('ASSET AV ', 'ASSET PLAY '))), '')
+            if ack.startswith('ASSET ERROR') or (highlight is False and result_line.startswith('ASSET AV ')):
+                unsupported = (first_frame_at is None and 'invalid command' in ack
+                               or result_line.startswith('ASSET AV '))
+                if highlight is False and unsupported:
+                    self.noaudio = False
+                    self.snapshot()
+                    raise Rejected('This firmware rejected silent video playback.')
+                raise Rejected('Video playback failed.')
+            if is_highlight:
+                result = self.wait(pending) if pending else {}
+                if self.cancel.event.is_set():
+                    self.emit('status', 'Highlight stopped. Fan screen resumed.')
+                elif not result.get('ok'):
+                    self.emit('status', 'Update failed.' if pending else 'Video ended before the update started.')
+                else:
+                    play = fields(result_line, '')
+                    fps = play.get('achieved_fps')
+                    if fps is None and 'play_t_ms' in play:
+                        start, end = map(int, play['play_t_ms'].split('/'))
+                        if end > start:
+                            fps = 1000 * play['frames'] / (end - start)
+                    if fps is None and seconds:
+                        fps = frames / seconds
+                    fps_text = f'{fps:.1f} fps' if fps is not None else 'Frame rate unavailable'
+                    dropped, gaps = play.get('over50', 0), play.get('underruns', 0)
+                    audio = 'audio off' if not highlight else f'{gaps} audio gaps' if gaps else 'audio OK'
+                    message = f'{result.get("kb_s", 0)} KB/s · {fps_text} · {dropped} dropped · {audio}'
+                    self.emit('summary', message)
+                    self.emit('status', 'Highlight complete. Fan screen resumed.')
+            else:
+                self.emit('status', 'Video complete.')
+        finally:
+            self.play_sample = None
+            self.playing = False
+            try:
+                if paused and not waiting_for_play:
+                    self.command('LV RESUME')
+                    self.resume_needed = False
+            finally:
+                self.emit('play', (False, highlight))
+                cancel, self.cancel = self.cancel, None
+                if pending and not pending.done():
+                    cancel.stop()
+                    self.wait(pending)
+
+    def reboot(self, action):
+        first_slot = running_slot(self.ota).get('slot')
+        if action == 'rollback':
+            primary = next((row for row in self.ota.get('slots', ()) if row.get('primary')), {})
+            self.expected_slot = primary.get('slot')
+        else:
+            self.expected_slot = first_slot
+        if action != 'reboot':
+            request = 'reject' if action == 'rollback' else 'accept'
+            self.control(request, 200)
+        self.control('reboot', 202)
+        self.pending_reboot = action
+        self.emit('reboot', 'Rebooting…')
+        self.emit('status', 'Rebooting…')
+
+    def control(self, action, expected):
+        try:
+            code, result = self.wait(self.network.submit(self.http.control, self.ip, action))
+        except (OSError, ValueError, HTTPException):
+            raise Rejected('The board did not acknowledge the update command.') from None
+        if code != expected or not result.get('ok'):
+            self.refresh_status()
+            raise Rejected(f'Update command rejected ({result.get("reason", "unknown")}).')
+
+    def finish_reboot(self):
+        slot = running_slot(self.ota)
+        if not slot:
+            self.emit('status', 'Waiting for firmware status…')
+            return
+        action, self.pending_reboot = self.pending_reboot, ''
+        version = slot.get('version', '')
+        if self.ota.get('trial'):
+            status = f'Trial {version}'
+        elif action == 'accept':
+            status = ('Accepted' if slot.get('primary') and slot.get('slot') == self.expected_slot
+                      else 'Acceptance could not be confirmed.')
+        elif action == 'rollback':
+            status = (f'Rolled back to {version}' if slot.get('slot') == self.expected_slot
+                      else 'Rollback could not be confirmed.')
+        else:
+            status = f'Running {version} · trial unavailable'
+        self.emit('reboot', status)
+        self.emit('status', status)
+        self.emit('busy', False)

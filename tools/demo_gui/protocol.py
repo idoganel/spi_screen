@@ -1,0 +1,190 @@
+"""Console record routing and telemetry calculations."""
+
+from dataclasses import dataclass
+from ipaddress import IPv4Address
+import re
+
+from benchrun import Board, ERRORS, fields
+import wifi
+
+
+class Rejected(RuntimeError):
+    """A command completed with an error reply."""
+
+
+def line_kind(line):
+    if line.startswith('SYS t='):
+        return 'stream'
+    if line.startswith(('OTA DATA ', 'OTA TRIAL ', 'WIFI LOST ')):
+        return 'notice'
+    return 'reply'
+
+
+class Console(Board):
+    def __init__(self, port, emit, tick, networks=(), clock=None):
+        super().__init__(port, **({'clock': clock} if clock else {}))
+        self.emit, self.tick, self.networks = emit, tick, networks
+        self.echo = ''
+        self.echo_seen = False
+
+    def event(self, kind, data, at=None):
+        self.emit(kind, data)
+
+    def send(self, command):
+        self.echo = command
+        self.echo_seen = False
+        if not command.upper().startswith(('WIFI JOIN', 'WIFI SAVE')):
+            self.emit('log', '> ' + wifi.mask(command, self.networks))
+        super().send(command)
+
+    def read(self):
+        try:
+            line = super().read()
+        except ValueError:
+            if len(self.pending) > 8192:
+                raise
+            self.tick()
+            return ''
+        self.tail.clear()
+        if line == self.echo:
+            self.echo_seen = True
+            line = ''
+        elif line.upper().startswith(('WIFI JOIN', 'WIFI SAVE')):
+            line = ''
+        elif line:
+            self.emit('log', wifi.mask(line, self.networks))
+        else:
+            # Firmware's prompt has no trailing newline.
+            tail = bytes(self.pending).lstrip(b'\r\n')
+            if tail == b'> ':
+                self.pending.clear()
+                line = '> '
+        self.tick()
+        return line
+
+    def command(self, command, prefixes, timeout=5):
+        self.send(command)
+        until = self.clock() + timeout
+        lines = []
+        while self.clock() < until:
+            line = self.read()
+            if not line or line_kind(line) != 'reply':
+                continue
+            if line == '> ' and prefixes is None:
+                if self.echo_seen or lines:
+                    return line, lines
+                continue
+            if line == '> ':
+                # A logger row can consume a prefix prompt. Typed commands
+                # use explicit reply terminators and can ignore the prompt.
+                continue
+            lines.append(line)
+            # ASSET PLAY always emits its terminal ASSET OK/ERROR after
+            # any intermediate audio error and after returning the display.
+            if prefixes is not None and line.startswith(prefixes):
+                return line, lines
+            terminal_error = line.startswith(ERRORS)
+            if command.startswith('ASSET PLAY '):
+                terminal_error = line.startswith('ERROR ')
+            if prefixes is not None and terminal_error:
+                raise Rejected(wifi.mask(line, self.networks))
+        raise TimeoutError('Console reply timed out.')
+
+    def wifi_exchange(self, port, command, prefixes, timeout):
+        return self.command(command.decode('ascii').rstrip(), prefixes, timeout)[0]
+
+
+DELTA_KEYS = ('t', 'frames', 'video_frames', 'over50', 'underruns', 'idle_ticks')
+
+
+@dataclass(frozen=True)
+class Sample:
+    seconds: float
+    frames: int
+    video: int
+    dropped: int
+    underruns: int
+    cpu: float
+    audio: bool
+
+    def fps(self, playing):
+        return (self.video if playing else self.frames) / self.seconds
+
+
+class Telemetry:
+    def __init__(self):
+        self.previous = None
+
+    def reset(self, zero=False):
+        self.previous = dict.fromkeys(DELTA_KEYS, 0) if zero else None
+
+    def feed(self, row):
+        if any(type(row.get(key)) is not int for key in DELTA_KEYS):
+            return None
+        previous, self.previous = self.previous, row
+        if previous is None:
+            return None
+        ms, frames, video, drops, audio, idle = (row[key] - previous[key] for key in DELTA_KEYS)
+        if ms <= 0 or min(frames, video, drops, audio, idle) < 0:
+            return None
+        return Sample(ms / 1000, frames, video, drops, audio,
+                      min(100, max(0, 100 - 100 * idle / ms)), bool(row.get('i2s_running')))
+
+
+CPU_GROUPS = {
+    'UI': ('lvgl',),
+    'Video': ('lcd_console', 'spi_console', 'media', 'asset', 'video', 'audio'),
+    'Wi-Fi': ('transport', 'tcpip', 'wifi', 'wlan', 'hif'),
+    'Update': ('siv', 'ota', 'http', 'web'),
+    'Idle': ('idle',),
+}
+
+
+def cpu_groups(lines):
+    totals = dict.fromkeys((*CPU_GROUPS, 'Other'), 0.0)
+    for line in lines:
+        if line.startswith('SYS CPU task='):
+            row = fields(line, 'SYS CPU ', ('task', 'pct'))
+            name = str(row['task']).lower()
+            group = next((group for group, prefixes in CPU_GROUPS.items()
+                          if name.startswith(prefixes)), 'Other')
+            totals[group] += row['pct']
+    return totals
+
+
+def fan_status(line):
+    row = fields(line, 'FAN ', ('duty', 'rpm'))
+    duty = int(row['duty'].removesuffix('%'))
+    if not 0 <= duty <= 100 or type(row['rpm']) is not int or row['rpm'] < 0:
+        raise ValueError('Invalid fan status.')
+    return row['rpm'], duty
+
+
+def wifi_address(line):
+    if line.startswith('WIFI UP '):
+        return str(IPv4Address(fields(line, 'WIFI UP ', ('ip',))['ip']))
+    return ''
+
+
+def clip_info(lines, clip):
+    audio = any(line.startswith(clip + '_audio type=AUDIO ') for line in lines)
+    for line in lines:
+        if line.startswith(clip + ' type=VIDEO '):
+            row = fields(line, clip + ' ', ('frames', 'fps'))
+            num, den = map(int, row['fps'].split('/'))
+            if min(num, den, row['frames']) > 0:
+                return row['frames'] * den / num, audio
+    return 0, audio
+
+
+def demos(info):
+    return tuple(name for name in str(info.get('lvgl_demos', '')).split(',')
+                 if re.fullmatch(r'[a-z][a-z0-9_]*', name))
+
+
+def running_slot(status):
+    slot = status.get('running_slot')
+    slots = status.get('slots', ())
+    if slot not in (1, 2) or not isinstance(slots, (list, tuple)):
+        return {}
+    return next((row for row in slots if isinstance(row, dict) and row.get('slot') == slot), {})

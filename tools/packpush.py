@@ -42,7 +42,7 @@ def request(address, method, path, body=None, timeout=120):
         connection.close()
 
 
-def push(address, path, timeout=120):
+def push(address, path, timeout=120, *, progress=None):
     size, crc = inspect_pack(path)
     connection = http.client.HTTPConnection(address, timeout=timeout)
     began = time.monotonic()
@@ -51,9 +51,13 @@ def push(address, path, timeout=120):
         connection.putheader('Content-Type', 'application/octet-stream')
         connection.putheader('Content-Length', str(size))
         connection.endheaders()
+        sent = 0
         with path.open('rb') as stream:
             while chunk := stream.read(65536):
                 connection.send(chunk)
+                sent += len(chunk)
+                if progress:
+                    progress(sent, size)
         response = connection.getresponse()
         result = json.loads(response.read(65536))
         if response.status != 200 or result.get('ok') is not True:
