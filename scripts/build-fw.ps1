@@ -49,6 +49,18 @@ try {
         $build_parents += @($lite_root, $version_root)
         $fw_build = Join-Path $version_root $variant
     }
+    # O1c: CC35_FLASH_MB=16 builds the full product for the 16 MB W25Q12PW into build/mb16/<VERSION>.
+    $mb_flag = if ($settings.ContainsKey('CC35_FLASH_MB')) { $settings['CC35_FLASH_MB'] } else { $env:CC35_FLASH_MB }
+    $mb16 = $mb_flag -ceq '16'
+    $mb16_version = $null
+    if ($mb16) {
+        if ($lite) { throw 'CC35_FLASH_MB=16 is the full product; CC35_OTA_LITE=1 is the 4 MB lite image.' }
+        $mb16_version = if ($settings.ContainsKey('VERSION')) { $settings['VERSION'] } elseif ($env:VERSION) { $env:VERSION } else { '0.3.0.0' }
+        if ($mb16_version -cnotmatch '^0(?:\.(?:0|[1-9][0-9]{0,9})){3}$') { throw 'Invalid 16 MB version (major must be 0).' }
+        $mb16_root = Join-Path $build_root 'mb16'
+        $build_parents += @($mb16_root)
+        $fw_build = Join-Path $mb16_root $mb16_version
+    }
     foreach ($directory in ($build_parents + @($fw_build, (Join-Path $fw_build 'temp')))) {
         if (Test-Path -LiteralPath $directory) {
             $item = Get-Item -LiteralPath $directory -Force
@@ -143,6 +155,8 @@ try {
         $siv = if ($settings.ContainsKey('CC35_SIV_OTA')) { $settings['CC35_SIV_OTA'] } else { $env:CC35_SIV_OTA }
         if ($siv -ceq '1') { $audit_args += '--siv' }
         & python -B tools/ota_lite_audit.py @audit_args
+    } elseif ($mb16) {
+        & python -B tools/fw_audit.py --mb16 $fw_build $mb16_version
     } else {
         & python -B tools/fw_audit.py
     }

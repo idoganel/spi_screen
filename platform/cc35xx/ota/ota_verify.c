@@ -1,9 +1,10 @@
 #include "ota_verify.h"
 
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
 #include "audio_i2s.h"
 #include "siv_app.h"
-#else
+#endif
+#if !CC35_OTA_LITE
 #include "asset_service.h"
 #endif
 #include "bringup.h"
@@ -27,11 +28,12 @@ typedef struct {
     const char *reason;
     uint32_t chunks, bytes, slowest_us, kb_s, cap;
     uint64_t total_us, recv_us, crypto_us;
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
     uint64_t flash_us;
     uint32_t start_us, write_us, data_kb_s;
     int install;
-#else
+#endif
+#if !CC35_OTA_LITE
     uint32_t stalls;
 #endif
 } ota_result;
@@ -40,7 +42,7 @@ static struct {
     siv_ota_stream stream;
     ota_result last;
     int active, hsm_open;
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
     siv_fwu_status slots;
     ota_lite_progress progress;
     uint32_t active_cap, progress_bytes, progress_total;
@@ -63,7 +65,7 @@ static void ota_verify_trace(int end, uint32_t value)
 }
 #endif
 
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
 uint32_t siv_app_time_us(void) { return ota_verify_now(); }
 void siv_app_rebooting(void) { cc35_cache_flush(); }
 
@@ -130,20 +132,22 @@ static void ota_verify_json(char out[OTA_JSON_BYTES], const ota_result *r)
              "{\"ok\":%s,\"reason\":\"%s\",\"chunks\":%" PRIu32 ",\"bytes\":%" PRIu32
              ",\"ms_total\":%" PRIu64 ",\"ms_recv\":%" PRIu64 ",\"ms_crypto\":%" PRIu64
              ",\"slowest_chunk_us\":%" PRIu32 ",\"kb_s\":%" PRIu32 ",\"rate_cap\":%" PRIu32
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
              ",\"mode\":\"%s\",\"staged\":%s,\"ms_start\":%" PRIu32 ",\"ms_fwu\":%" PRIu64
              ",\"max_write_us\":%" PRIu32 ",\"data_kb_s\":%" PRIu32
-#else
+#endif
+#if !CC35_OTA_LITE
              ",\"stalls\":%" PRIu32
 #endif
              "}",
              r->reason ? "false" : "true", r->reason ? r->reason : "none", r->chunks, r->bytes,
              r->total_us / 1000u, r->recv_us / 1000u, r->crypto_us / 1000u, r->slowest_us, r->kb_s, r->cap
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
              , r->install ? "install" : "verify", r->install && !r->reason ? "true" : "false",
              r->start_us / 1000u, r->flash_us / 1000u,
              r->write_us, r->data_kb_s
-#else
+#endif
+#if !CC35_OTA_LITE
              , r->stalls
 #endif
              );
@@ -155,7 +159,7 @@ void ota_verify_reject(char out[OTA_JSON_BYTES], const char *reason, const asset
     uint32_t cap = request && request->has_rate ? request->rate : ota_rate;
     taskEXIT_CRITICAL();
     ota_result result = {.reason = reason, .cap = cap};
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
     result.install = request && request->route == ASSET_HTTP_OTA_INSTALL;
 #endif
     ota_verify_json(out, &result);
@@ -200,17 +204,21 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
                     size_t offset, size_t count, char out[OTA_JSON_BYTES])
 {
     ota_result result = {0};
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
     siv_fwu_target target = {.peer_error = ota_verify_peer_error, .peer = &socket};
     siv_fwu fwu = siv_app_updater(&target);
     result.install = request->route == ASSET_HTTP_OTA_INSTALL;
 #endif
     taskENTER_CRITICAL();
     result.cap = request->has_rate ? request->rate : ota_rate;
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
     result.reason = siv_ota_route_guard(result.install ? OTA_ROUTE_INSTALL : OTA_ROUTE_VERIFY,
                                        ota_verify_mode());
     if (!result.reason && !wifi_joined()) { result.reason = "wifi"; }
+#if !CC35_OTA_LITE
+    /* The product's pack writer is a second flash/PSRAM client: never run both. */
+    if (!result.reason && asset_service_upload_pending()) { result.reason = "busy"; }
+#endif
     if (!result.reason && result.install && !ota_verify_state.slots.running) { result.reason = "slot_query"; }
     if (!result.reason) {
         if (result.install) { siv_app_destination(&target, &ota_verify_state.slots); }
@@ -232,9 +240,10 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
 
     siv_ota_stream *s = &ota_verify_state.stream;
     siv_ota_begin(s, request->length);
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
     s->fwu = result.install ? &fwu : NULL;
-#elif CC35_BENCH_TRACE
+#endif
+#if CC35_BENCH_TRACE && !CC35_OTA_LITE
     s->observe_chunk = ota_verify_trace;
 #endif
     uint32_t start = ota_verify_now(), last_read = start, sample = start;
@@ -257,7 +266,7 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
         uint32_t now = ota_verify_now();
         result.total_us += (uint32_t)(now - sample);
         sample = now;
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
         uint32_t total = s->update.container.plaintext_len;
         uint32_t percent = total ? (uint32_t)((uint64_t)s->bytes * 100u / total) : 0;
         uint32_t kb_s = (uint32_t)(result.total_us > target.start_us ?
@@ -282,7 +291,7 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
         last_read = ota_verify_now();
     }
     if (!reason && lwip_recv(socket, input, 1, MSG_PEEK | MSG_DONTWAIT) > 0) { reason = "size"; }
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
     uint64_t chunk_fwu_us = target.flash_us;
     if (result.install && !reason) { reason = ota_verify_peer_error(&socket); }
 #endif
@@ -293,7 +302,7 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
     result.chunks = s->update.next;
     result.bytes = s->bytes;
     result.kb_s = (uint32_t)(result.total_us ? (uint64_t)result.bytes * 1000u / result.total_us : 0);
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
     if (target.transport_error && result.reason && !strcmp(result.reason, "start")) {
         result.reason = target.transport_error;
     }
@@ -305,14 +314,15 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
         (uint64_t)result.bytes * 1000u / (result.total_us - result.start_us) : 0);
     siv_fwu_status slots;
     if (result.install) { siv_app_slots(&slots); }
-#else
+#endif
+#if !CC35_OTA_LITE
     result.stalls = s->stalls;
 #endif
     siv_wipe(input, SIV_OTA_BURST);
 
     taskENTER_CRITICAL();
     ota_verify_state.last = result;
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
     ota_verify_state.last_valid = 1;
     if (result.install) { ota_verify_state.slots = slots; }
     ota_verify_state.progress.reason = result.reason;
@@ -324,9 +334,10 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
     taskEXIT_CRITICAL();
     ota_verify_json(out, &result);
     char line[OTA_JSON_BYTES + 24];
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
     snprintf(line, sizeof(line), "OTA DATA %s %s\r\n", result.install ? "install" : "verify", out);
 #else
+    /* verify-only product image (no FWU adapter) */
     snprintf(line, sizeof(line), "OTA DATA verify %s\r\n", out);
 #endif
     cc35_console_write(line);
@@ -336,7 +347,7 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
     return code;
 }
 
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
 void ota_verify_status(char out[OTA_STATUS_BYTES])
 {
     char last_json[OTA_JSON_BYTES], slot_json[2][128];
@@ -422,8 +433,14 @@ void ota_verify_reboot(void)
 int ota_verify_command(const char *line)
 {
     if (!strcmp(line, "OTA STATUS")) {
+#if CC35_OTA_INSTALL
 #if CC35_OTA_LITE
         char out[OTA_STATUS_BYTES + 16] = "OTA STATUS ";
+#else
+        /* The product's console task keeps a 4 KiB stack: the 1.1 KB reply lives in .bss. */
+        static char out[OTA_STATUS_BYTES + 16];
+        strcpy(out, "OTA STATUS ");
+#endif
         ota_verify_status(out + 11);
         strcat(out, "\r\n");
         cc35_console_write(out);
@@ -441,7 +458,7 @@ int ota_verify_command(const char *line)
                  last.total_us || last.reason ? json : "null");
         cc35_console_write(out);
 #endif
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
     } else if (!strcmp(line, "OTA ACCEPT") || !strcmp(line, "OTA REJECT") || !strcmp(line, "OTA REBOOT")) {
         siv_ota_route route = !strcmp(line, "OTA ACCEPT") ? OTA_ROUTE_ACCEPT :
                               !strcmp(line, "OTA REJECT") ? OTA_ROUTE_REJECT : OTA_ROUTE_REBOOT;
@@ -471,7 +488,7 @@ int ota_verify_command(const char *line)
             cc35_console_write(out);
         }
     } else if (!strcmp(line, "OTA") || !strncmp(line, "OTA ", 4)) {
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
         cc35_console_write("OTA STATUS | OTA ACCEPT | OTA REJECT | OTA REBOOT | OTA RATE <KB/s|0>\r\n");
 #else
         cc35_console_write("OTA STATUS | OTA RATE <KB/s|0>\r\n");

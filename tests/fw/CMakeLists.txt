@@ -170,6 +170,19 @@ foreach(case split corrupt rate http install install_corrupt)
     add_test(NAME siv_ota_${case} COMMAND test_siv_ota ${case})
 endforeach()
 set_tests_properties(siv_ota_split siv_ota_install PROPERTIES TIMEOUT 60)
+# O1c: the same stream tests with the install path compiled into the full (non-lite) product, 16 MB slot.
+add_executable(test_siv_ota16 test_siv_ota.c ../../common/ota/siv_ota.c ../../assets/asset_http.c
+    ${siv_core}/siv.c ${siv_core}/siv_soft.c ${siv_core}/siv_container.c)
+target_include_directories(test_siv_ota16 PRIVATE ${siv_core} ../../common/ota ../../assets)
+target_compile_definitions(test_siv_ota16 PRIVATE CC35_SIV_OTA=1 CC35_OTA_INSTALL=1 CC35_OTA_SLOT_KB=6588)
+if(MSVC)
+    target_compile_options(test_siv_ota16 PRIVATE /W4 /WX)
+endif()
+foreach(case split corrupt rate http install install_corrupt)
+    add_test(NAME siv_ota16_${case} COMMAND test_siv_ota16 ${case})
+endforeach()
+set_tests_properties(siv_ota16_split siv_ota16_install PROPERTIES TIMEOUT 60)
+add_test(NAME mb16_layout_audit COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/test_mb16_layout.py")
 add_test(NAME siv_push_fake_server COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/test_siv_push.py"
     "${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME ota_lite_audit_policy COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/test_ota_lite_audit.py"

@@ -2,6 +2,10 @@
 #define ASSET_HTTP_H
 #include "asset_pack.h"
 #include "play_stop.h"
+/* Install routes: lite image, and the 16 MB product (O1c). See common/ota/siv_ota.h. */
+#ifndef CC35_OTA_INSTALL
+#define CC35_OTA_INSTALL CC35_OTA_LITE
+#endif
 #if CC35_OTA_LITE
 #define ASSET_HTTP_HEADERS 1460U
 #else
@@ -14,7 +18,7 @@ typedef enum {
 #endif
 #if CC35_SIV_OTA
     ASSET_HTTP_OTA_VERIFY,
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
     ASSET_HTTP_OTA_INSTALL, ASSET_HTTP_OTA_STATUS, ASSET_HTTP_OTA_ACCEPT,
     ASSET_HTTP_OTA_REJECT, ASSET_HTTP_OTA_REBOOT,
 #endif

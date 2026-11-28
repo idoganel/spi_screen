@@ -3,10 +3,22 @@
 
 #include "siv_update.h"
 
+/* The image can install an update (FWU path): the lite image and, since O1c, the 16 MB product.
+ * The firmware makefile defines it; host tests that only know CC35_OTA_LITE get the lite value. */
+#ifndef CC35_OTA_INSTALL
+#define CC35_OTA_INSTALL CC35_OTA_LITE
+#endif
+
 #define SIV_OTA_CHUNK 4096u
 #define SIV_OTA_BURST 1460u
 #define SIV_OTA_STALL_US 33333u
+#ifdef CC35_OTA_SLOT_KB
+/* 16 MB layout: the signed file may fill the whole vendor slot (app KB plus the two GPE sectors),
+ * less the 4 KiB PSA prefix, plus the 20 header bytes PSA keeps out of the slot. */
+#define SIV_OTA_IMAGE_MAX (CC35_OTA_SLOT_KB * 1024u + 8192u - 4096u + 20u)
+#else
 #define SIV_OTA_IMAGE_MAX (0x1bb000u - 8192u)
+#endif
 #define SIV_OTA_BODY_MAX (SIV_HEADER_BYTES + SIV_OTA_IMAGE_MAX + \
                           SIV_BLOCK * ((SIV_OTA_IMAGE_MAX + SIV_OTA_CHUNK - 1u) / SIV_OTA_CHUNK))
 
@@ -18,9 +30,10 @@ typedef struct {
     uint64_t crypto_us;
     size_t used;
     const char *error;
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
     const siv_fwu *fwu;
-#else
+#endif
+#if !CC35_OTA_LITE
     uint32_t stalls;
 #if CC35_BENCH_TRACE
     /* Optional observer: start at a complete input chunk (bytes), end after verification (us). */
@@ -30,10 +43,14 @@ typedef struct {
 } siv_ota_stream;
 
 void siv_ota_begin(siv_ota_stream *stream, uint32_t length);
-#if CC35_OTA_LITE
-#define SIV_OTA_LITE_IMAGE_MAX (0x17c000u - 4096u + 20u)
-#define SIV_OTA_LITE_BODY_MAX (SIV_HEADER_BYTES + SIV_OTA_LITE_IMAGE_MAX + \
-    SIV_BLOCK * ((SIV_OTA_LITE_IMAGE_MAX + SIV_OTA_CHUNK - 1u) / SIV_OTA_CHUNK))
+#if CC35_OTA_INSTALL
+#ifdef CC35_OTA_SLOT_KB
+#define SIV_OTA_INSTALL_IMAGE_MAX SIV_OTA_IMAGE_MAX
+#else
+#define SIV_OTA_INSTALL_IMAGE_MAX (0x17c000u - 4096u + 20u)
+#endif
+#define SIV_OTA_INSTALL_BODY_MAX (SIV_HEADER_BYTES + SIV_OTA_INSTALL_IMAGE_MAX + \
+    SIV_BLOCK * ((SIV_OTA_INSTALL_IMAGE_MAX + SIV_OTA_CHUNK - 1u) / SIV_OTA_CHUNK))
 
 typedef enum {
     OTA_ROUTE_VERIFY, OTA_ROUTE_INSTALL, OTA_ROUTE_STATUS,

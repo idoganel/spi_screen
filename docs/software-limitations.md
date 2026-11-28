@@ -662,3 +662,28 @@ no code depends on it.
   On upgrade, recheck `DMAWFF3_configureChannel`, completion/error bits
   and restore both the TX-only and SDK SPI paths with a normal LCD draw
   after the probe.
+
+## 27. 16 MB W25Q12PW OTA map for the full product (O1c)
+
+- **Toolbox/SDK behaviour.** For the 16 MB OTA map `Mem_cfg` computes the two vendor slots from the free flash
+  (6,588 KB of app payload each with the 1,280 KB asset store and 128 KB NVS, capped at 8 MB). The generated
+  `ti_build_linker.cmd.toolbox` still reports `FLASH_SIZE = 0x6a2000`, 200 KB above the real slot, as it does for
+  the 4 MB maps (#13). Setting the flash type resets the sizes of the protected-storage section, so the product
+  sizes must be set after it.
+- **We do.**
+  - `configure-wifi.ps1 -Mb16Build` appends `flash_device_type = "W25Q12PW"`, `flash_device_size = 16`,
+    `ota = true`, NVS 128 KB, vendor-specific 1,280 KB and the vendor version to the generated syscfg copy. BL2
+    and WSOC keep TI's 400/450 KB defaults.
+  - The linker takes the app payload size from `mem_cfg_extra.txt` plus two GPE sectors (`CC35_FLASH16_VENDOR_KIB`,
+    like the lite image), and the C code gets the same number as `CC35_OTA_SLOT_KB` for its HTTP size limits.
+  - The product links the lite image's FWU adapter (`prepare-siv-ota.py --install`: vendor-only accept/reboot,
+    generated `psa_fwu.c`, `siv_fwu.c`) and omits the stock `FWU.a` (#16, #24).
+  - `tools/mb16_layout.py` derives the whole map from the `Mem_cfg` rules; `fw_audit.py --mb16` compares it with
+    every symbol of the generated `ti_flash_map_config.c` and checks that no vendor slot overlaps the store, NVS,
+    keys or the TI images.
+  - `scripts/flash-16mb.ps1` passes `--flash_type W25Q12PW` to `full_flash_erase` and `--erase_timeout 300` to
+    `programming` (the TI bootloader clears a larger map than the 110 s default was sized for), using the staged
+    Toolbox only.
+- **Upgrade check.** Re-run `python -B tools/mb16_layout.py` and the 16 MB build: the audit fails if a Toolbox
+  update changes the slot rule, the 8 MB cap or the GPE sizes. Check whether `FLASH_SIZE` tracks the slot yet, and
+  whether `programming` erases the undeclared slot-2 regions after a layout change (#19).

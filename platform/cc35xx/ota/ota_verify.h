@@ -3,10 +3,16 @@
 
 #include "asset_http.h"
 
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
 #include "siv_ota.h"
+#if CC35_OTA_LITE
 #define OTA_JSON_BYTES 448u
 #define OTA_STATUS_BYTES 1152u
+#else
+/* The product result JSON also carries "stalls", and the status reply embeds it. */
+#define OTA_JSON_BYTES 480u
+#define OTA_STATUS_BYTES 1216u
+#endif
 
 typedef struct {
     const char *phase, *reason;

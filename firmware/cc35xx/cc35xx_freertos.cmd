@@ -42,6 +42,10 @@ MEMORY
     /* Mem_cfg leaves FLASH_SIZE at the default OTA size when TI slots shrink.
      * Its app payload size in mem_cfg_extra.txt excludes two GPE sectors. */
     FLASH (RX) : origin = 0x14002400, length = CC35_OTA_LITE_VENDOR_KIB * 1024 + 0x2000 - 0x2400
+#elif defined(CC35_FLASH16_VENDOR_KIB)
+    /* O1c: 16 MB OTA layout. Same rule as the lite image: Mem_cfg's FLASH_SIZE is not the
+     * slot, the app payload size from mem_cfg_extra.txt plus two GPE sectors is. */
+    FLASH (RX) : origin = 0x14002400, length = CC35_FLASH16_VENDOR_KIB * 1024 + 0x2000 - 0x2400
 #else
     /* Toolbox 4.3.23 FLASH_SIZE ignores vendor-specific storage (doom #8).
      * Fixed physical app slot 0x245000..0x400000, including 8 KiB prefix. */

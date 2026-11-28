@@ -692,6 +692,7 @@ They use only `lvgl.h`, so the simulator renders the same code.
 |---|---|---|
 | `CC35_LVGL_DEMOS=1` | 0 | Builds `ui/lvdemos/*.c`, enables flex/bar/button/tabview in `config/lv_conf.h` (only under `SPI_TARGET_CC35 && CC35_LVGL_DEMOS`, or on the host), adds the console commands below and `lvgl_demos=widgets,benchmark,music,stress` to `BENCH INFO` (`lvgl_demos=0` when off). Never in the lite image (forced to 0). |
 | `CC35_DEMO=1` | 0 | **Demo preset**: `CC35_SIV_OTA=1` + `CC35_LVGL_DEMOS=1` (each still overridable on the command line); every other default is kept (`CC35_MEDIA_PRIO=2`, `CC35_LZ4_FAST=2`, xflash, trace, audio, video). |
+| `CC35_FLASH_MB=16` | 4 | O1c: the 16 MB W25Q12PW build with a Toolbox OTA map and the Wi-Fi install path in the full product (`CC35_SIV_OTA=1` is forced, `VERSION=0.m.r.b` selects the vendor version, builds into `build/mb16/<VERSION>`; `CC35_DEMO=1` gives the demo preset on it). The audit keeps the 64 KiB headroom floor for every 16 MB image, demos included. Flash and update files: `scripts/build-16mb-demo.ps1`, `scripts/flash-16mb.ps1`. Details in [siv-ota.md](siv-ota.md#16-mb-product-install-o1c). |
 
 Build the demo image with one command (signed, ready for `scripts/flash.ps1`):
 

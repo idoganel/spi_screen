@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import re
 
+import mb16_layout
 from memmap import allocations, parse_map
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,15 +70,23 @@ def audit_psram(text, *, lite=False):
     return sections
 
 
-def audit_siv_ota(text, allocation, dmem):
+def audit_siv_ota(text, allocation, dmem, install=False):
     match = re.search(r'^\.ota_ram\s+0\s+([0-9a-f]{8})\s+([0-9a-f]{8})', allocation, re.M)
     linked = bool(re.search(r'\bota_verify\.obj\b', allocation))
     assert bool(match) == linked, 'SIV OTA state and code must be enabled together'
     if not linked:
+        assert not install, 'The 16 MB image must link the OTA installer'
         assert not re.search(r'\bsiv_(?:hsm|ota|update|container)\.obj\b', allocation), 'SIV OTA leaked into default build'
         return {}
-    assert not re.search(r'psa_fwu|\bFWU\.a\b|\bsiv_(?:soft|link|fwu)\.obj\b|\bHSMXXF3_provisionHUK\b',
-                         text, re.I), 'Verify image links FWU, HUK provisioning or demo-only code'
+    if install:
+        # O1c: the same adapter as the lite image: generated psa_fwu.c plus siv_fwu.c, never the stock archive.
+        assert not re.search(r'\bFWU\.a\b|\bsiv_(?:soft|link)\.obj\b|\bHSMXXF3_provisionHUK\b', text, re.I), \
+            'Install image links the stock FWU archive, HUK provisioning or demo-only code'
+        assert all(re.search(r'\b' + obj + r'\.obj\b', allocation) for obj in ('psa_fwu', 'siv_fwu')), \
+            'Install image lacks the FWU adapter'
+    else:
+        assert not re.search(r'psa_fwu|\bFWU\.a\b|\bsiv_(?:soft|link|fwu)\.obj\b|\bHSMXXF3_provisionHUK\b',
+                             text, re.I), 'Verify image links FWU, HUK provisioning or demo-only code'
     assert 'AESCMACXXF3.obj' in allocation and 'AESCMACXXF3.c.obj' not in allocation, 'Expected the shared CMAC adaptation'
     address, size = (int(value, 16) for value in match.groups())
     end = address + size
@@ -94,8 +103,82 @@ def audit_siv_ota(text, allocation, dmem):
     return {'.ota_ram': {'address': address, 'bytes': size}}
 
 
-def audit():
-    build = ROOT / 'build/fw'
+def audit_mb16_layout(build, version):
+    """O1c: the generated 16 MB map must equal the independent Mem_cfg derivation (tools/mb16_layout.py)."""
+    layout = mb16_layout.derive(**mb16_layout.DEFAULTS)
+    cfg = build / 'syscfg'
+    config = json.loads((cfg / 'external_memory_configurator.json').read_text())
+    assert config['flash_type'] == {'flash_device_type': 'W25Q12PW', 'flash_device_size': 16,
+                                    'flash_page_size': 256, 'flash_sector_size': 4096}, 'Wrong 16 MB flash type'
+    assert config['internal']['ota'] is True, 'OTA map disabled'
+    assert config['inputs'] == {'boot_sector_size': 8, 'ti_btl2_slot1_size': 400, 'vendor_app_slot1_size': layout['app_slot_kb'],
+                                'vendor_bl3_size': 0, 'nvs_data_max_size': 128, 'key_storage_data_max_size': 40,
+                                'vendor_specific_max_size': 1280, 'wsoc_code_slot1_size': 450, 'wsoc_bl2_cont_max_size': 0,
+                                'psram_data': 8192, 'ti_fw_in_vendor_image': False}, 'Unexpected Mem_cfg inputs'
+    flash_map = (cfg / 'ti_flash_map_config.c').read_text()
+    generated = {name: int(value, 16) for name, value in re.findall(r'uint32_t (\w+) = (0x[0-9A-Fa-f]+);', flash_map)}
+    for name, value in mb16_layout.symbols(layout).items():
+        assert generated.get(name) == value, f'Generated 16 MB map differs from the Mem_cfg rules: {name}'
+    slots = layout['slots']
+    assert layout['app_slot_kb'] <= mb16_layout.CODE_LIMIT_KB, 'More than 8 MB of code per slot'
+    assert slots['vendor_1'][1] == slots['vendor_2'][1] == layout['slot_bytes'], 'Vendor slots differ'
+    assert slots['vendor_1'][0] + layout['slot_bytes'] <= slots['vendor_2'][0], 'Vendor slots overlap'
+    # No vendor slot erase (psa_fwu_start/clean) may reach the asset store, NVS, key storage or the TI images.
+    store = slots['store']
+    for name in ('vendor_1', 'vendor_2'):
+        start, size = slots[name]
+        for other in ('bl2_1', 'bl2_2', 'wsoc_1', 'wsoc_2', 'store', 'nvocmp', 'keys'):
+            o_start, o_size = slots[other]
+            assert o_start + o_size <= start or start + size <= o_start, f'{name} overlaps {other}'
+    assert store[1] == 0x140000 and layout['end'] + layout['unallocated'] == 16 * 1024 * 1024, 'Map does not span the flash'
+    return layout
+
+
+def audit_mb16_toolbox(build, layout):
+    """The Toolbox's own discovery data and boot sector must place every slot where Mem_cfg put it."""
+    import struct
+    toolbox = build / 'toolbox'
+    s = layout['slots']
+    discovery = json.loads((toolbox / 'flash_discovery_configuration.json').read_text())
+    xspi = discovery['xspi_header']
+    assert (xspi['flash_name'], xspi['flash_device_size'], xspi['flash_sector_size'], xspi['ram_name']) == \
+        ('W25Q12PW', 16, 4096, 'STACKED_PSRAM_AP_8M'), 'Unexpected Toolbox xSPI configuration'
+    ext = discovery['otfde_external_memory_map']
+    assert all(ext[key] is True for key in ('vendor_alternate_image', 'ti_bl_alternate_image',
+                                            'ti_wsoc_alternate_image', 'nvs_enable')), 'Alternate slots or NVS disabled'
+    boot = (toolbox / 'boot_sector_image.bin').read_bytes()
+    assert boot[:16] == b'DPSF' * 4, 'Unexpected Toolbox boot sector'
+    # Container starts sit at the GPE base + 0xffc, both in the boot-sector prefix and in its TLV copy.
+    for name, field, key, prefix, tlv in (
+            ('bl2_1', 'boot_region_conf', 'boot_region_primary_ti_bl_start_phy_address', 0x10, 0x13C),
+            ('bl2_2', 'boot_region_conf', 'boot_region_sec_ti_bl_start_phy_address', 0x14, 0x148),
+            ('wsoc_1', 'nvs_code_region_conf', 'nvs_region_primary_wsoc_start_phy_address', 0x28, 0x18C),
+            ('wsoc_2', 'nvs_code_region_conf', 'nvs_region_sec_wsoc_start_phy_address', 0x2C, 0x198),
+            ('vendor_1', 'main_code_region_conf', 'main_code_region_vendor_image_start_phy_address', 0x20, 0x154),
+            ('vendor_2', 'alt_code_region_conf', 'alt_code_region_vendor_image_start_phy_address', 0x24, 0x16C)):
+        expected = s[name][0] + 0xFFC
+        assert ext[field][key] == struct.unpack_from('<I', boot, prefix)[0] == \
+            struct.unpack_from('<I', boot, tlv)[0] == expected, f'{name} Toolbox placement differs'
+    v1, v2 = s['vendor_1'], s['vendor_2']
+    for i, (start, end) in enumerate(((v1[0], v1[0] + v1[1] - 1), (0, v1[0] - 1),
+                                      (v2[0], layout['end'] + layout['unallocated'] - 4096 - 1))):
+        pair = (ext[f'region_{i}'][f'mem_region_{i}_start_phy_address'], ext[f'region_{i}'][f'mem_region_{i}_end_phy_address'])
+        assert pair == (start, end) == struct.unpack_from('<II', boot, 0x104 + 12 * i), f'Toolbox region {i} differs'
+    manifest = s['bl2_1'][0] + 2 * s['bl2_1'][1] + 2 * s['wsoc_1'][1]
+    nvs = ext['nvs_code_region_conf']
+    aggregate = s['keys'][0] + s['keys'][1] - manifest
+    assert struct.unpack_from('<I', boot, 0x38)[0] == nvs['nvs_start_phy_address'] == manifest and \
+        struct.unpack_from('<II', boot, 0x184) == (manifest, nvs['nvs_region_size']) and \
+        nvs['nvs_region_size'] == aggregate, 'Toolbox NVS aggregate differs'
+    for file, slot in (('primary_tbl_image.bin', 'bl2_1'), ('primary_ti_wireless_fw_image.bin', 'wsoc_1')):
+        size = (toolbox / file).stat().st_size
+        assert 0 < size and size + 4096 < s[slot][1], f'{file} does not fit its slot'
+
+
+def audit(build=None, mb16_version=None, write_report=True):
+    mb16 = mb16_version is not None
+    build = Path(build) if build else ROOT / 'build/fw'
+    layout = audit_mb16_layout(build, mb16_version) if mb16 else None
     text = (build / 'spi_screen.map').read_text()
     regions = {}
     memory = text.split('MEMORY CONFIGURATION', 1)[1].split('SEGMENT ALLOCATION MAP', 1)[0]
@@ -162,7 +245,7 @@ def audit():
     for match in re.finditer(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+.*\(\.internalRAM(?:\.[^)]*)?\)', allocation, re.M):
         address, size = int(match[1], 16), int(match[2], 16)
         assert dmem['origin'] <= address and address + size <= dmem['origin'] + dmem['size'], 'DMEM input escaped to DTCM'
-    placements = audit_siv_ota(text, allocation, dmem)
+    placements = audit_siv_ota(text, allocation, dmem, install=mb16)
     stress = re.search(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+flash_stress\.obj\s+\(\.internalRAM.bss.flash_stress\)', allocation, re.M)
     if stress:
         address, size = int(stress[1], 16), int(stress[2], 16)
@@ -247,7 +330,7 @@ def audit():
         assert 3072 <= state_bytes <= 8192, 'I2S/HSM stack and instance budget exceeded'
         assert 'RNGXXF3HSM_returnBehavior = RNG_RETURN_BEHAVIOR_POLLING' in generated
     external = json.loads((build / 'syscfg/external_memory_configurator.json').read_text())
-    assert external['flash_type']['flash_device_type'] == 'IS25WJ032F', 'Wrong flash'
+    assert external['flash_type']['flash_device_type'] == ('W25Q12PW' if mb16 else 'IS25WJ032F'), 'Wrong flash'
     assert external['psram_type'] == 'STACKED_PSRAM_AP_8M', 'Wrong ET image configuration'
     assert external['internal']['memory_mode'] == 0 and external['internal']['dtcm'] == 64, 'Wrong DTCM memory mode'
     assert external['internal']['itcm'] == 32, 'Wrong CRAM size'
@@ -265,17 +348,28 @@ def audit():
     # Toolbox 4.3.23's FLASH_SIZE retains the old size after a vendor-region
     # reservation (doom #8); our linker explicitly constrains the real slot.
     assert int(slot_match[1], 0) >= slot + 8192, 'Invalid generated linker size'
-    assert regions['FLASH']['size'] + regions['FLASH_INT_VEC']['size'] == slot + 8192 == 0x1bb000, 'Linker/physical slot disagree'
-    assert external['inputs']['vendor_specific_max_size'] == 1280 and not external['internal']['ota'], 'Store reservation/OTA changed'
+    expected_slot = layout['slot_bytes'] if mb16 else 0x1bb000
+    assert regions['FLASH']['size'] + regions['FLASH_INT_VEC']['size'] == slot + 8192 == expected_slot, 'Linker/physical slot disagree'
+    assert external['inputs']['vendor_specific_max_size'] == 1280 and external['internal']['ota'] == mb16, 'Store reservation/OTA changed'
     flash_map = (build / 'syscfg/ti_flash_map_config.c').read_text()
     flash_symbols = {name: int(value, 16) for name, value in re.findall(r'uint32_t (\w+) = (0x[0-9A-Fa-f]+);', flash_map)}
-    for name, value in dict(vendor_specific_physical_slot_address=0xdb000,
-                            vendor_specific_logical_slot_address=0xa00db000,
-                            vendor_specific_region_size=0x140000,
-                            nvocmp_physical_slot_address=0x21b000,
-                            key_storage_physical_slot_address=0x23b000,
-                            vendor_image_physical_slot_1_address=0x245000,
-                            vendor_image_slot_1_region_size=0x1bb000).items():
+    store = (0xdb000, 0xa00db000, 0x140000)
+    if mb16:
+        # audit_mb16_layout compared every symbol with the Mem_cfg derivation; the firmware's own
+        # layout check (asset_flash_store.c) hard-codes these values, so tie both to the same numbers.
+        s = layout['slots']
+        store = (s['store'][0], 0xa0000000 + s['store'][0], s['store'][1])
+        for name, value in dict(nvocmp_physical_slot_address=0x2f3000, key_storage_physical_slot_address=0x313000,
+                                vendor_image_physical_slot_1_address=0x31d000,
+                                vendor_image_slot_1_region_size=0x671000).items():
+            assert flash_symbols.get(name) == value, f'Firmware layout check constants differ from the map: {name}'
+    for name, value in dict(vendor_specific_physical_slot_address=store[0],
+                            vendor_specific_logical_slot_address=store[1],
+                            vendor_specific_region_size=store[2],
+                            nvocmp_physical_slot_address=0x2f3000 if mb16 else 0x21b000,
+                            key_storage_physical_slot_address=0x313000 if mb16 else 0x23b000,
+                            vendor_image_physical_slot_1_address=0x31d000 if mb16 else 0x245000,
+                            vendor_image_slot_1_region_size=expected_slot).items():
         assert flash_symbols.get(name) == value, f'Unexpected flash layout: {name}'
     actions = json.loads((build / 'syscfg/action_params.json').read_text())['programming']['payload_param']['payload']['prog_req_content']
     for name in ('protected_storage', 'flash_factory_reset', 'fuse_programming_instruction_update'):
@@ -284,11 +378,22 @@ def audit():
     assert not manifest['protected_storage'], 'Programmer includes protected storage'
     assert 'FlashWFF3' in allocation and re.search(r'\b0000[0-7][0-9a-f]{3}\s+Flash(?:Program|SectorErase)', text), 'SDK flash critical code must run from CRAM'
     image_size = (build / 'toolbox/primary_vendor_image.sign.bin').stat().st_size
+    if mb16:
+        # PSA keeps the first 4 KiB of the slot (minus 20 header bytes) out of the file budget.
+        slot = layout['psa_budget']
     assert image_size <= slot, f'SIGNED IMAGE DOES NOT FIT: {image_size} > {slot}'
-    # Only the demo image (LVGL demos linked in) may run the slot full (DEMO1).
+    # Only the 4 MB demo image (LVGL demos linked in) may run the slot full (DEMO1). The 16 MB slot has
+    # room, so the 64 KiB floor holds for every image there.
     demos = bool(re.search(r'^\s*[0-9a-f]{8}\s+ui_lvdemos_create\b', text, re.M))
-    headroom_floor = 0 if demos else 65536
+    headroom_floor = 0 if demos and not mb16 else 65536
     assert slot - image_size >= headroom_floor, 'Signed app headroom below 64 KiB'
+    if mb16:
+        # Same signed-GPE, rollback/fuse policy, commit-request and programmer-path checks as the lite image.
+        from ota_lite_audit import audit_lite_policy, audit_signed
+        audit_mb16_toolbox(build, layout)
+        audit_lite_policy(build, mb16_version, True)
+        audit_signed(build, mb16_version, layout['slot_bytes'], True)
+        assert not re.search(r'\bFWU\.a\b', text), 'Stock FWU archive linked'
     modules = {}
     summary = text.split('MODULE SUMMARY', 1)[1].split('GLOBAL SYMBOLS', 1)[0]
     for match in re.finditer(r'^\s+((?:lvgl_|ui_)\w+\.obj)\s+(\d+)\s+(\d+)\s+(\d+)\s*$', summary, re.M):
@@ -302,8 +407,10 @@ def audit():
               'app_slot_bytes': slot,
               'app_slot_headroom': slot - image_size,
               'app_slot_headroom_floor': headroom_floor,
-              'store': {'physical': 0xdb000, 'logical': 0xa00db000, 'region_bytes': 0x140000,
-                        'capacity': 0x140000 - 64, 'request_address': 0x2807ffe0, 'request_bytes': 32},
+              'store': {'physical': store[0], 'logical': store[1], 'region_bytes': store[2],
+                        'capacity': store[2] - 64, 'request_address': 0x2807ffe0, 'request_bytes': 32},
+              'flash_mb': 16 if mb16 else 4,
+              'vendor_slot_bytes': layout['slot_bytes'] if mb16 else None,
               'asset_pack_bytes': pack_bytes,
               'wifi': wifi, 'wifi_placements': wifi_placements,
               'asset_psram_capacity': capacity,
@@ -316,7 +423,8 @@ def audit():
               'ui_flash_bytes': sum(code + ro for name, (code, ro, rw) in modules.items() if name.startswith('ui_')),
               'lvgl_pool_bytes': 65536, 'lvgl_stack_bytes': 12288, 'console_stack_bytes': 4096,
               'freertos_heap_bytes': int(heap[1], 0)}
-    (build / 'memory.json').write_text(json.dumps(report, indent=2) + '\n')
+    if write_report:
+        (build / 'memory.json').write_text(json.dumps(report, indent=2) + '\n')
     print(f'P2+A5+X2 audit passed: store region, NOINIT request/retained pack, X2 stream ring, '
           f'CRAM flash routines, internal I2S DMA/SDK state, DMA channels, pool/stacks, '
           f'signed slot + {headroom_floor:,} B required headroom')
@@ -327,8 +435,17 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--psram-only', type=Path, metavar='MAP', help='audit PSRAM without a signed bundle')
     parser.add_argument('--lite', action='store_true', help='expect the lite PSRAM layout')
+    parser.add_argument('--mb16', nargs=2, metavar=('BUILD_DIR', 'VERSION'),
+                        help='audit a CC35_FLASH_MB=16 bundle (build/mb16/<VERSION>)')
+    parser.add_argument('--verify-only', action='store_true', help='with --mb16: do not write memory.json')
     args = parser.parse_args()
-    if args.psram_only:
+    if args.mb16:
+        directory = Path(args.mb16[0])
+        try:
+            audit(directory, args.mb16[1], not args.verify_only)
+        except (AssertionError, ValueError, OSError, KeyError) as error:
+            raise SystemExit(f'16 MB audit failed: {error}')
+    elif args.psram_only:
         sections = audit_psram(args.psram_only.read_text(), lite=args.lite)
         print('PSRAM placement audit passed' + (f': {sections[".asset_psram"][1]:,} B pack, '
               f'{sections[".bench_psram"][1]:,} B benchmark metrics' if sections else ': no lite reservations'))

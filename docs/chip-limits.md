@@ -312,3 +312,24 @@ Do not treat an offline build as a hardware measurement.
   sample can establish byte order and transfer count. A stream needs
   a separate four-free-slot guarantee at every beat under load, so
   `hdr32` builds use host8 for playback pending board evidence.
+
+## 14. Whole-slot erase time grows with the 16 MB vendor slot (O1c, board pending)
+
+- **Scenario.** Install a product update over Wi-Fi into the inactive vendor slot of the 16 MB W25Q12PW
+  OTA map (two slots of 6,754,304 B, `docs/siv-ota.md#16-mb-product-install-o1c`).
+- **Limit.** `psa_fwu_start` and `psa_fwu_clean` erase the whole inactive slot sector by sector before the
+  first data byte can be written (SDK 10.20.00.39, [software-limitations #24](software-limitations.md#24-lite-wi-fi-fwu-and-toolbox-working-directory)).
+  Each 4 KiB sector erase masks interrupts for about 26 to 47 ms and the SDK waits up to 200 ms per sector for the
+  flash to finish. The measured rate on the IS25WJ032F was 9.77 s for the 1,556,480 B lite slot
+  (`docs/board-day1-results.md` day 2), 6.3 s per MB.
+- **Cost.** The erase scales with the slot, not with the image: 1,649 sectors take about 42 s at that rate, before
+  the data phase (the 1.76 MB demo image then needs 7 to 14 s at 250 to 125 KB/s). The Winbond W25Q12PW erases at a
+  rate the board has not shown yet. A typical 45 ms per 4 KiB sector gives about 75 s. During the erase the audio is
+  paused (O1b2), the video stalls on the frozen audio clock, and every sector stalls the LCD for one masked
+  interval. The HTTP request sits idle, so the PC's TCP send blocks (120 s timeout in `tools/siv_push.py`).
+- **What we did.** Kept the 4 KiB flow of the lite image. Documented the wait in the demo script (start the video
+  after `writing` appears). The two vendor slots can't shrink without leaving flash unused: Mem_cfg takes the
+  size from the free space, capped at 8 MB (`tools/mb16_layout.py`).
+- **Evidence.** Extrapolation of the 4 MB measurement only. The board run fills this in.
+- **Wish.** An erase that only covers the manifest-declared image length, or a background pre-erase of the
+  inactive slot (benchmark-spec E6) outside a demo.

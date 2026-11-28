@@ -27,13 +27,16 @@
 
 #if CC35_OTA_LITE && CC35_SIV_OTA
 static char web_response[OTA_STATUS_BYTES];
-static char web_status_response[OTA_STATUS_BYTES];
-static uint8_t web_status_input[256];
-static asset_http_t web_status_request;
 #elif CC35_OTA_LITE
 static char web_response[640];
 #else
 static char web_response[ASSET_SERVICE_JSON + 1024U];
+#endif
+#if CC35_OTA_INSTALL
+/* Status reader for the acceptor while the worker owns the server. */
+static char web_status_response[OTA_STATUS_BYTES];
+static uint8_t web_status_input[256];
+static asset_http_t web_status_request;
 #endif
 #if defined(_MSC_VER)
 static uint8_t web_input[1460];
@@ -48,7 +51,13 @@ static TaskHandle_t web_worker;
 #define WEB_OTA_RAM __attribute__((section(".internalRAM.bss.ota_http"), aligned(8)))
 static TaskHandle_t web_acceptor WEB_OTA_RAM;
 static _Atomic int web_busy WEB_OTA_RAM;
-static StackType_t web_acceptor_stack[3072 / sizeof(StackType_t)]
+#if CC35_OTA_INSTALL && !CC35_OTA_LITE
+/* The product's busy path also formats /ota/status here; one more KiB than the board-proven lite stack. */
+#define WEB_ACCEPTOR_STACK_BYTES 4096
+#else
+#define WEB_ACCEPTOR_STACK_BYTES 3072
+#endif
+static StackType_t web_acceptor_stack[WEB_ACCEPTOR_STACK_BYTES / sizeof(StackType_t)]
     WEB_OTA_RAM;
 static StaticTask_t web_acceptor_tcb WEB_OTA_RAM;
 #endif
@@ -83,8 +92,28 @@ static void web_error(int socket, int code, const char *reason)
     char json[192];
     snprintf(json, sizeof(json), "{\"ok\":false,\"reason\":\"%s\"}", reason); web_reply(socket, code, json);
 }
-#if CC35_OTA_LITE
-#if CC35_SIV_OTA
+#if CC35_OTA_INSTALL
+#if !CC35_OTA_LITE
+/* GET /ota/status and POST /ota/accept|reject|reboot for the 16 MB product. Same replies as the lite
+ * switch below, which is left untouched so the lite image stays byte-identical. */
+static void web_ota_control(int socket, const asset_http_t *request, char response[OTA_STATUS_BYTES])
+{
+    if (request->route == ASSET_HTTP_OTA_STATUS) {
+        ota_verify_status(response);
+        web_reply(socket, 200, response);
+        return;
+    }
+    siv_ota_route route = request->route == ASSET_HTTP_OTA_ACCEPT ? OTA_ROUTE_ACCEPT :
+                          request->route == ASSET_HTTP_OTA_REJECT ? OTA_ROUTE_REJECT : OTA_ROUTE_REBOOT;
+    int code = ota_verify_control(route, response);
+    web_reply(socket, code, response);
+    if (code == 202) {
+        (void)lwip_shutdown(socket, SHUT_WR);
+        ota_verify_reboot();
+    }
+}
+#endif
+
 static void web_ota_request(int socket, asset_http_t *request, uint8_t *input, size_t capacity,
                             char response[OTA_STATUS_BYTES], int busy)
 {
@@ -99,6 +128,13 @@ static void web_ota_request(int socket, asset_http_t *request, uint8_t *input, s
             if (request->route == ASSET_HTTP_OTA_VERIFY || request->route == ASSET_HTTP_OTA_INSTALL) {
                 ota_verify_reject(response, code == 413 ? "size" : code == 411 ? "length" : "request", request);
                 web_reply(socket, code, response);
+#if !CC35_OTA_LITE
+            } else if (busy) {
+                /* The product's pack routes need a body capacity this reader doesn't have: keep
+                 * answering "busy" while the worker owns the server, as before O1c. */
+                ota_verify_reject(response, "busy", NULL);
+                web_reply(socket, 409, response);
+#endif
             } else {
                 web_error(socket, code, "request");
             }
@@ -112,6 +148,10 @@ static void web_ota_request(int socket, asset_http_t *request, uint8_t *input, s
             return;
         }
         if (consumed != (size_t)count) { web_error(socket, 400, "unexpected body"); return; }
+#if !CC35_OTA_LITE
+        web_ota_control(socket, request, response);
+        return;
+#else
         switch (request->route) {
         case ASSET_HTTP_OTA_STATUS:
             ota_verify_status(response);
@@ -138,6 +178,7 @@ static void web_ota_request(int socket, asset_http_t *request, uint8_t *input, s
             return;
         }
         }
+#endif
     }
     if (busy) {
         ota_verify_reject(response, "busy", NULL);
@@ -146,7 +187,10 @@ static void web_ota_request(int socket, asset_http_t *request, uint8_t *input, s
         web_error(socket, 400, "incomplete request headers");
     }
 }
+#endif
 
+#if CC35_OTA_LITE
+#if CC35_SIV_OTA
 static void web_client(int socket)
 {
     asset_http_t request;
@@ -211,7 +255,11 @@ static void web_client(int socket)
             int error = asset_http_headers(&request, web_input, (size_t)count, &consumed, ASSET_PSRAM_CAPACITY);
             if (error) {
 #if CC35_SIV_OTA
-                if (request.route == ASSET_HTTP_OTA_VERIFY) {
+                if (request.route == ASSET_HTTP_OTA_VERIFY
+#if CC35_OTA_INSTALL
+                    || request.route == ASSET_HTTP_OTA_INSTALL
+#endif
+                    ) {
                     ota_verify_reject(web_response, error == 413 ? "size" : error == 411 ? "length" : "request", &request);
                     web_reply(socket, error, web_response);
                     return;
@@ -225,11 +273,23 @@ static void web_client(int socket)
                 continue;
             }
 #if CC35_SIV_OTA
-            if (request.route == ASSET_HTTP_OTA_VERIFY) {
+            if (request.route == ASSET_HTTP_OTA_VERIFY
+#if CC35_OTA_INSTALL
+                || request.route == ASSET_HTTP_OTA_INSTALL
+#endif
+                ) {
                 int code = ota_verify_http(socket, &request, web_input, consumed, (size_t)count - consumed, web_response);
                 web_reply(socket, code, web_response);
                 return;
             }
+#if CC35_OTA_INSTALL
+            if (request.route == ASSET_HTTP_OTA_STATUS || request.route == ASSET_HTTP_OTA_ACCEPT ||
+                request.route == ASSET_HTTP_OTA_REJECT || request.route == ASSET_HTTP_OTA_REBOOT) {
+                if (consumed != (size_t)count) { web_error(socket, 400, "unexpected body"); return; }
+                web_ota_control(socket, &request, web_response);
+                return;
+            }
+#endif
 #endif
             if (request.route != ASSET_HTTP_PACK) {
                 if (consumed != (size_t)count) { web_error(socket, 400, "unexpected body"); return; }
@@ -330,7 +390,7 @@ static void web_task(void *arg)
             /* One task owns the parser, asset scratch and HSM for the full request. */
             xTaskNotify(web_worker, (uint32_t)client, eSetValueWithOverwrite);
         } else {
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
             struct timeval short_timeout = {0, 100000};
             if (!lwip_setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &short_timeout, sizeof(short_timeout))) {
                 web_ota_request(client, &web_status_request, web_status_input,
@@ -352,7 +412,13 @@ int web_init(void)
 {
     if (web_worker) { return 0; }
 #if CC35_SIV_OTA
+#if CC35_OTA_INSTALL && !CC35_OTA_LITE
+    /* The install chain (request header, result JSON, PSA write into the SDK flash driver) runs on this
+     * stack; 12 KiB from the PSRAM heap (about 147 KB free on the board) instead of the verify build's 8 KiB. */
+    if (xTaskCreate(web_client_task, "http", 3072, NULL, 1, &web_worker) != pdPASS) { return -1; }
+#else
     if (xTaskCreate(web_client_task, "http", 2048, NULL, 1, &web_worker) != pdPASS) { return -1; }
+#endif
     web_acceptor = xTaskCreateStatic(web_task, "http_accept", sizeof(web_acceptor_stack) / sizeof(StackType_t),
                                     NULL, 1, web_acceptor_stack, &web_acceptor_tcb);
     if (web_acceptor) { return 0; }

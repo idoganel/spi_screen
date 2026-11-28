@@ -71,6 +71,36 @@ OTA_LITE_LVGL := $(filter B,$(OTA_LITE_VARIANT))
 -include $(BUILD_DIR)/syscfg/mem_cfg_extra.txt
 OTA_LITE_LINK = -Wl,--define=CC35_OTA_LITE_VENDOR_KIB=$(vendor_app_slot1_size)
 endif
+# O1c: 16 MB W25Q12PW main flash with a Toolbox OTA layout (two vendor slots), full product image.
+# 4 stays the default; the 4 MB build must not change. 16 builds into build/mb16/<VERSION>.
+CC35_FLASH_MB ?= 4
+ifneq ($(words $(CC35_FLASH_MB)),1)
+$(error CC35_FLASH_MB must be 4 or 16)
+endif
+ifeq ($(filter 4 16,$(CC35_FLASH_MB)),)
+$(error CC35_FLASH_MB must be 4 or 16)
+endif
+ifeq ($(CC35_FLASH_MB),16)
+ifeq ($(CC35_OTA_LITE),1)
+$(error CC35_FLASH_MB=16 builds the full product; CC35_OTA_LITE=1 is the 4 MB lite image)
+endif
+CC35_SIV_OTA ?= 1
+VERSION ?= 0.3.0.0
+ifneq ($(words $(VERSION)),1)
+$(error VERSION must be 0.minor.revision.build with TI component widths)
+endif
+ifneq ($(shell python -B "$(FW_DIR)/ota_lite/version.py" "$(VERSION)"),$(VERSION))
+$(error VERSION must be 0.minor.revision.build with TI component widths)
+endif
+# The Toolbox NVS area (unused: nothing links NVOCMP). 128 KB matches every image proven on this board.
+CC35_NVS_KB ?= 128
+override BUILD_DIR := build/mb16/$(VERSION)
+MB16_CFG := -Mb16Build "$(BUILD_DIR)" -Version "$(VERSION)" -NvsKb "$(CC35_NVS_KB)"
+-include $(BUILD_DIR)/syscfg/mem_cfg_extra.txt
+MB16_LINK = -Wl,--define=CC35_FLASH16_VENDOR_KIB=$(vendor_app_slot1_size)
+# The vendor app slot size (KB) comes from the generated Mem_cfg, so the HTTP limits follow the layout.
+MB16_DEFINE := -DCC35_IMAGE_VERSION=\"$(VERSION)\" -DCC35_OTA_SLOT_KB=$(vendor_app_slot1_size)
+endif
 TOOLBOX_RUNTIME := build/fw/toolbox-runtime
 TOOLBOX_CMD := $(TOOLBOX_RUNTIME)/simplelink-wifi-toolbox.exe --temp_dir $(BUILD_DIR)/temp
 CC_EXE := $(TICLANG_ARMCOMPILER)/bin/tiarmclang.exe
@@ -223,7 +253,7 @@ ifeq ($(filter $(LV_PROF),0 1),)
 $(error LV_PROF must be 0 or 1)
 endif
 CFLAGS := -std=c11 -Oz -gdwarf-3 -Wall -DDeviceFamily_CC35XX \
-    $(OTA_LITE_DEFINE) $(if $(OTA_LITE_LVGL),-DCC35_OTA_LITE_LVGL=1 -I"$(FW_DIR)/ota_lite") \
+    $(OTA_LITE_DEFINE) $(MB16_DEFINE) -DCC35_FLASH_MB=$(CC35_FLASH_MB) $(if $(OTA_LITE_LVGL),-DCC35_OTA_LITE_LVGL=1 -I"$(FW_DIR)/ota_lite") \
     $(if $(filter 1,$(CC35_LVGL_DEMOS)),-DCC35_LVGL_DEMOS=1) \
     -DCC35_XFLASH=$(CC35_XFLASH) \
     -DCC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK) \
@@ -283,6 +313,11 @@ ifeq ($(filter 0 1,$(CC35_FAN_DIAG)),)
 $(error CC35_FAN_DIAG must be 0 or 1)
 endif
 CFLAGS += -DCC35_FAN_DIAG=$(CC35_FAN_DIAG)
+ifeq ($(CC35_FLASH_MB),16)
+ifneq ($(CC35_SIV_OTA),1)
+$(error CC35_FLASH_MB=16 requires CC35_SIV_OTA=1 (the Toolbox OTA layout is only for the installing image))
+endif
+endif
 SIV_LINK_FLAGS := -Wl,--define=CC35_SIV_OTA=$(CC35_SIV_OTA)
 ifeq ($(CC35_SIV_OTA),1)
 ifneq ($(CC35_WIFI),1)
@@ -300,14 +335,22 @@ SIV_SOURCES := $(REPO_DIR)/common/ota/siv_ota.c $(REPO_DIR)/platform/cc35xx/ota/
 SIV_CFG_ARG := -SivOta 1
 SIV_PREPARE := python -B "$(FW_DIR)/prepare-siv-ota.py" "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" "$(BUILD_DIR)/ota_sdk"
 SIV_CMAC_CFLAGS := -DENABLE_KEY_STORAGE=1
+SIV_FWU_INCLUDES := ti/utils/FWU/headers ti/utils/FWU ti/drivers/xmem ti/drivers/power
 ifeq ($(CC35_OTA_LITE),1)
 SIV_PREPARE += --install
 SIV_INSTALL_SOURCES := $(SIV_DEMO_DIR)/app/siv_fwu.c $(BUILD_DIR)/ota_sdk/psa_fwu.c $(REPO_DIR)/assets/asset_http.c
-SIV_FWU_INCLUDES := ti/utils/FWU/headers ti/utils/FWU ti/drivers/xmem ti/drivers/power
-CFLAGS += -I"$(SIV_DEMO_DIR)/app" \
+CFLAGS += -DCC35_OTA_INSTALL=1 -I"$(SIV_DEMO_DIR)/app" \
     $(foreach dir,$(SIV_FWU_INCLUDES),-I"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/$(dir)")
 else
 SOURCES += $(SIV_SOURCES)
+# O1c: the 16 MB product links the same install adapter as the lite image (adapted psa_fwu.c from
+# prepare-siv-ota.py --install, and siv_fwu.c). assets/asset_http.c is already a product source.
+ifeq ($(CC35_FLASH_MB),16)
+SIV_PREPARE += --install
+SOURCES += $(SIV_DEMO_DIR)/app/siv_fwu.c $(BUILD_DIR)/ota_sdk/psa_fwu.c
+CFLAGS += -DCC35_OTA_INSTALL=1 -I"$(SIV_DEMO_DIR)/app" \
+    $(foreach dir,$(SIV_FWU_INCLUDES),-I"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/$(dir)")
+endif
 endif
 else
 SIV_FWU_LIB := ti/utils/FWU/lib/ticlang/FWU.a
@@ -360,13 +403,13 @@ endif
 	@echo CC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK)
 	@echo CC35_DMA_TRACE=$(CC35_DMA_TRACE) CC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) CC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) CC35_WIFI=$(CC35_WIFI)
 	$(if $(filter 1,$(FW_UNSIGNED)),,powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)")
-	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/configure-wifi.ps1" -Wifi $(CC35_WIFI) -HsmI2s $(CC35_HSM_I2S_TEST) $(OTA_LITE_CFG) $(SIV_CFG_ARG)
+	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/configure-wifi.ps1" -Wifi $(CC35_WIFI) -HsmI2s $(CC35_HSM_I2S_TEST) $(OTA_LITE_CFG) $(MB16_CFG) $(SIV_CFG_ARG)
 	python -B tools/fw_build_files.py sysconfig "$(BUILD_DIR)/syscfg" "$(SYSCONFIG_TOOL)" "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/.metadata/product.json" "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)/.metadata/product.json" "$(BUILD_DIR)/spi_screen.syscfg"
 	$(SIV_PREPARE)
 ifeq ($(CC35_HSM_I2S_TEST),1)
 	python -B "$(FW_DIR)/prepare-hsm-i2s.py" "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/ti/drivers" "$(BUILD_DIR)/hsm_i2s_sdk"
 endif
-	$(if $(BUILD_LVGL),python -B "$(REPO_DIR)/tools/lvgl_sources.py" $(if $(OTA_LITE_LVGL),"$(BUILD_DIR)"))
+	$(if $(BUILD_LVGL),python -B "$(REPO_DIR)/tools/lvgl_sources.py" "$(BUILD_DIR)")
 
 APP_SOURCE := $(FW_DIR)/app/main_app.c
 ID_SOURCES := $(APP_SOURCE) $(FW_DIR)/ota_lite/ota_lite.c
@@ -396,7 +439,7 @@ asset_command = $(CC) -mcpu=cortex-m33 -c "$(BUILD_DIR)/asset_blob.s" -o "$(BUIL
 
 LINK_CMD = $(CC) -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 -Wl,-u,_c_int00 $(filter-out $(BUILD_DIR)/lvgl_%,$(OBJECTS)) $(if $(BUILD_LVGL),"$(BUILD_DIR)/lvgl_link.cmd") \
     -L"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" -L"$(BUILD_DIR)/syscfg" \
-    $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) -Wl,--define=CC35_XFLASH=$(CC35_XFLASH) -Wl,--define=CC35_DMA_TRACE=$(CC35_DMA_TRACE) -Wl,--define=CC35_HSM_I2S_TEST=$(CC35_HSM_I2S_TEST) $(OTA_LITE_LINK) $(SIV_LINK_FLAGS) "$(FW_DIR)/cc35xx_freertos.cmd" \
+    $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) -Wl,--define=CC35_XFLASH=$(CC35_XFLASH) -Wl,--define=CC35_DMA_TRACE=$(CC35_DMA_TRACE) -Wl,--define=CC35_HSM_I2S_TEST=$(CC35_HSM_I2S_TEST) $(OTA_LITE_LINK) $(MB16_LINK) $(SIV_LINK_FLAGS) "$(FW_DIR)/cc35xx_freertos.cmd" \
     -Wl,-m,"$(BUILD_DIR)/spi_screen.map" -Wl,--rom_model -Wl,--warn_sections \
     -L"$(TICLANG_ARMCOMPILER)/lib" -llibc.a -o "$(BUILD_DIR)/spi_screen.out"
 

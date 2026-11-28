@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
 const char *siv_ota_route_guard(siv_ota_route route, siv_ota_state state)
 {
     if (route == OTA_ROUTE_STATUS) { return NULL; }
@@ -67,7 +67,7 @@ const char *siv_ota_feed(siv_ota_stream *s, const siv_backend *backend,
                 return siv_ota_end(s, "size");
             }
             const siv_fwu *fwu = NULL;
-#if CC35_OTA_LITE
+#if CC35_OTA_INSTALL
             fwu = s->fwu;
 #endif
             const char *reason = siv_update_begin(&s->update, s->header, sizeof(s->header), s->length,
