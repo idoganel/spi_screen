@@ -64,13 +64,15 @@ def mask(text, networks):
     return text
 
 
-def join(port, networks, timeout=90):
+def join(port, networks, timeout=90, *, exchange_command=None, report=None):
+    exchange_command = exchange_command or exchange
+    report = report or print
     for network in networks:
-        left = exchange(port, b'WIFI LEAVE\n', ('WIFI LEFT', 'WIFI FAIL'), timeout)
+        left = exchange_command(port, b'WIFI LEAVE\n', ('WIFI LEFT', 'WIFI FAIL'), timeout)
         if not left.startswith('WIFI LEFT'):
             return False
-        result = exchange(port, join_command(network), ('WIFI UP ', 'WIFI FAIL'), timeout)
-        print(mask(result, networks))
+        result = exchange_command(port, join_command(network), ('WIFI UP ', 'WIFI FAIL'), timeout)
+        report(mask(result, networks))
         if result.startswith('WIFI UP '):
             return True
     return False

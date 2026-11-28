@@ -1,0 +1,174 @@
+"""Read a synthetic transcript as a serial port and a timed HTTP backend."""
+
+from collections import deque
+import json
+import re
+from threading import Lock
+import time
+
+from siv_push import checked_path
+from wifi import Network
+
+
+def read_transcript(path):
+    script = {}
+    command = None
+    for line in checked_path(path).read_text(encoding='utf-8-sig').splitlines():
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('> '):
+            command = line[2:]
+            script[command] = []
+        else:
+            if command is None:
+                raise ValueError('Replay records need a command header.')
+            seconds, separator, record = line.partition('|')
+            timed = separator and re.fullmatch(r'\d+(?:\.\d+)?', seconds)
+            script[command].append((float(seconds), record) if timed else (0, line))
+    return script
+
+
+class Replay:
+    overlap_delay = 1
+    reboot_delay = 0.15
+    networks = (Network('Demo replay', '', 'OPEN'),)
+
+    def __init__(self, path):
+        self.script = read_transcript(path)
+        self.http = self
+        self.lock = Lock()
+        self.commands = []
+        self.loaded = False
+        self.joined = False
+        self.lite = False
+        self.phase = 'initial'
+        self.pending = ''
+        self.duty = 0
+
+    def port(self):
+        return ReplayPort(self)
+
+    def record(self, command):
+        with self.lock:
+            self.commands.append(command)
+
+    def json_reply(self, key):
+        return json.loads(self.script[key][-1][1])
+
+    def control(self, ip, action):
+        self.record('HTTP ' + action)
+        if action == 'status':
+            if not self.lite:
+                return 404, {}
+            return 200, self.json_reply('HTTP status ' + self.phase)
+        if action in ('accept', 'reject'):
+            self.pending = 'accepted' if action == 'accept' else 'initial'
+        if action == 'reboot':
+            self.phase, self.pending = self.pending or 'trial', ''
+            self.joined = False
+            return 202, {'ok': True}
+        return 200, {'ok': True}
+
+    def transfer(self, key, progress, stop):
+        self.record(key)
+        began = time.monotonic()
+        for offset, line in self.script[key]:
+            if stop(max(0, began + offset - time.monotonic())):
+                return {'ok': False, 'reason': 'cancelled'}
+            if line.startswith('{'):
+                return json.loads(line)
+            progress(*map(int, line.split('/')))
+        raise ValueError('Replay needs an HTTP result.')
+
+    def pack(self, ip, path, progress):
+        result = self.transfer('HTTP pack', progress, lambda seconds: time.sleep(seconds))
+        self.loaded = result['ok']
+        return result, result['kb_s']
+
+    def update(self, ip, update, rate, progress, install, cancel):
+        key = 'HTTP install' if install else 'HTTP tampered' if update.tampered else 'HTTP verify'
+        result = self.transfer(key, progress, cancel.event.wait)
+        if result.get('staged'):
+            self.phase = 'staged'
+        return (200 if result['ok'] else 422), result
+
+
+class ReplayPort:
+    def __init__(self, replay):
+        self.replay = replay
+        self.output = deque()
+        self.pending = b''
+        self.next_stream = None
+        self.elapsed = 0
+        self.playing = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def write(self, data):
+        command = data.decode('ascii').strip()
+        replay = self.replay
+        replay.record('WIFI JOIN' if command.startswith('WIFI JOIN ') else command)
+        key = command
+        if replay.lite and command == 'BENCH INFO':
+            key = 'BENCH INFO lite'
+        if command == 'WIFI STATUS':
+            key += ' up' if replay.joined else ' down'
+        if command.startswith('WIFI JOIN '):
+            replay.joined = True
+            key = 'WIFI JOIN'
+            command = 'WIFI JOIN ****'
+        if command == 'WIFI LEAVE':
+            replay.joined = False
+        if command == 'ASSET LIST':
+            key += ' loaded' if replay.loaded else ' empty'
+        if command.startswith('FAN ') and command[4:].isdigit():
+            replay.duty = int(command[4:])
+            key = 'FAN SET'
+        if command == 'SYS RESET':
+            self.elapsed = 0
+        if command == 'SYS LOG 500':
+            self.next_stream = time.monotonic() + 0.5
+        if command == 'SYS LOG off':
+            self.next_stream = None
+        play = command.startswith('ASSET PLAY ')
+        if play:
+            self.playing = True
+            clip = command.split()[2]
+            mode = ' noaudio' if command.endswith(' noaudio') else ''
+            count = '1' if command.split()[3] == '1' and not mode else '6'
+            key = f'ASSET PLAY {clip} {count}{mode}'
+        replies = replay.script.get(key, [(0, 'ERROR unknown command; HELP')])
+        now = time.monotonic()
+        self.output.append((now, command + '\r\n', False))
+        # Replay replies use the same line endings and unterminated prompts as UART.
+        for offset, record in replies:
+            record = record.replace('{duty}', str(replay.duty)).replace('{rpm}', str(49 * replay.duty))
+            self.output.append((now + offset, record + '\r\n', False))
+        self.output.append((now + replies[-1][0], '> ', play))
+        return len(data)
+
+    def read(self, size):
+        deadline = time.monotonic() + 0.025
+        while not self.pending and time.monotonic() < deadline:
+            now = time.monotonic()
+            if self.output and now >= self.output[0][0]:
+                _, item, play_end = self.output.popleft()
+                self.pending = item.encode('ascii')
+                if play_end:
+                    self.playing = False
+                    self.next_stream = now + 0.5 if self.next_stream else None
+                    self.elapsed = 0
+            elif not self.playing and self.next_stream is not None and now >= self.next_stream:
+                self.elapsed += 500
+                self.next_stream = now + 0.5
+                template = self.replay.script['SYS idle'][0][1]
+                row = template.format(t=self.elapsed, idle=self.elapsed * 4 // 5, frames=self.elapsed * 30 // 1000)
+                self.pending = (row + '\r\n').encode('ascii')
+            else:
+                time.sleep(0.004)
+        block, self.pending = self.pending[:size], self.pending[size:]
+        return block
