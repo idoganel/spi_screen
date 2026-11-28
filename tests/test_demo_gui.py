@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from demo_gui.protocol import Console, Telemetry, clip_info, cpu_groups, demos, fan_status, line_kind
 from demo_gui.replay import Replay
 from demo_gui.settings import Settings, load, validate
-from demo_gui.workers import BoardWorker
+from demo_gui.workers import BoardWorker, Cancel
 
 
 FIXTURE = ROOT / 'tests/fixtures/demo_gui/showcase.log'
@@ -99,6 +99,32 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(load(path), Settings())
             self.assertTrue(path.is_file())
             self.assertEqual(load(path), Settings())
+
+
+class ResetFallbackTests(unittest.TestCase):
+    def test_uart_verdict_used_when_board_resets_connection(self):
+        events = []
+        worker = BoardWorker(Settings(), lambda *event: events.append(event))
+
+        class Http:
+            def update(self, ip, update, rate, progress, install, cancel):
+                # Board rejects after a few chunks: verdict on the UART, TCP reset on the PC.
+                worker.receive('log', 'OTA DATA verify {"ok":false,"reason":"tag","chunks":5}')
+                raise ConnectionResetError(10054, 'forcibly closed')
+
+        worker.http = Http()
+        result = worker.transfer('192.0.2.1', Settings().updates[1], False, Cancel())
+        self.assertEqual(result, {'ok': False, 'reason': 'tag', 'chunks': 5})
+
+        class Silent:
+            def update(self, *args):
+                raise ConnectionResetError(10054, 'forcibly closed')
+
+        worker.http = Silent()
+        began = time.monotonic()
+        self.assertEqual(worker.transfer('192.0.2.1', Settings().updates[0], False, Cancel()),
+                         {'ok': False, 'reason': 'transfer_failed'})
+        self.assertLess(time.monotonic() - began, 3)
 
 
 class ReplayTests(unittest.TestCase):

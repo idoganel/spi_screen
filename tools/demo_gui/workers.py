@@ -100,6 +100,11 @@ class BoardWorker(Thread):
         self.ip = ''
         self.info = {}
         self.ota = {}
+        # The board also prints its update verdict on the UART ("OTA DATA verify {json}").
+        # It is the fallback when the board rejects early and resets the TCP connection
+        # before the HTTP reply reaches the PC (seen on a tampered file, 2026-11-28).
+        self.ota_notice = None
+        self.ota_notice_seen = Event()
         self.version = ''
         self.product = False
         self.noaudio = True
@@ -133,6 +138,12 @@ class BoardWorker(Thread):
             self.cancel.stop()
 
     def receive(self, kind, value):
+        if kind == 'log' and isinstance(value, str) and value.startswith('OTA DATA ') and '{' in value:
+            try:
+                self.ota_notice = json.loads(value[value.index('{'):])
+                self.ota_notice_seen.set()
+            except ValueError:
+                pass
         if kind != 'sys':
             self.emit(kind, value)
             return
@@ -385,12 +396,18 @@ class BoardWorker(Thread):
                 self.emit('progress', (sent, total, rate))
                 last, last_sent = now, sent
 
+        self.ota_notice = None
+        self.ota_notice_seen.clear()
         try:
             code, result = self.http.update(ip, update, self.settings.rate, progress, install, cancel)
             if code != 200 and result.get('ok'):
                 result = {'ok': False, 'reason': f'HTTP {code}'}
         except (OSError, ValueError, RuntimeError, HTTPException):
-            result = {'ok': False, 'reason': 'transfer_failed'}
+            # The board worker thread keeps reading the UART; give its verdict a moment.
+            if self.ota_notice_seen.wait(2.0) and isinstance(self.ota_notice, dict):
+                result = self.ota_notice
+            else:
+                result = {'ok': False, 'reason': 'transfer_failed'}
         if cancel.event.is_set() and not result.get('ok'):
             result = {'ok': False, 'reason': 'cancelled'}
         self.emit('result', result)
