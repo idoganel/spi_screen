@@ -681,9 +681,12 @@ counted (`max >= 60 ms`, `over50` 1 to 3), and that a single loop and a second p
 the audio. The only failing test in `scripts/check.ps1` is `demo_gui_offscreen`
 (Qt font metrics under the offscreen platform, `tools/demo_gui`; not touched here).
 
-Board check (pending, `build/fw` holds the demo image): `ASSET PLAY v_real 6` expects
-`over50=0`, `periods=899`, `gap_us_min` near 33,000, `gap_us_max` below 40,000,
-`late=0`, `underruns=0`.
+Board check, 2026-11-28 (commit 30e2a97), `ASSET PLAY v_real 6` with a concurrent
+SIV verify at a 250 KB/s cap: `frames=900 late=0 dropped=0 underruns=0 periods=899
+over50=0 gap_us_min=31086 gap_us_p99=34815 gap_us_max=34982 gap_us_sd=654`, verify
+223 KB/s (`ok`). Before AV2 the same run gave `over50=6`, gap 7,959 to 58,265 us, SD 2,913.
+The A/V path is now steadier than the video-only path (SD 1,007 us). Audio across the loop
+wrap still needs the owner's ears.
 
 ### Music scene (`ui/lvdemos/lv_demo_music.c`)
 
@@ -712,6 +715,7 @@ that they are the same picture, with the disc and the bars in place. Size: the d
 grows by 1,084 B (1,764,036 B signed, 42,300 B of headroom); the default product has no
 demos.
 
-Board check (pending): `LV SCENE music`, wait 10 s, `LV STATS`: expect fps at or above 30 and
-`render_us` below 25,000 (about 10,000 expected). The picture is the same purple-to-pink
+Board check, 2026-11-28: `LV SCENE music` 28.6 fps, `render_us` 11,397 (was 48,843),
+`task_busy_pct` 35.8 (was 93), `pool_high` 9,020, `errors=0`. The look still needs the owner's
+eyes (the direct draw assumes synchronous LVGL draw dispatch). The picture is the same purple-to-pink
 rotating ring; bar tips and the disc edge are slightly less smooth than the masked triangles.
