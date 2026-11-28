@@ -4,11 +4,19 @@
 static ui_demo_profile_t ui_demo_profile;
 static uint32_t ui_demo_last_ms;
 static uint32_t ui_demo_rotation;
+/* Smoothed measured RPM with 4 fractional bits. The tach updates 4 times a second;
+ * filtering at the frame rate keeps the icon from stepping with each update. */
+static int32_t ui_demo_live_x16;
+
+#define UI_DEMO_LIVE_TAU_MS 256U   /* the >> 8 in ui_demo_step */
+/* The icon turns 720 degrees/s at 100%; the fan reaches about 4,900 RPM at 100%. */
+#define UI_DEMO_LIVE_FULL_RPM 4900U
 
 const char *ui_demo_name(void)
 {
     return ui_demo_profile == UI_DEMO_OFF ? "off" :
-           ui_demo_profile == UI_DEMO_SWEEP ? "sweep" : "realistic";
+           ui_demo_profile == UI_DEMO_SWEEP ? "sweep" :
+           ui_demo_profile == UI_DEMO_LIVE ? "live" : "realistic";
 }
 
 void ui_demo_set_profile(ui_demo_profile_t profile)
@@ -25,10 +33,20 @@ void ui_demo_step(uint32_t now_ms)
 {
     uint32_t elapsed = now_ms - ui_demo_last_ms;
     ui_demo_last_ms = now_ms;
-    if(ui_demo_profile == UI_DEMO_OFF) {
+    if(ui_demo_profile == UI_DEMO_OFF || ui_demo_profile == UI_DEMO_LIVE) {
+        /* Rate in 1e-5 degrees per ms: 720 degrees/s at 100%. */
+        uint32_t rate = ui_fan_control()->speed_pct * 720U;
+        if(ui_demo_profile == UI_DEMO_LIVE) {
+            /* First-order filter, factor elapsed/256 (a gap of 256 ms or more snaps). The
+             * arithmetic shift rounds down, so a falling RPM reaches exactly 0 and the
+             * icon really stops. */
+            int32_t gap = (int32_t)ui_fan_live_rpm() * 16 - ui_demo_live_x16;
+            ui_demo_live_x16 += (gap * (int32_t)(elapsed < UI_DEMO_LIVE_TAU_MS ? elapsed : UI_DEMO_LIVE_TAU_MS)) >> 8;
+            /* x16 and 720 deg/s per 4,900 RPM: 720 / 16 = 45, 4,900 / 100 = 49. */
+            rate = (uint32_t)ui_demo_live_x16 * 45U / (UI_DEMO_LIVE_FULL_RPM / 100U);
+        }
         /* Carry fractional degrees; speed changes never reset the icon angle. */
-        ui_demo_rotation = (uint32_t)((ui_demo_rotation +
-            (uint64_t)elapsed * ui_fan_control()->speed_pct * 720U) % 36000000U);
+        ui_demo_rotation = (uint32_t)((ui_demo_rotation + (uint64_t)elapsed * rate) % 36000000U);
         ui_fan_set_phase((uint16_t)(ui_demo_rotation / 100000U));
         return;
     }

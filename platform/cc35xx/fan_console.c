@@ -31,6 +31,7 @@ int fan_console_command(const char *line)
         cc35_console_write(text);
         return 1;
     }
+#if CC35_FAN_DIAG
     if (strcmp(arg, "DIAG") == 0) {
         fan_diag_t d;
         fan_diag(&d);
@@ -44,6 +45,15 @@ int fan_console_command(const char *line)
         cc35_console_write(text);
         return 1;
     }
+    if (strncmp(arg, "PULLUP ", 7) == 0 && (arg[7] == '0' || arg[7] == '1') && !arg[8]) {
+        if (fan_tach_pullup(arg[7] == '1') != 0) {
+            cc35_console_write("ERROR FAN PULLUP failed\r\n");
+        } else {
+            cc35_console_write(arg[7] == '1' ? "FAN OK tach pull-up ON\r\n" : "FAN OK tach pull-up OFF\r\n");
+        }
+        return 1;
+    }
+#endif
     if (!strcmp(arg, "STATS RESET")) {
         fan_stats_reset();
         cc35_console_write("FAN STATS RESET OK\r\n");
@@ -83,14 +93,6 @@ int fan_console_command(const char *line)
                      (unsigned long)s.ms, (unsigned long)s.edges, (unsigned long)s.pad_rpm,
                      (unsigned long)s.capture_rpm, ratio, (unsigned long)s.pwm_hz, (unsigned long)s.gpt_hz);
             cc35_console_write(text);
-        }
-        return 1;
-    }
-    if (strncmp(arg, "PULLUP ", 7) == 0 && (arg[7] == '0' || arg[7] == '1') && !arg[8]) {
-        if (fan_tach_pullup(arg[7] == '1') != 0) {
-            cc35_console_write("ERROR FAN PULLUP failed\r\n");
-        } else {
-            cc35_console_write(arg[7] == '1' ? "FAN OK tach pull-up ON\r\n" : "FAN OK tach pull-up OFF\r\n");
         }
         return 1;
     }

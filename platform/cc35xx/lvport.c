@@ -16,6 +16,8 @@
 #include "input_lvgl.h"
 #include "ui_fan.h"
 #include "demo_app.h"
+#include "ui_app.h"
+#include "fan.h"
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -183,12 +185,38 @@ static void lvport_scene_create(void)
     ui_bench_create(lvport_display, lvport_scene);
 }
 
+/* The screen owns no fan state: a user change goes straight to the driver, and the
+ * driver's measured RPM and duty come back on a 4 Hz timer (fan_status() takes a
+ * critical section, so it is not polled per frame). */
+static void lvport_fan_command(uint8_t pct)
+{
+    (void)fan_set_duty(pct);
+}
+
+static void lvport_fan_feed(uint32_t now)
+{
+    static uint32_t next;
+    bool app = (unsigned)lvport_scene == 3;
+    /* Sweep/realistic benchmarks and the other scenes never see the feed. */
+    if ((int32_t)(now - next) < 0 ||
+        !(app || ((unsigned)lvport_scene == UI_BENCH_FAN && ui_demo_get_profile() == UI_DEMO_LIVE))) {
+        return;
+    }
+    next = now + 250;
+    fan_status_t fan;
+    fan_status(&fan);
+    uint16_t rpm = fan.rpm > 0xFFFFu ? 0xFFFFu : (uint16_t)fan.rpm;
+    if (app) { ui_app_set_rpm(rpm); }
+    else { ui_fan_set_live(rpm, fan.duty_pct); }
+}
+
 static void lvport_frame(uint32_t scene_ms)
 {
     uint32_t frames_before = lvport_counts.frames;
     sys_trace(SYS_TRACE_REFRESH, 1);
     uint32_t start = prof_cycles();
     uint64_t waits = lvport_counts.wait;
+    lvport_fan_feed(lvport_tick());
     if ((unsigned)lvport_scene == 3) { demo_app_step(lvport_tick()); }
     else if ((unsigned)lvport_scene != 2) { ui_bench_step(scene_ms); }
     lv_timer_handler();
@@ -420,6 +448,9 @@ static void lvport_task(void *arg)
     lv_sysmon_hide_performance(lvport_display);
     lv_sysmon_performance_pause(lvport_display);
     lv_sysmon_hide_memory(lvport_display);
+    /* Product boot screen: measured RPM, and the knob drives the PWM. */
+    ui_demo_set_profile(UI_DEMO_LIVE);
+    ui_fan_set_speed_cb(lvport_fan_command);
     ui_bench_create(lvport_display, UI_BENCH_FAN);
     if(input_lvgl_start() != 0) {
         strcpy(lvport_response, "ERROR input initialization\r\n");
@@ -552,7 +583,7 @@ void lvport_help(void)
         "APP (with LV SCENE app): state, melody, time and hook counters of the watch/fan/video demo\r\n"
         "LV PERF 0|1 | LV MEM 0|1 | LV PAUSE | LV RESUME | LV BENCH [seconds=5,1..60]\r\n"
         "SYS RESET | SYS CPU | SYS MEM | SYS STATS | SYS LOG <250..60000|off>\r\n"
-        "LV PROF [seconds=5,1..60] | LV DEMO off|sweep|realistic\r\n"
+        "LV PROF [seconds=5,1..60] | LV DEMO off|sweep|realistic|live\r\n"
         "INPUT [+1..1000|-1..1000|CLICK|LONG] (alone: input and setpoint state)\r\n");
 }
 

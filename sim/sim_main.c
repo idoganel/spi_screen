@@ -76,6 +76,31 @@ static uint32_t sim_get_tick(void)
     return sim_tick;
 }
 
+/* Simulated fan for --demo live: RPM is a first-order lag towards duty * 49 (about
+ * 4,900 RPM at 100%, the Delta fan on the bench) with a 1.5 s time constant. The UI
+ * sees it the way the firmware sees the driver: a speed callback and a 4 Hz feed. */
+#define SIM_FAN_TAU_MS 1500
+#define SIM_FAN_FEED_MS 250U
+static uint8_t sim_fan_duty;
+static int64_t sim_fan_rpm_x256;
+static uint32_t sim_fan_last_ms, sim_fan_next_feed_ms;
+
+static void sim_fan_command(uint8_t pct)
+{
+    sim_fan_duty = pct;
+}
+
+static void sim_fan_step(uint32_t now_ms)
+{
+    int64_t dt = (int64_t)(now_ms - sim_fan_last_ms);
+    sim_fan_last_ms = now_ms;
+    int64_t gap = (int64_t)sim_fan_duty * 49 * 256 - sim_fan_rpm_x256;
+    sim_fan_rpm_x256 += dt >= SIM_FAN_TAU_MS ? gap : gap * dt / SIM_FAN_TAU_MS;
+    if((int32_t)(now_ms - sim_fan_next_feed_ms) < 0) return;
+    sim_fan_next_feed_ms = now_ms + SIM_FAN_FEED_MS;
+    ui_fan_set_live((uint16_t)((sim_fan_rpm_x256 + 128) / 256), sim_fan_duty);
+}
+
 static bool sim_parse_number(const char *text, uint32_t maximum, uint32_t *value)
 {
     char *end;
@@ -124,6 +149,7 @@ static bool sim_parse(int argc, char **argv, sim_options_t *options)
             if(strcmp(value, "sweep") == 0) options->demo = UI_DEMO_SWEEP;
             else if(strcmp(value, "realistic") == 0) options->demo = UI_DEMO_REALISTIC;
             else if(strcmp(value, "off") == 0) options->demo = UI_DEMO_OFF;
+            else if(strcmp(value, "live") == 0) options->demo = UI_DEMO_LIVE;
             else return false;
         }
         else if(strcmp(key, "--format") == 0) {
@@ -234,7 +260,11 @@ static void sim_app_event(uint8_t button, uint8_t kind, uint32_t now_ms)
 
 static void sim_step(uint32_t now_ms)
 {
-    if(!sim_app_scene) { ui_bench_step(now_ms); return; }
+    if(!sim_app_scene) {
+        sim_fan_step(now_ms);
+        ui_bench_step(now_ms);
+        return;
+    }
     while(sim_script_next < sim_script_count && sim_script[sim_script_next].at_ms <= now_ms) {
         const sim_script_item_t *item = &sim_script[sim_script_next++];
         sim_hook_now = item->at_ms;
@@ -266,6 +296,9 @@ static void sim_print_state(void)
     printf("STATE speed=%u mode=%u heat=%u focus=%s demo=%s\n",
         ctrl->speed_pct, ctrl->mode, ctrl->heat_level,
         ctrl->focus == UI_CTRL_SPEED ? "speed" : ctrl->focus == UI_CTRL_MODE ? "mode" : "heat", ui_demo_name());
+    /* What the big label shows and what the simulated fan was told. */
+    if(ui_demo_get_profile() == UI_DEMO_LIVE)
+        printf("LIVE rpm=%u duty=%u\n", ui_fan_live_rpm(), sim_fan_duty);
 }
 
 static void sim_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *pixels)
@@ -584,11 +617,12 @@ int main(int argc, char **argv)
     sim_options_t options;
     if(!sim_parse(argc, argv, &options)) {
         fprintf(stderr, "Usage: spi_sim [--dump time_ms out.bmp | --bench frames | --prof frames] "
-                        "[--scene fan|full|app] [--state watch|fan|video --script \"[ms@]NAV:S|NAV:L|FUNC:S|FUNC:L|END,...\" --time HH:MM:SS (app)] [--demo off|sweep|realistic] [--format rgb565|rgb565s] [--band-rows 1..240 (bench)] "
+                        "[--scene fan|full|app] [--state watch|fan|video --script \"[ms@]NAV:S|NAV:L|FUNC:S|FUNC:L|END,...\" --time HH:MM:SS (app)] [--demo off|sweep|realistic|live][--format rgb565|rgb565s] [--band-rows 1..240 (bench)] "
                         "[--mem 0|1 --metrics 0|1 (bench)] [--input +5,click,-1 --print-state (fan dump)]\n");
         return 2;
     }
     ui_demo_set_profile(options.demo);
+    ui_fan_set_speed_cb(sim_fan_command);
     lv_init();
     if(!options.dump && !options.bench) return sim_window(&options);
     /* LVGL's Windows OS backend uses TerminateThread in global draw teardown.

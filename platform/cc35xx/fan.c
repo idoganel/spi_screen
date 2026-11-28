@@ -156,6 +156,7 @@ static void fan_tach_start(void)
     HWREG(FAN_TACH_BASE + GPTIMER_O_CTL) = GPTIMER_CTL_MODE_UP_PER;
 }
 
+#if CC35_FAN_DIAG
 static int fan_pullup_on;
 
 int fan_tach_pullup(int on)
@@ -197,6 +198,7 @@ void fan_diag(fan_diag_t *out)
     out->tgt = HWREG(FAN_TACH_BASE + GPTIMER_O_TGT);
     out->precfg = HWREG(FAN_TACH_BASE + GPTIMER_O_PRECFG);
 }
+#endif
 
 int fan_init(void)
 {

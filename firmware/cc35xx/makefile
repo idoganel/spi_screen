@@ -255,6 +255,13 @@ ifeq ($(filter 0 1,$(CC35_BENCH_TRACE)),)
 $(error CC35_BENCH_TRACE must be 0 or 1)
 endif
 CFLAGS += -DCC35_BENCH_TRACE=$(CC35_BENCH_TRACE)
+# Fan bring-up diagnostics (FAN DIAG, FAN PULLUP). Off by default since FS1 to keep the product
+# above the 64 KiB signed-headroom floor until the 16 MB flash; FAN CHECK stays (benchrun uses it).
+CC35_FAN_DIAG ?= 0
+ifeq ($(filter 0 1,$(CC35_FAN_DIAG)),)
+$(error CC35_FAN_DIAG must be 0 or 1)
+endif
+CFLAGS += -DCC35_FAN_DIAG=$(CC35_FAN_DIAG)
 SIV_LINK_FLAGS := -Wl,--define=CC35_SIV_OTA=$(CC35_SIV_OTA)
 ifeq ($(CC35_SIV_OTA),1)
 ifneq ($(CC35_WIFI),1)
@@ -327,7 +334,7 @@ ifeq ($(CC35_VIDEO_XFER),host16dmem)
 	@echo WARNING: host16dmem: panel shows only the first frame on board #2X, 2026-11-28, not usable
 endif
 	@echo CC35_XFLASH=$(CC35_XFLASH)
-	@echo CC35_BENCH_TRACE=$(CC35_BENCH_TRACE)
+	@echo CC35_BENCH_TRACE=$(CC35_BENCH_TRACE) CC35_FAN_DIAG=$(CC35_FAN_DIAG)
 	@echo CC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK)
 	@echo CC35_DMA_TRACE=$(CC35_DMA_TRACE) CC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) CC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) CC35_WIFI=$(CC35_WIFI)
 	$(if $(filter 1,$(FW_UNSIGNED)),,powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)")

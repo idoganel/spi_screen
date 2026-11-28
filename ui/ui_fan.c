@@ -4,6 +4,7 @@
 
 static lv_obj_t *ui_fan_arc;
 static lv_obj_t *ui_fan_speed;
+static lv_obj_t *ui_fan_caption;
 static lv_obj_t *ui_fan_temp;
 static lv_obj_t *ui_fan_mode;
 static lv_obj_t *ui_fan_heat[3];
@@ -11,6 +12,9 @@ static lv_obj_t *ui_fan_icon;
 static ui_fan_state_t ui_fan_previous;
 static bool ui_fan_valid;
 static uint16_t ui_fan_phase;
+static uint16_t ui_fan_number;          /* what the big label shows */
+static uint16_t ui_fan_live_rpm_value;  /* last measured RPM from the platform feed */
+static ui_fan_speed_cb_t ui_fan_speed_cb;
 static lv_group_t *ui_fan_focus_group;
 static lv_obj_t *ui_fan_items[UI_CTRL_FOCUS_COUNT];
 static ui_ctrl_t ui_fan_ctrl;
@@ -29,6 +33,8 @@ void ui_fan_set_control(const ui_ctrl_t *ctrl)
     ui_fan_focus(ui_fan_focus_group);
     ui_fan_state_t state = {ui_fan_ctrl.speed_pct, ui_fan_previous.temp_c_x10,
                             ui_fan_ctrl.heat_level, ui_fan_ctrl.mode};
+    /* After a benchmark the labels still hold its last frame: redraw them all. */
+    if(ui_demo_get_profile() == UI_DEMO_LIVE) ui_fan_valid = false;
     ui_fan_set_state(&state);
 }
 
@@ -39,9 +45,11 @@ static void ui_fan_focus(lv_group_t *group)
         if(focused == ui_fan_items[i]) ui_fan_ctrl.focus = (ui_ctrl_focus_t)i;
     }
     /* Keep the benchmark's draw styles unchanged until a user takes control. */
-    if(ui_demo_get_profile() != UI_DEMO_OFF) return;
-    /* Focus styling is confined to labels and the tiny heat segments. */
-    lv_obj_set_style_text_color(ui_fan_speed,
+    ui_demo_profile_t profile = ui_demo_get_profile();
+    if(profile != UI_DEMO_OFF && profile != UI_DEMO_LIVE) return;
+    /* Focus styling is confined to labels and the tiny heat segments. In LIVE the big
+     * number is the measurement, so the speed focus marks the caption that names the duty. */
+    lv_obj_set_style_text_color(profile == UI_DEMO_LIVE ? ui_fan_caption : ui_fan_speed,
         lv_color_hex(ui_fan_ctrl.focus == UI_CTRL_SPEED ? 0x50dcca : 0xe8f2f7), 0);
     lv_obj_set_style_text_color(ui_fan_mode,
         lv_color_hex(ui_fan_ctrl.focus == UI_CTRL_MODE ? 0x50dcca : 0xe8f2f7), 0);
@@ -53,8 +61,10 @@ static void ui_fan_focus(lv_group_t *group)
 
 void ui_fan_input(int32_t steps, bool click)
 {
-    bool takeover = ui_demo_get_profile() != UI_DEMO_OFF;
-    ui_demo_set_profile(UI_DEMO_OFF);
+    /* LIVE is the product screen: the user edits the commanded duty and the profile stays. */
+    bool live = ui_demo_get_profile() == UI_DEMO_LIVE;
+    bool takeover = !live && ui_demo_get_profile() != UI_DEMO_OFF;
+    if(!live) ui_demo_set_profile(UI_DEMO_OFF);
     if(!ui_fan_focus_group || lv_group_get_obj_count(ui_fan_focus_group) != UI_CTRL_FOCUS_COUNT) return;
     lv_obj_t *focused = lv_group_get_focused(ui_fan_focus_group);
     for(unsigned i = 0; i < UI_CTRL_FOCUS_COUNT; ++i) {
@@ -68,12 +78,16 @@ void ui_fan_input(int32_t steps, bool click)
         lv_group_focus_obj(ui_fan_items[ui_fan_ctrl.focus]);
     }
     if(takeover || click) ui_fan_focus(ui_fan_focus_group);
+    uint8_t speed_before = ui_fan_ctrl.speed_pct;
     ui_ctrl_turn(&ui_fan_ctrl, steps);
     ui_fan_state_t state = ui_fan_previous;
     state.speed_pct = ui_fan_ctrl.speed_pct;
     state.mode = ui_fan_ctrl.mode;
     state.heat_level = ui_fan_ctrl.heat_level;
     ui_fan_set_state(&state);
+    /* The only place that commands the fan: a user change, never a displayed value. */
+    if(live && ui_fan_speed_cb && ui_fan_ctrl.speed_pct != speed_before)
+        ui_fan_speed_cb(ui_fan_ctrl.speed_pct);
 }
 
 void ui_fan_key(uint32_t key)
@@ -155,7 +169,8 @@ void ui_fan_create_in(lv_obj_t *screen)
 
     lv_label_set_text(ui_fan_label(content, 2, &lv_font_montserrat_14), "DRYER / FAN");
     ui_fan_speed = ui_fan_label(content, 21, &lv_font_montserrat_48);
-    lv_label_set_text(ui_fan_label(content, 73, &lv_font_montserrat_14), "FAN SPEED %");
+    ui_fan_caption = ui_fan_label(content, 73, &lv_font_montserrat_14);
+    lv_label_set_text(ui_fan_caption, "FAN SPEED %");
     ui_fan_temp = ui_fan_label(content, 99, &lv_font_montserrat_20);
     for(int32_t i = 0; i < 3; ++i) {
         ui_fan_heat[i] = lv_obj_create(content);
@@ -195,20 +210,28 @@ void ui_fan_set_state(const ui_fan_state_t *state)
 {
     static const char *const modes[] = {"OFF", "COOL", "WARM", "HOT"};
     if(state == NULL || ui_fan_arc == NULL) return;
+    bool live = ui_demo_get_profile() == UI_DEMO_LIVE;
     ui_fan_state_t next = *state;
+    if(live) next.temp_c_x10 = UI_FAN_TEMP_NONE;   /* no sensor: never show a made-up value */
     if(next.speed_pct > 100) next.speed_pct = 100;
     if(next.heat_level > 3) next.heat_level = 3;
     if(next.mode > 3) next.mode = 3;
     ui_ctrl_set(&ui_fan_ctrl, next.speed_pct, next.mode, next.heat_level);
+    uint16_t number = live ? ui_fan_live_rpm_value : next.speed_pct;
+    if(!ui_fan_valid || number != ui_fan_number) {
+        ui_fan_number = number;
+        lv_label_set_text_fmt(ui_fan_speed, "%u", (unsigned)number);
+    }
     if(!ui_fan_valid || next.speed_pct != ui_fan_previous.speed_pct) {
         lv_arc_set_value(ui_fan_arc, next.speed_pct);
-        lv_label_set_text_fmt(ui_fan_speed, "%u", (unsigned)next.speed_pct);
+        if(live) lv_label_set_text_fmt(ui_fan_caption, "RPM  PWM %u%%", (unsigned)next.speed_pct);
     }
     if(!ui_fan_valid || next.temp_c_x10 != ui_fan_previous.temp_c_x10) {
         int32_t temp = next.temp_c_x10;
         uint32_t magnitude = (uint32_t)(temp < 0 ? -temp : temp);
-        lv_label_set_text_fmt(ui_fan_temp, "%s%u.%u C", temp < 0 ? "-" : "",
-                              (unsigned)(magnitude / 10), (unsigned)(magnitude % 10));
+        if(temp == UI_FAN_TEMP_NONE) lv_label_set_text(ui_fan_temp, "--.- C");
+        else lv_label_set_text_fmt(ui_fan_temp, "%s%u.%u C", temp < 0 ? "-" : "",
+                                   (unsigned)(magnitude / 10), (unsigned)(magnitude % 10));
     }
     if(!ui_fan_valid || next.heat_level != ui_fan_previous.heat_level) {
         for(uint32_t i = 0; i < 3; ++i) {
@@ -221,6 +244,19 @@ void ui_fan_set_state(const ui_fan_state_t *state)
     }
     ui_fan_previous = next;
     ui_fan_valid = true;
+}
+
+void ui_fan_set_speed_cb(ui_fan_speed_cb_t cb) { ui_fan_speed_cb = cb; }
+uint16_t ui_fan_live_rpm(void) { return ui_fan_live_rpm_value; }
+
+void ui_fan_set_live(uint16_t rpm, uint8_t duty_pct)
+{
+    if(ui_fan_arc == NULL || ui_demo_get_profile() != UI_DEMO_LIVE) return;
+    ui_fan_live_rpm_value = rpm;
+    /* Renders only what changed. Heat and mode are the user's, so keep them. */
+    ui_fan_state_t state = ui_fan_previous;
+    state.speed_pct = duty_pct;
+    ui_fan_set_state(&state);
 }
 
 void ui_fan_set_phase(uint16_t angle_deg)

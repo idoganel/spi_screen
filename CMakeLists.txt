@@ -127,6 +127,13 @@ add_executable(test_ui_demo tests/test_ui_demo.c)
 target_link_libraries(test_ui_demo PRIVATE spi_ui)
 spi_warnings(test_ui_demo)
 add_test(NAME ui_demo COMMAND test_ui_demo)
+add_executable(test_ui_live tests/test_ui_live.c)
+target_link_libraries(test_ui_live PRIVATE spi_ui)
+spi_warnings(test_ui_live)
+add_test(NAME ui_live_profile COMMAND test_ui_live)
+add_test(NAME live_sim COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+    -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/test-live.ps1" -Exe $<TARGET_FILE:spi_sim>
+    -OutputDir "${CMAKE_CURRENT_BINARY_DIR}/tests/$<CONFIG>/live")
 add_executable(test_ui_app tests/test_ui_app.c)
 target_link_libraries(test_ui_app PRIVATE spi_ui)
 spi_warnings(test_ui_app)

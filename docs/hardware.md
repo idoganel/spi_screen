@@ -209,7 +209,9 @@ If the fan stops responding or `FAN CHECK` shows `edges=0`, check the fan's
 - `FAN STATS` reports the 10 Hz window. `FAN STATS RESET` and `SYS RESET`
   open a new window.
 - `FAN DIAG` shows pad transitions and the (unused) GPT1 registers.
-  `FAN PULLUP 0|1` toggles the internal pull-up for bring-up.
+  `FAN PULLUP 0|1` toggles the internal pull-up for bring-up. Both need
+  `CC35_FAN_DIAG=1` since FS1 (2026-11-28): they cost about 460 B, and the
+  default product had no room left before the 16 MB flash.
 - `FAN CHECK [ms]` polls falling edges for 1,000 ms by default (100–5,000 ms).
   `ratio` is interrupt RPM divided by polled RPM and should be near 1.0. Both
   sources now use the same 125 kHz clock, so the ratio checks for missed or
@@ -217,6 +219,17 @@ If the fan stops responding or `FAN CHECK` shows `edges=0`, check the fan's
   `pwm_hz` and `gpt_hz` still come from the assumed GPT clock (CPU/2). The fan
   follows the duty, but a scope on GPIO18 at 50% is still needed to confirm
   25 kHz.
+
+**Live fan screen (FS1).** The boot screen is the `live` profile (`LV DEMO live`).
+The big number is the measured RPM (0 when the tach times out), the caption reads
+`RPM  PWM <n>%`, and the temperature shows `--.- C` because there is no sensor. The
+LVGL task reads `fan_status()` at 4 Hz and pushes RPM and duty into the UI; the
+icon turns in proportion to the smoothed RPM (4,900 RPM = the 100% icon speed).
+The driver owns the duty. The screen calls `fan_set_duty()` (through a platform
+callback) only when the user changes the speed with the knob, the buttons or
+`INPUT`; a duty set by `FAN <n>` or another tool shows up on the screen within
+250 ms, and displaying a value never writes the duty back. Heat and mode are
+screen-only setpoints. In the `app` scene the same feed fills the RPM label.
 
 ## A5 I2S audio
 

@@ -41,6 +41,8 @@ int main(void)
     CHECK(lvport_parse("LV DEMO sweep", &r) == 1 && r.operation == LVPORT_DEMO && r.value == 0);
     CHECK(lvport_parse("LV DEMO bad", &r) == -1);
     CHECK(lvport_parse("LV DEMO off", &r) == 1 && r.operation == LVPORT_DEMO && r.value == 2);
+    CHECK(lvport_parse("lv demo LIVE", &r) == 1 && r.operation == LVPORT_DEMO && r.value == 3);
+    CHECK(lvport_parse("LV DEMO live extra", &r) == -1);
     CHECK(lvport_parse("LV DEMO sweep extra", &r) == -1);
     CHECK(lvport_parse("LV BENCH 60", &r) == 1 && r.value == 60);
     CHECK(lvport_parse("LV BENCH 0", &r) == -1);

@@ -557,12 +557,15 @@ performance. `LV PROF` uses a fresh relative scene origin, a 256 ms warm-up,
 hides the overlay during capture, then restores it. No output occurs until
 capture ends. Memory/overhead/results are in `docs/benchmarks.md`.
 
-`sweep` retains the original eight-second triangle and is the boot/test default.
+`sweep` retains the original eight-second triangle and is the simulator/test default.
+`live` (FS1) is the firmware's boot profile: the fan screen shows the measured RPM
+instead of a script (see the fan section in [hardware](hardware.md)). It is not a
+benchmark profile; `LV BENCH` restores it afterwards.
 `realistic` samples that triangle's values once per second, with speeds
 0/25/50/75/100/75/50/25%. Icon angle analytically integrates those held speeds,
 so it continues moving between value updates without depending on call cadence.
 At 0% it stops. Headless `--dump`, `--bench` and `--prof` accept
-`--demo sweep|realistic`; `LV DEMO` selects the board's live profile. Fan
+`--demo sweep|realistic|live|off`; `LV DEMO` selects the board's profile. Fan
 `LV BENCH` always measures both profiles and restores the selection afterwards.
 
 F2b keeps an opaque central content object to avoid redrawing the underlying
@@ -666,7 +669,7 @@ Commands are case-insensitive and reject extra/invalid arguments.
 | `LV MODE dtcm8s\|dtcm8c\|dmem16` | Drain/switch buffers and format; invalidate; reset stats |
 | `LV SCENE fan\|full` | Recreate shared scene; reset stats |
 | `LV PERF 0\|1` | Hide/pause or show/resume sysmon; reset stats |
-| `LV DEMO off\|sweep\|realistic` | Hold current setpoints, or select deterministic demo profile; recreate scene/reset stats |
+| `LV DEMO off\|sweep\|realistic\|live` | Hold current setpoints, select a deterministic demo profile, or `live` (measured RPM, knob sets the PWM; the boot default); recreate scene/reset stats |
 | `LV PROF [seconds]` | Default 5, range 1..60; warm up/reset/capture current scene/profile and print top 15 tags; requires `LV_PROF=1` |
 | `LV PAUSE` | Drain and release LCD/buffers |
 | `LV RESUME` | Reclaim LCD/buffers; redraw in selected mode |
@@ -854,7 +857,9 @@ deferred until those measurements show a need and demonstrate a benefit.
 
 ## F3 input and interactive setpoints
 
-Boot remains `sweep` for comparable benchmarks. Turn changes the focused
+Since FS1 the firmware boots in `live` (the benchmarks select `sweep` and
+`realistic` themselves; the simulator still defaults to `sweep`). In `live` the
+first input does not switch the demo off: a speed turn sets the fan PWM. Turn changes the focused
 value directly; click cycles **speed -> mode -> heat -> speed**. Speed is
 clamped to 0..100%, heat to 0..3; mode cycles OFF/COOL/WARM/HOT in either
 direction. These are independent POC setpoints, not heater safety logic.

@@ -58,6 +58,7 @@ int lvport_parse(const char *line, lvport_request_t *request)
         if (strcmp(words[2], "SWEEP") == 0) { return 1; }
         if (strcmp(words[2], "REALISTIC") == 0) { request->value = 1; return 1; }
         if (strcmp(words[2], "OFF") == 0) { request->value = 2; return 1; }
+        if (strcmp(words[2], "LIVE") == 0) { request->value = 3; return 1; }
     } else if (strcmp(words[1], "BENCH") == 0 || strcmp(words[1], "PROF") == 0) {
         unsigned seconds = 0;
         for (const char *p = words[2]; *p; ++p) {
