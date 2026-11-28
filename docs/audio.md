@@ -174,7 +174,7 @@ Current waits and bounds (RTOS scheduling and working LCD/UART assumed):
 | Wait/work | Bound |
 |---|---|
 | Video audio-clock wait and audio tail | 1 ms sleeps; 5000 ms since confirmed progress (`error=-2`), or ceil(clip samples/rate) + 3000 ms overall (`error=-4`), whichever expires first; failure latch returns `error=-5` immediately |
-| Repeated play | Each requested iteration has its own duration + 3000 ms deadline; console accepts 1..1000 loops; first error ends all loops |
+| Repeated play | One audio session for all loops (AV2): the source callback wraps the clip, so the stream never stops at a loop boundary; the deadline is loops x duration + (loops - 1) x 3000 ms + 3000 ms; console accepts 1..1000 loops; first error ends all loops |
 | Start / stop acknowledgement | 250 ms each, including cancellation on timeout; old token discard is nonblocking; final stop may add 250 ms to the playback deadline |
 | Drain | 50 ms; SDK stopWrite/close only entered after required pointer reads are all zero, with I2S interrupts masked and no producer |
 | Retry | 50/100/200/400/800/1000 ms scheduled backoff; at most three consecutive unsuccessful attempts; no blocking pointer wait |

@@ -10,6 +10,8 @@
 
 static uint32_t test_tick;
 static uint16_t test_band[240 * 34];
+static uint16_t test_frame[240 * 240];
+static int test_capture;
 
 static uint32_t test_now(void)
 {
@@ -18,9 +20,28 @@ static uint32_t test_now(void)
 
 static void test_flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
 {
-    (void)area;
-    (void)pixels;
+    if (test_capture) {
+        int32_t width = lv_area_get_width(area);
+        for (int32_t y = area->y1; y <= area->y2; ++y) {
+            memcpy(&test_frame[y * 240 + area->x1], pixels + (y - area->y1) * width * 2, (size_t)width * 2);
+        }
+    }
     lv_display_flush_ready(display);
+}
+
+/* The music scene writes pixels itself: both RGB565 byte orders must show the same picture. */
+static void test_music_picture(lv_display_t *display, lv_color_format_t format, uint16_t *out)
+{
+    lv_display_set_color_format(display, format);
+    ui_lvdemos_create(display, UI_LVDEMOS_MUSIC);
+    test_capture = 1;
+    for (unsigned frame = 0; frame < 150; ++frame) {
+        test_tick += 16;
+        lv_timer_handler();
+    }
+    test_capture = 0;
+    memcpy(out, test_frame, sizeof(test_frame));
+    ui_bench_create(display, UI_BENCH_FAN);
 }
 
 static unsigned test_timer_count(void)
@@ -75,6 +96,19 @@ int main(void)
         if (i == 0) { events = lv_display_get_event_count(display); }
         CHECK(lv_display_get_event_count(display) == events);
     }
+    static uint16_t native[240 * 240], swapped[240 * 240];
+    test_music_picture(display, LV_COLOR_FORMAT_RGB565, native);
+    test_music_picture(display, LV_COLOR_FORMAT_RGB565_SWAPPED, swapped);
+    unsigned bars = 0, hub = 0;
+    for (unsigned i = 0; i < 240U * 240U; ++i) {
+        CHECK(swapped[i] == (uint16_t)((native[i] << 8) | (native[i] >> 8)));
+        /* Bar colors run from 0x6379dd to 0xf595c4: a red field of at least 12/31, which the background and the hub (<= 3) never reach. */
+        bars += (native[i] >> 11) >= 0x0c;
+        hub += native[i] == 0x1926;
+    }
+    CHECK(native[133 * 240 + 100] == 0x1926 && native[133 * 240 + 140] == 0x1926);
+    /* The disc is a circle of radius 44 (about 6,000 px) under a label; bars add hundreds more. */
+    CHECK(hub > 5000 && hub < 6200 && bars > 1500);
     lv_display_delete(display);
     return 0;
 }

@@ -716,7 +716,7 @@ What each demo does (all keep moving without touch):
 |---|---|---|
 | `widgets` | Tabview (Profile, Analytics, Shop) whose slideshow scrolls each tab down and back, then slides to the next tab, forever | Own cards instead of upstream's images, charts, tables, switches and sliders; fonts 14 and 20 only |
 | `benchmark` | Five scenes of 3.5 s each, looping: single rectangle, nine rectangles, ten labels, four arcs, scrolling containers; all colour/angle/scroll animated | Upstream's long render-scene list cut to five; no image/shadow/alpha scenes; FPS summary only on `LV DEMO RESULT` |
-| `music` | Radial 32-bar spectrum driven by the upstream `spectrum_1` table, rotating, with a note icon | No track list, album art, playlist or buttons; auto-plays from the first sample |
+| `music` | Radial 32-bar spectrum driven by the upstream `spectrum_1` table, rotating, with a note icon | No track list, album art, playlist or buttons; auto-plays from the first sample. Bars are scanned straight into the render band (AV2, [benchmark-experiments](benchmark-experiments.md#av2-av-loop-gaps-and-the-music-scene)) instead of `lv_draw_triangle`: 18.6 fps before on the board |
 | `stress` | A 3x3 grid of coloured cards that keeps adding and deleting bars and buttons with looping animations (object create/delete churn) | Capped at nine live cards; fixed palette |
 
 No new fonts: the demos use Montserrat 14/20 (already in the product) and the built-in

@@ -15,7 +15,10 @@
 #include <FreeRTOS.h>
 #include <task.h>
 
-typedef struct { asset_audio_t decoder; const asset_entry_t *entry; uint32_t position; } av_player_source_t;
+/* One audio session covers every loop, so the clip wraps in the source callback instead of
+ * stopping and restarting the I2S stream (stop + drain + prime cost ~10-30 ms of silence and a
+ * late first video frame at every loop boundary). `total` is one clip, `limit` the whole play. */
+typedef struct { asset_audio_t decoder; const asset_entry_t *entry; uint32_t position, total, limit; } av_player_source_t;
 static uint32_t av_player_ms(void) { return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS; }
 static int av_player_check(asset_av_watch_t *watch, uint32_t *completed)
 {
@@ -26,26 +29,31 @@ static int av_player_check(asset_av_watch_t *watch, uint32_t *completed)
 static void av_player_audio(void *context, uint32_t position, int16_t *stereo, uint32_t frames)
 {
     av_player_source_t *source = context;
-    uint32_t total = asset_audio_position(source->entry, source->entry->frames);
-    if (position >= total) { memset(stereo, 0, frames * 4U); return; }
-    if (position != source->position) {
-        /* Independent blocks bound recovery seek work to one video frame. */
-        uint32_t f = 0;
-        while (f + 1U < source->entry->frames && asset_audio_position(source->entry, f + 1U) <= position) { ++f; }
-        asset_audio_begin(&source->decoder, source->entry, f);
-        source->position = asset_audio_position(source->entry, f);
-        int16_t discard[64];
-        while (source->position < position) {
-            uint32_t n = position - source->position;
-            if (n > 32) { n = 32; }
-            uint32_t read = asset_audio_read(&source->decoder, discard, n);
-            if (!read) { memset(stereo, 0, frames * 4U); return; }
-            source->position += read;
+    while (frames) {
+        if (position >= source->limit) { memset(stereo, 0, frames * 4U); return; }
+        /* A DMA block can straddle the loop point, so fill it in clip-sized pieces. */
+        uint32_t clip = position % source->total, n = source->total - clip;
+        if (n > frames) { n = frames; }
+        if (clip != source->position) {
+            /* Independent blocks bound recovery seek work to one video frame. */
+            uint32_t f = 0;
+            while (f + 1U < source->entry->frames && asset_audio_position(source->entry, f + 1U) <= clip) { ++f; }
+            asset_audio_begin(&source->decoder, source->entry, f);
+            source->position = asset_audio_position(source->entry, f);
+            int16_t discard[64];
+            while (source->position < clip) {
+                uint32_t skip = clip - source->position;
+                if (skip > 32) { skip = 32; }
+                uint32_t read = asset_audio_read(&source->decoder, discard, skip);
+                if (!read) { memset(stereo, 0, frames * 4U); return; }
+                source->position += read;
+            }
         }
+        uint32_t read = asset_audio_read(&source->decoder, stereo, n);
+        source->position += read;
+        if (read < n) { memset(stereo + read * 2U, 0, (n - read) * 4U); }
+        position += n; stereo += n * 2U; frames -= n;
     }
-    uint32_t n = asset_audio_read(&source->decoder, stereo, frames);
-    source->position += n;
-    if (n < frames) { memset(stereo + n * 2U, 0, (frames - n) * 4U); }
 }
 int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
                    uint32_t loops, const asset_playback_io_t *io, char *text, size_t capacity)
@@ -56,17 +64,23 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
     uint32_t maximum = 0, audio_maximum = 0, underruns = 0, minimum = AUDIO_I2S_RING, errors = 0, recoveries = 0;
     asset_av_t av;
     asset_av_begin(&av, track->width, video->fps_num, video->fps_den);
+    /* Entries are limited to 5 s and ASSET PLAY to 1000 loops, so the sample count fits 32 bits. */
+    uint32_t total = asset_audio_position(track, track->frames), completed;
+    uint32_t duration_ms = (uint32_t)(((uint64_t)total * 1000U + track->width - 1U) / track->width);
+    asset_av_watch_t watch;
+    /* Include start/drain acknowledgement time, and the per-clip margin of every loop. */
+    asset_av_watch_begin(&watch, av_player_ms(), duration_ms * loops + (loops - 1U) * ASSET_AV_MARGIN_MS);
+    av_player_source_t source;
+    source.entry = track; source.position = 0; source.total = total; source.limit = total * loops;
+    asset_audio_begin(&source.decoder, track, 0);
+    if (audio_i2s_start(track->width, source.limit, av_player_audio, &source)) { error = -1; }
+    /* Frame timestamps for the gap metric. A frame that sends no pixels has no SPI completion, so
+     * it is stamped as if it had taken as long as the last frame that did (see below). */
+    uint32_t completion = 0, latency = 0;
+    int stamped = 0;
     for (uint32_t loop = 0; loop < loops && !error && !interrupted; ++loop) {
-        uint32_t total = asset_audio_position(track, track->frames), completed;
-        uint32_t duration_ms = (uint32_t)(((uint64_t)total * 1000U + track->width - 1U) / track->width);
-        asset_av_watch_t watch;
-        /* Include start/drain acknowledgement time in the per-clip deadline. */
-        asset_av_watch_begin(&watch, av_player_ms(), duration_ms);
-        av_player_source_t source;
-        source.entry = track; source.position = 0;
-        asset_audio_begin(&source.decoder, track, 0);
-        if (audio_i2s_start(track->width, total, av_player_audio, &source)) { error = -1; }
-        uint32_t next = 0, completion = 0;
+        /* Audio runs on across loops; each loop's video clock starts at its own base sample. */
+        uint32_t base = loop * total, next = 0;
 #if CC35_VIDEO_PROFILE
         uint32_t sleep = 0;
 #endif
@@ -78,7 +92,7 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
             error = av_player_check(&watch, &completed);
             if (error) { break; }
             uint32_t dropped_before = av.dropped;
-            int32_t due = asset_av_due(&av, next, video->frames, position);
+            int32_t due = position < base ? -1 : asset_av_due(&av, next, video->frames, position - base);
             if (due < 0) {
 #if CC35_VIDEO_PROFILE
                 uint32_t sleep_start = prof_cycles();
@@ -89,7 +103,7 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
 #endif
                 continue;
             }
-            uint32_t frame = (uint32_t)due, frame_decode = 0, buffer_index = 0;
+            uint32_t frame = (uint32_t)due, frame_decode = 0, buffer_index = 0, sent = 0;
             uint32_t frame_start = prof_cycles(), late_before = av.late;
 #if CC35_VIDEO_PROFILE
             uint32_t profile[ASSET_PROFILE_COUNT] = {0};
@@ -151,6 +165,7 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
                 profile[ASSET_PROFILE_HANDOFF] += prof_cycles() - now;
 #endif
                 buffer_index ^= 1U;
+                ++sent;
             }
             uint32_t wait_start = prof_cycles();
             if (io->wait(io->context)) { error = -1; }
@@ -165,37 +180,43 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
 #endif
             decode += frame_decode;
             if (frame_decode > maximum) { maximum = frame_decode; }
-            if (!error) { asset_av_present(&av, frame, audio_i2s_position()); }
+            if (!error) { asset_av_present(&av, frame, audio_i2s_position() - base); }
             if (!error) {
-                uint32_t now = prof_cycles();
+                uint32_t now = prof_cycles(), stamp = now;
+                /* Pixel frames complete after decode and SPI (~25 ms for a full frame), but a frame
+                 * with only SKIP bands completes at once, which made the gap before it
+                 * ~33 ms + latency and the gap after it ~33 ms - latency: a false >50 ms gap once
+                 * per held frame. Stamp it where a frame with the previous latency would have
+                 * completed. Gaps across the loop wrap are recorded like any other. */
+                if (sent) { latency = now - frame_start; } else { stamp = frame_start + latency; }
                 sys_stats_video(prof_cycles_to_us(now - frame_start), prof_cycles_to_us(frame_decode),
                     av.late - late_before, av.dropped - dropped_before,
-                    next ? prof_cycles_to_us(now - completion) : 0u);
-                completion = now;
+                    stamped ? prof_cycles_to_us(stamp - completion) : 0u);
+                completion = stamp; stamped = 1;
             }
             next = frame + 1U;
         }
-        /* Do not cut off the last frame's audio when video decode finishes early. */
-        while (!error && !interrupted) {
+    }
+    /* Do not cut off the last frame's audio when video decode finishes early. */
+    while (!error && !interrupted) {
 #if CC35_WIFI
-            if (asset_service_upload_pending()) { interrupted = 1; break; }
+        if (asset_service_upload_pending()) { interrupted = 1; break; }
 #endif
-            error = av_player_check(&watch, &completed);
-            if (error || completed >= total) { break; }
-            vTaskDelay(pdMS_TO_TICKS(1));
-        }
-        if (audio_i2s_stop()) { error = -3; }
-        audio_i2s_stats_t s; audio_i2s_stats(&s);
-        if (s.failed && !error) { error = -5; }
-        audio_decode += s.decode_cycles;
-        if (s.decode_max_cycles > audio_maximum) { audio_maximum = s.decode_max_cycles; }
-        underruns += s.underruns; errors += s.errors; recoveries += s.recoveries;
-        if (s.min_fill < minimum) { minimum = s.min_fill; }
-        if (error) {
-            snprintf(text, capacity, "AUDIO ERROR play error=%d completed=%lu failed_recoveries=%lu failed=%lu; device RESET required if failed=1\r\n",
-                error, (unsigned long)s.completed, (unsigned long)s.failed_recoveries, (unsigned long)s.failed);
-            cc35_console_write(text);
-        }
+        error = av_player_check(&watch, &completed);
+        if (error || completed >= source.limit) { break; }
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    if (audio_i2s_stop()) { error = -3; }
+    audio_i2s_stats_t s; audio_i2s_stats(&s);
+    if (s.failed && !error) { error = -5; }
+    audio_decode += s.decode_cycles;
+    if (s.decode_max_cycles > audio_maximum) { audio_maximum = s.decode_max_cycles; }
+    underruns += s.underruns; errors += s.errors; recoveries += s.recoveries;
+    if (s.min_fill < minimum) { minimum = s.min_fill; }
+    if (error) {
+        snprintf(text, capacity, "AUDIO ERROR play error=%d completed=%lu failed_recoveries=%lu failed=%lu; device RESET required if failed=1\r\n",
+            error, (unsigned long)s.completed, (unsigned long)s.failed_recoveries, (unsigned long)s.failed);
+        cc35_console_write(text);
     }
     sys_stats_play_end();
     uint32_t ticks = (uint32_t)xTaskGetTickCount() - start_tick;

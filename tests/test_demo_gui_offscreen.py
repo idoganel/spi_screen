@@ -7,6 +7,10 @@ import time
 import unittest
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+# The offscreen platform has no font database of its own; without the Windows fonts every glyph
+# renders as a box and the text-fit checks measure the wrong widths.
+if os.name == 'nt':
+    os.environ.setdefault('QT_QPA_FONTDIR', os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'Fonts'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 
 try:

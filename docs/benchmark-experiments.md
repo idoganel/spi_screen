@@ -609,3 +609,109 @@ defaults now V5 priorities and the custom LZ4 decoder at `-Oz`):
 - Gap metric after the all-SKIP fix: p50 33.5 ms, p99 34.0 ms, max 42.2 ms,
   SD 1.0 ms, **0 gaps over 50 ms**. Before the fix the same clip reported
   4–6 false 60 ms gaps per run.
+
+## AV2: A/V loop gaps and the music scene
+
+Board #2X, 2026-11-28, demo image (`CC35_DEMO=1`), the owner's `v_real` (150 frames,
+30 fps, 44.1 kHz stereo PCM). `ASSET PLAY v_real 6` reported `over50=6`
+(one per loop, with or without an OTA), `gap_us_min=7,959`, `gap_us_max=58,265`,
+`periods=894` against 899 for `noaudio`. Late 0, dropped 0.
+
+### Cause: three accounting and loop-wrap problems, no held video frame
+
+1. **All-SKIP frames were timed differently from pixel frames.** The A/V player
+   recorded a frame at the end of its work. A frame that sends pixels completes at SPI
+   completion, about 25 ms after its slot starts (8 bands of decode plus
+   transfer for a full frame). A frame whose eight bands are all SKIP sends nothing and
+   completes at once. The gap before it came out as 33.3 + 25.4 = 58.7 ms
+   and the gap after it as 33.3 - 25.4 = 7.9 ms, which are the board's
+   `gap_us_max` and `gap_us_min` (the sum is still two periods). The VP1b fix only
+   covered the video-only path (`asset_player.c`).
+2. **The gap across the loop wrap was never recorded.** `sys_stats_video` got
+   `next ? period : 0`, and `next` restarts at 0 in every loop, so 6 loops lost 6 gaps
+   (the 5 loop boundaries and the first frame): `periods=894`. The video-only path counts
+   frames over the whole play (899).
+3. **Audio stopped and restarted at every loop wrap** (`audio_i2s_stop`, drain,
+   `audio_i2s_start`, prime). Besides an audible gap of the stop/start time and the
+   padded last 256-sample block, frame 0 of the next loop waited for it. This was
+   hidden by (2) and is not in the board numbers.
+
+The frames themselves were presented on time (`late=0`, audio-master pacing), so (1) was
+not a visible hitch.
+
+### Fix (`platform/cc35xx/av_player.c`)
+
+- A frame that sends no pixels is stamped where a frame with the previous frame's latency
+  would have completed (`frame_start + latency`). Its gaps come out one period before and
+  after it. A genuinely late frame still counts: its own completion moves.
+  (The video-only path keeps its VP1b rule, which stamps at the end of the slot. On
+  `v_real` it gives 42/25 ms instead of 58/8, so it stays under the 50 ms threshold;
+  it is not changed here.)
+- The loop-wrap gap is recorded like any other (`stamped` instead of `next != 0`):
+  `periods` is frames - 1 for the whole play.
+- One audio session covers all loops. `audio_i2s_start(rate, loops x total, ...)` and the
+  source callback maps the absolute sample position to the clip (`position % total`),
+  filling a DMA block that straddles the loop point in two pieces. Each loop's video
+  clock starts at `base = loop x total` samples and waits there until audio reaches it,
+  so frame 0 of the next loop is due on its normal 33.3 ms slot. The stop, drain and
+  restart are gone and the audio has no gap at the wrap. The watchdog allows
+  loops x duration + (loops - 1) x 3 s + 3 s.
+- Size cost in the default product: +64 B signed (65,824 to 65,760 B of headroom,
+  224 B above the 65,536 B floor).
+
+### Host evidence (`tests/test_av_player.c`, ctest `av_player_loop_wrap`)
+
+The real `av_player.c` runs against a fake I2S stream (calls the audio source like the DMA
+service), a fake SPI (0.3 ms decode and 2.8 ms transfer per band: a full frame takes
+24.8 ms like the board) and the real gap histogram. The synthetic clip has 12 frames
+(four all-SKIP frames after full frames), 44.1 kHz stereo PCM whose length is not a
+multiple of 256, and plays 6 loops.
+
+| | Before (HEAD `av_player.c`) | After |
+|---|---:|---:|
+| `periods` | 66 (72 - 6, the board's 894 of 900) | 71 |
+| `over50` | 24 | **0** |
+| gap min / max | 8.2 / 58.8 ms (board 8.0 / 58.3) | 33.0 / 34.0 ms |
+| gap SD | 21.3 ms | 0.5 ms |
+| audio starts | 6 | 1 |
+
+The test also checks that every sample of the 6 loops equals the clip pattern (including
+the blocks that straddle the wrap, zeros after the end), that a 60 ms SPI stall is still
+counted (`max >= 60 ms`, `over50` 1 to 3), and that a single loop and a second play restart
+the audio. The only failing test in `scripts/check.ps1` is `demo_gui_offscreen`
+(Qt font metrics under the offscreen platform, `tools/demo_gui`; not touched here).
+
+Board check (pending, `build/fw` holds the demo image): `ASSET PLAY v_real 6` expects
+`over50=0`, `periods=899`, `gap_us_min` near 33,000, `gap_us_max` below 40,000,
+`late=0`, `underruns=0`.
+
+### Music scene (`ui/lvdemos/lv_demo_music.c`)
+
+Board: `LV SCENE music` 18.6 fps, `render_us` 48,843 per frame (93% busy), against 34
+(widgets), 47 and 38 for the other scenes. Cause: 32 `lv_draw_triangle` calls. LVGL
+fills a triangle through per-pixel masks over its whole bounding box, which for a bar
+at 45 degrees is mostly empty, and the whole 240x214 object was invalidated each frame.
+
+Now each bar is a convex quad scanned straight into the render band: edge tables per
+bar, one scan per row, a one-pixel horizontal anti-aliasing blend at the span ends
+(RGB565 and swapped RGB565) and the centre disc drawn in the same pass. LVGL has no draw
+thread on the board (`LV_USE_OS` none), so draw tasks run as they are created and the
+direct writes land after the background and before the note label. The simulator has
+a draw thread, so there the event first drains the queue. Other color formats fall back
+to `lv_draw_triangle`. Only the 207x207 square the bars can reach is invalidated.
+
+| Simulator (Debug, 240x240, 34-row bands) | Before | After |
+|---|---:|---:|
+| `--bench 300 --scene music` avg per 16 ms step | 600 us | 147 us (4.1x) |
+| bytes flushed per 16 ms step (bench average) | 34,240 | 25,530 (-25%) |
+
+The simulator is only a relative guide: the board's 48.8 ms scales to about 12 ms at
+the same ratio, and the per-band cost (geometry for 32 bars, about 0.1 ms per band) is
+small. `tests/test_ui_lvdemos.c` renders the scene in both RGB565 byte orders and checks
+that they are the same picture, with the disc and the bars in place. Size: the demo preset
+grows by 1,084 B (1,764,036 B signed, 42,300 B of headroom); the default product has no
+demos.
+
+Board check (pending): `LV SCENE music`, wait 10 s, `LV STATS`: expect fps at or above 30 and
+`render_us` below 25,000 (about 10,000 expected). The picture is the same purple-to-pink
+rotating ring; bar tips and the disc edge are slightly less smooth than the masked triangles.
