@@ -595,3 +595,17 @@ remains open. The current window command path switches the SPI to 8-bit
 frames for commands and restores the pixel width afterward. The makefile
 rejects uDMA prefetch with the DMEM static-margin audit reason. CPU
 prefetch remains selectable.
+
+### VP1b board check (board #2X, 2026-11-28, merge `71903af`)
+
+Signed builds: the default product is 1,740,544 B with 65,792 B of headroom,
+and its audit passes with 256 B to spare. Lite B is unchanged at
+1,331,804 B. Benchmark build `CC35_SIV_OTA=1 CC35_VIDEO_PROFILE=1` (product
+defaults now V5 priorities and the custom LZ4 decoder at `-Oz`):
+
+- Real 4-bit clip, 3 loops (450 frames), UI paused, no OTA: LZ4 average
+  **8,117 µs** (max 10,409), against 8,001 µs at `-O2` in the sweep and
+  21,047 µs stock. The size build costs nothing measurable. 30.000 fps, 0 late.
+- Gap metric after the all-SKIP fix: p50 33.5 ms, p99 34.0 ms, max 42.2 ms,
+  SD 1.0 ms, **0 gaps over 50 ms**. Before the fix the same clip reported
+  4–6 false 60 ms gaps per run.
