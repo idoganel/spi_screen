@@ -1,0 +1,9 @@
+- [Dryer fan LVGL POC](project-dryer-fan-lvgl.md) — spi_screen is an LVGL 240x240 ST7789 POC on CC35xx, reusing doom_cc35's driver and chip-limit notes
+- [Codex workflow for spi_screen](feedback-codex-workflow.md) — Codex writes code in worktrees, Claude reviews/commits/flashes board #2X over COM17
+- [External asset flash](project-external-asset-flash.md) — 1.8 V Winbond on its own SPI0 bus (VIO2 26-29): W25Q12PWSSIM first, then W25Q256JWFIM
+- [AES-SIV firmware OTA](project-siv-ota.md) — fixed external requirement, RFC 5297 confirmed; SIV2 = chunked + ACCEPT enabled (owner OK 2026-11-25), later 16 MB TI board
+- [Demo priorities and flash budget](project-demo-priorities-flash.md) — video/UI over OTA speed; max 8 MB code, 16 MB = 8 code + 8 data; experiments head-to-head
+- [Codex sandbox ACL](feedback-codex-sandbox-acl.md) — Codex-made files in worktree build/ are unreadable to the user; verify Codex builds on master
+- [Fan as look-now signal](feedback-fan-signal.md) — FAN 100 before a visual board check, FAN 0 after; never trust display changes from logs alone
+- [Demo schedule](project-demo-schedule.md) — team leader 11-29, wider demo 12-01; state of demo image, 16 MB O1c, 4 Mbaud console at end of 11-28
+- [Flash chip evaluation](project-flash-chip-eval.md) — W25Q12PW fitted 11-29, PY25Q256LC considered; SDK 4 KiB erases run with IRQs masked, so erase time = stall
