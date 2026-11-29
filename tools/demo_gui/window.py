@@ -743,10 +743,12 @@ class Window(QMainWindow):
             highlights.addWidget(item)
         source_controls = QHBoxLayout()
         source_controls.setSpacing(4)
-        source_controls.addWidget(label('Clip from:', 'caption'))
+        # No caption: at 1280 px a "Clip from:" label pushes the result summary onto a second line.
         self.source_group = QButtonGroup(self)
         for source, caption in (('psram', 'RAM'), ('flash', 'Flash')):
             item = button(caption, lambda checked=False, source=source: self.change_source(source))
+            item.setToolTip('Play the clip uploaded to PSRAM' if source == 'psram'
+                            else 'Play the clip built into the firmware, read straight from main flash')
             item.setCheckable(True)
             self.source_group.addButton(item)
             item.setChecked(self.settings.source == source)
