@@ -104,3 +104,6 @@ F2 places the 64 KiB pool and static LVGL task stack in DMEM, shares F1's draw
 buffers, installs the RTOS tick callback and async flush/wait port, and audits
 the signed image/map. Runtime pool/stack headroom and transport performance
 still require board measurements; see the F2 procedure in `docs/firmware.md`.
+
+The board console defaults to 4 Mbaud (8N1). To connect at 115200 or build a
+legacy-rate image, see [Console baud](docs/firmware.md#console-baud).

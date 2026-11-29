@@ -1,10 +1,11 @@
 """Validated, credential-free settings for the presentation panel."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import json
 from pathlib import Path
 import re
 
+from serial_config import LEGACY_BAUD, MAX_BAUD, console_baud
 from siv_push import checked_path
 
 
@@ -29,6 +30,7 @@ class Settings:
     updates: tuple = (Update('update 0.2', 'build/o1b2-2.siv'),
                       Update('tampered', 'build/o1b2-3-bad.siv', True))
     rate: int = 250
+    baud: int = field(default_factory=console_baud)
 
     @property
     def highlight_update(self):
@@ -44,14 +46,15 @@ def file_path(value):
 def validate(data):
     if not isinstance(data, dict):
         raise ValueError('Settings must be a JSON object.')
-    defaults = asdict(Settings())
+    defaults = asdict(Settings(baud=data['baud']) if 'baud' in data else Settings())
     if data.keys() - defaults.keys():
         raise ValueError('Settings contain an unknown field.')
     values = defaults | data
     for key, pattern in (('port', r'COM[1-9]\d*'), ('clip', r'[a-zA-Z0-9_-]{1,25}')):
         if not isinstance(values[key], str) or not re.fullmatch(pattern, values[key], re.ASCII | re.IGNORECASE):
             raise ValueError(f'Invalid {key}.')
-    for key, limit, start in (('loops', 1000, 1), ('rate', 0xffffffff, 0)):
+    for key, limit, start in (('loops', 1000, 1), ('rate', 0xffffffff, 0),
+                              ('baud', MAX_BAUD, LEGACY_BAUD)):
         if type(values[key]) is not int or not start <= values[key] <= limit:
             raise ValueError(f'{key.capitalize()} must be between {start} and {limit}.')
     for key in ('credentials', 'pack'):

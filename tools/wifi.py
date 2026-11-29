@@ -6,6 +6,8 @@ from pathlib import Path
 import sys
 import time
 
+from serial_config import add_baud_option
+
 
 @dataclass(repr=False)
 class Network:
@@ -81,6 +83,7 @@ def join(port, networks, timeout=90, *, exchange_command=None, report=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', required=True)
+    add_baud_option(parser)
     parser.add_argument('--credentials', type=Path, default=Path(__file__).resolve().parents[1] / 'secrets/wifi.json')
     parser.add_argument('--timeout', type=float, default=90)
     parser.add_argument('command', choices=('join', 'status', 'stats', 'leave'))
@@ -88,7 +91,7 @@ def main(argv=None):
     try:
         networks = parse_networks(json.loads(args.credentials.read_text(encoding='utf-8-sig'))) if args.command == 'join' else []
         import serial
-        with serial.Serial(args.port, 115200, timeout=0.1, write_timeout=5) as port:
+        with serial.Serial(args.port, args.baud, timeout=0.1, write_timeout=5) as port:
             if args.command == 'join':
                 return 0 if join(port, networks, args.timeout) else 1
             prefix = ('WIFI UP ', 'WIFI DOWN ') if args.command == 'status' else ('WIFI STATS ',) if args.command == 'stats' else ('WIFI LEFT',)

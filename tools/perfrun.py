@@ -10,6 +10,8 @@ import sys
 import threading
 import time
 
+from serial_config import add_baud_option
+
 SCENARIOS = ('idle', 'sweep', 'realistic', 'full-dtcm8s', 'full-dtcm8c',
              'full-dmem16', 'assets', 'av_motion', 'av_sync_cheap', 'wifi-upload')
 NUMBER = re.compile(r'^\d+(?:\.\d+)?$')
@@ -183,6 +185,7 @@ select.onchange=metric.onchange=draw;draw();</script>'''.replace('DATA', payload
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', required=True)
+    add_baud_option(parser)
     parser.add_argument('--scenarios', nargs='+', choices=SCENARIOS, default=list(SCENARIOS[:-1]))
     parser.add_argument('--duration', type=float, default=10)
     parser.add_argument('--warmup', type=float, default=1)
@@ -203,13 +206,14 @@ def main(argv=None):
     try:
         if args.join_credentials:
             result = subprocess.run([sys.executable, '-B', str(Path(__file__).with_name('wifi.py')),
-                                     '--port', args.port, '--credentials', str(args.join_credentials), 'join'],
+                                     '--port', args.port, '--baud', str(args.baud),
+                                     '--credentials', str(args.join_credentials), 'join'],
                                     capture_output=True, timeout=300)
             if result.returncode:
                 raise RuntimeError('Wi-Fi join failed')
         import serial
         import packpush
-        with serial.Serial(args.port, 115200, timeout=0.1, write_timeout=5) as port:
+        with serial.Serial(args.port, args.baud, timeout=0.1, write_timeout=5) as port:
             console = Console(port)
             console.command('SYS LOG off', 'SYS LOG OK')
             # LIST emits the manifest before the following queued command ACK.
@@ -235,7 +239,8 @@ def main(argv=None):
                         packload.upload(port, pack.read_bytes())
                         time.sleep(0.25)
                     finally:
-                        port.baudrate = 115200
+                        if port.baudrate != args.baud:
+                            port.baudrate = args.baud
                     console.catalog.clear()
                     console.send('ASSET LIST')
                     console.command('SYS STATS', 'SYS t=')

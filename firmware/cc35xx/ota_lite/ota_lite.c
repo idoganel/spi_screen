@@ -154,7 +154,8 @@ void ota_lite_poll(void)
 
 void ota_lite_start(void)
 {
-    cc35_console_write("\r\nSPI SCREEN OTA LITE version=" CC35_IMAGE_VERSION " build=" CC35_BUILD_ID "\r\n");
+    cc35_console_write("\r\nSPI SCREEN OTA LITE version=" CC35_IMAGE_VERSION " build=" CC35_BUILD_ID
+                       " UART1=" CC35_CONSOLE_BAUD_TEXT "\r\n");
 #if CC35_SIV_OTA
     ota_verify_boot();
 #endif

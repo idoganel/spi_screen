@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import time
 
+from serial_config import add_baud_option
+
 
 CASES = (
     ("NONE", 1024, 0), ("CPU", 1024, 0), ("CMAC", 1024, 0), ("CTR", 1024, 0),
@@ -93,6 +95,7 @@ def print_result(rows, end):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", required=True, help="board console serial port, e.g. COM17")
+    add_baud_option(parser)
     parser.add_argument("--seconds", type=int, default=60, help="1..600 seconds per case (default 60)")
     parser.add_argument("--out", type=Path, default=Path("hsmi2s.log"), help="raw transcript path")
     args = parser.parse_args(argv)
@@ -101,7 +104,7 @@ def main(argv=None):
     try:
         import serial
 
-        with args.out.open("wb") as log, serial.Serial(args.port, 115200, timeout=0.25, write_timeout=2) as port:
+        with args.out.open("wb") as log, serial.Serial(args.port, args.baud, timeout=0.25, write_timeout=2) as port:
             rows, end = suite(port, args.seconds, log)
     except (ImportError, OSError, RuntimeError) as exc:
         parser.exit(2, f"HSMI2S error ({exc})\n")

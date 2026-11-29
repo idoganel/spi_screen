@@ -8,10 +8,10 @@ import time
 import zlib
 from pathlib import Path
 
+from serial_config import add_baud_option
 from siv_pack import BLOCK, read_container, read_exact
 
 PAYLOAD = 1024
-BAUD = 115200
 FRAME_TIMEOUT = 1.0
 BOUNDARY_TIMEOUT = 180.0
 
@@ -113,6 +113,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('container', type=Path)
     parser.add_argument('--port')
+    add_baud_option(parser)
     parser.add_argument('--dry-run', action='store_true')
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument('--verify', dest='mode', action='store_const', const='VERIFY')
@@ -130,11 +131,11 @@ def main():
             full, tail = divmod(c.size - 1, c.chunk)
             full_frames = (c.chunk + BLOCK + PAYLOAD - 1) // PAYLOAD
             frames = 2 + full * full_frames + (tail + 1 + BLOCK + PAYLOAD - 1) // PAYLOAD
-            print(f'baud={BAUD} chunks={c.count} chunk_bytes={c.chunk} frames={frames}')
+            print(f'baud={args.baud} chunks={c.count} chunk_bytes={c.chunk} frames={frames}')
             return
         import serial
         handle.seek(0)
-        with serial.Serial(args.port, BAUD, timeout=0.1, write_timeout=3) as port:
+        with serial.Serial(args.port, args.baud, timeout=0.1, write_timeout=3) as port:
             print(upload(port, handle, args.mode, corrupt_chunk=args.corrupt_chunk,
                          stop_after=args.stop_after, report=lambda line: print(line, flush=True)))
 

@@ -33,7 +33,8 @@ from the repository root.
 
 | Setting | Default |
 |---|---|
-| Port | COM17 at 115200 baud |
+| Port | COM17 |
+| Console baud (`baud`) | 4,000,000, or `CC35_BAUD` if set and the settings file omits `baud` |
 | Credentials file | `build/wifi-tira.json`, using the [Wi-Fi tool format](wifi.md) |
 | Asset pack | `build/demo-real-av.bin`, containing `v_real` and `v_real_audio` |
 | Clip and minimum loops | `v_real`, 6 loops. Long updates can extend playback |
@@ -41,6 +42,7 @@ from the repository root.
 | Tampered update | **tampered** from `build/o1b2-3-bad.siv`, flagged tampered |
 | Rate cap | 250 decimal KB/s. Use 0 for uncapped |
 
+The panel logs the responding rate and retries once at 115200 for legacy images.
 Put the files in place before connecting. Use the product image with
 `CC35_SIV_OTA=1`, FS1 and DEMO1 for both highlights and live fan controls.
 The update list shows each file's version, read from its SIV container

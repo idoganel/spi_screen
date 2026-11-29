@@ -16,6 +16,7 @@ import time
 
 import bench_trace
 from perfrun import parse_line
+from serial_config import add_baud_option, detect_baud
 from siv_pack import read_container
 from siv_push import checked_path
 
@@ -137,6 +138,10 @@ class Board:
         self.events = []
         self.pending = bytearray()
         self.origin = clock()
+
+    def detect_baud(self):
+        detect_baud(self.port, clock=self.clock)
+        return self.port.baudrate
 
     def event(self, kind, data, at=None):
         self.events.append({'event': kind, 'host_s': round(
@@ -859,6 +864,7 @@ def session(board, args, sizes, stage_pack, sender=verify):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', required=True)
+    add_baud_option(parser)
     parser.add_argument('--ip', required=True, type=ipaddress.IPv4Address)
     containers = parser.add_mutually_exclusive_group()
     containers.add_argument('--siv', type=Path, help='container used in B3, T1 and T2')
@@ -904,16 +910,19 @@ def main(argv=None):
                 checked_path(path)
         args.out.mkdir(parents=True, exist_ok=True)
         import serial
+        baud = args.baud
         if args.wifi:
             # An earlier session may have left audio active. Stop it before
             # wifi.py takes exclusive ownership of the UART to rejoin.
-            with serial.Serial(args.port, 115200, timeout=0.05, write_timeout=3) as port:
+            with serial.Serial(args.port, baud, timeout=0.05, write_timeout=3) as port:
                 board = Board(port)
+                baud = board.detect_baud()
                 problems = cleanup(board)
                 if problems:
                     raise RuntimeError('pre-join cleanup unconfirmed for ' + ', '.join(problems) +
                                        '. Last console lines: ' + ' / '.join(board.tail))
-            result = run_tool('wifi.py', ['--port', args.port, '--credentials', str(args.wifi), 'join'], 300)
+            result = run_tool('wifi.py', ['--port', args.port, '--baud', str(baud),
+                                          '--credentials', str(args.wifi), 'join'], 300)
             if result.returncode:
                 raise RuntimeError('Wi-Fi join failed')
 
@@ -922,8 +931,10 @@ def main(argv=None):
             if result.returncode:
                 raise RuntimeError('PSRAM pack staging failed')
 
-        with serial.Serial(args.port, 115200, timeout=0.05, write_timeout=3) as port:
-            session(Board(port), args, sizes, stage_pack)
+        with serial.Serial(args.port, baud, timeout=0.05, write_timeout=3) as port:
+            board = Board(port)
+            board.detect_baud()
+            session(board, args, sizes, stage_pack)
         print(f'BENCH complete. {args.out / "report.md"}')
         return 0
     except (OSError, ValueError, RuntimeError, ImportError, subprocess.SubprocessError, KeyboardInterrupt) as error:

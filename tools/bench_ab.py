@@ -10,6 +10,7 @@ import sys
 import time
 
 import benchrun
+from serial_config import add_baud_option
 from siv_push import checked_path
 
 
@@ -77,16 +78,17 @@ def accepted_build(result, settings):
             and sum(line.startswith('AssertionError:') for line in lines) == 1)
 
 
-def console_info(port_name, boot_timeout):
+def console_info(port_name, boot_timeout, baud):
     import serial
 
     deadline = time.monotonic() + boot_timeout
     while time.monotonic() < deadline:
         try:
-            with serial.Serial(port_name, 115200, timeout=0.05, write_timeout=3) as port:
+            with serial.Serial(port_name, baud, timeout=0.05, write_timeout=3) as port:
                 board = benchrun.Board(port)
+                baud = board.detect_baud()
                 line, _ = board.command('BENCH INFO', 'BENCH build=', timeout=3)
-                return benchrun.fields(line, 'BENCH ', ('build', 'variant', 'hsm', 'prio', 'trace'))
+                return benchrun.fields(line, 'BENCH ', ('build', 'variant', 'hsm', 'prio', 'trace')), baud
         except (OSError, RuntimeError, TimeoutError):
             time.sleep(1)
     raise RuntimeError('board did not answer BENCH INFO')
@@ -112,9 +114,9 @@ def run_step(args, bench_options, number, name, settings):
     make = ' '.join(f'{key}={value}' for key, value in settings.items())
     build = [*POWERSHELL, 'scripts/build-fw.ps1', '-MakeVariables', make]
     flash = [*POWERSHELL, 'scripts/flash.ps1', '-Serial', args.serial]
-    join = benchrun.tool_command('wifi.py', ['--port', args.port,
+    join = benchrun.tool_command('wifi.py', ['--port', args.port, '--baud', str(args.baud),
                                 '--credentials', str(args.credentials), 'join'])
-    bench = benchrun.tool_command('benchrun.py', ['--port', args.port, '--ip', '<joined-ip>',
+    bench = benchrun.tool_command('benchrun.py', ['--port', args.port, '--baud', str(args.baud), '--ip', '<joined-ip>',
                                     '--out', str(out), *bench_options])
     expected = expected_info(settings)
     print(f'Step {number} {name}', flush=True)
@@ -137,14 +139,16 @@ def run_step(args, bench_options, number, name, settings):
     if result.returncode:
         print('Accepted the product SIV signed-headroom audit exception.', flush=True)
     subprocess.run(flash, cwd=ROOT, check=True)
-    console_info(args.port, args.boot_timeout)
+    _, baud = console_info(args.port, args.boot_timeout, args.baud)
+    join[join.index('--baud') + 1] = str(baud)
     ip = joined_ip(join, args.join_retries)
-    info = console_info(args.port, args.boot_timeout)
+    info, baud = console_info(args.port, args.boot_timeout, baud)
     if any(info.get(key) != value for key, value in expected.items()):
         raise RuntimeError(f'BENCH INFO mismatch for {name}: {info}, expected {expected}')
     (out / 'step.json').write_text(json.dumps({'step': number, 'variant': name,
         'make_variables': make, 'bench_info': info}, indent=2) + '\n', encoding='utf-8')
     bench[bench.index('<joined-ip>')] = ip
+    bench[bench.index('--baud') + 1] = str(baud)
     subprocess.run(bench, cwd=ROOT, check=True)
 
 
@@ -157,6 +161,7 @@ def main(argv=None):
     parser.add_argument('--session', type=token, required=True)
     parser.add_argument('--serial', required=True, help='XDS110 serial number')
     parser.add_argument('--port', required=True, help='application UART')
+    add_baud_option(parser)
     parser.add_argument('--credentials', type=Path, required=True)
     parser.add_argument('--boot-timeout', type=float, default=45)
     parser.add_argument('--join-retries', type=int, default=3)
@@ -173,7 +178,8 @@ def main(argv=None):
     if any(opt.startswith('--') and any(name.startswith(opt.split('=')[0]) for name in managed)
            for opt in bench_options):
         parser.error('do not override managed benchrun options')
-    options = benchrun.parse_args(['--port', args.port, '--ip', '192.0.2.1', '--out', 'offline', *bench_options])
+    options = benchrun.parse_args(['--port', args.port, '--baud', str(args.baud),
+                                   '--ip', '192.0.2.1', '--out', 'offline', *bench_options])
     try:
         checked_path(args.credentials)
         # Keep relative input paths consistent with the child's working directory.
