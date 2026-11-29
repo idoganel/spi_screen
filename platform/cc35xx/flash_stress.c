@@ -32,9 +32,10 @@ _Static_assert(FLASH_STRESS_SECTORS * FLASH_STRESS_SECTOR == ASSET_STORE_REGION_
 typedef struct {
     uint32_t wifi_up, disconnects, uart;
     wifi_hif_stats_t hif;
-    struct { uint32_t underruns, recoveries, errors, min_ring; } audio;
+    audio_i2s_health_t audio;
+    uint32_t erase_no_gap;
 #if CC35_ERASE_AUDIO == 2
-    audio_erase_gap_t gap;
+    audio_erase_status_t erase_irq;
 #endif
     sys_stats_health_t sys;
 } flash_stress_health_t;
@@ -50,6 +51,7 @@ static SemaphoreHandle_t flash_stress_report_lock;
 static StaticSemaphore_t flash_stress_report_lock_buffer;
 static flash_stress_config_t flash_stress_config;
 static XMEM_Handle flash_stress_handle;
+static uint32_t flash_stress_erase_no_gap;
 static _Atomic int flash_stress_active, flash_stress_stop, flash_stress_store_invalid;
 
 int flash_stress_running(void) { return atomic_load(&flash_stress_active); }
@@ -72,8 +74,20 @@ static int flash_stress_read(void *context, uint32_t offset, void *data, size_t 
 static int flash_stress_erase(void *context, uint32_t offset, size_t size)
 {
     (void)context;
-    return !flash_stress_bounds(offset, size) || offset % ASSET_STORE_SECTOR || size != ASSET_STORE_SECTOR ||
-        XMEMWFF3_erase(flash_stress_handle, offset, size) != XMEM_STATUS_SUCCESS;
+    if (!flash_stress_bounds(offset, size) || offset % ASSET_STORE_SECTOR || size != ASSET_STORE_SECTOR) {
+        return 1;
+    }
+    audio_i2s_health_t before, after;
+    audio_i2s_health(&before);
+    if (XMEMWFF3_erase(flash_stress_handle, offset, size) != XMEM_STATUS_SUCCESS) { return 1; }
+    audio_i2s_health(&after);
+    /* Count only erases bracketed by live DMA from the same playback session.
+     * Lifetime counters also catch faults that recovered before the call returned. */
+    if (before.streaming && after.streaming && before.session == after.session &&
+        before.underruns == after.underruns && before.silent_us == after.silent_us) {
+        ++flash_stress_erase_no_gap;
+    }
+    return 0;
 }
 static int flash_stress_write(void *context, uint32_t offset, const void *data, size_t size)
 {
@@ -87,11 +101,10 @@ static const flash_stress_io_t flash_stress_io = {
 static void flash_stress_health(flash_stress_health_t *h)
 {
     wifi_health(&h->wifi_up, &h->disconnects); wifi_hif_snapshot(&h->hif);
-    audio_i2s_health(&h->audio.underruns, &h->audio.recoveries, &h->audio.errors, &h->audio.min_ring);
+    audio_i2s_health(&h->audio);
+    h->erase_no_gap = flash_stress_erase_no_gap;
 #if CC35_ERASE_AUDIO == 2
-    taskENTER_CRITICAL();
-    h->gap = audio_erase_state.gap;
-    taskEXIT_CRITICAL();
+    audio_erase_status(&h->erase_irq);
 #endif
     sys_stats_health(&h->sys); h->uart = cc35_console_overruns();
 }
@@ -115,7 +128,8 @@ static void flash_stress_report(const char *label)
         int added = snprintf(flash_stress_text + n, sizeof(flash_stress_text) - 2 - (size_t)n,
             " wifi_up_before=%lu wifi_up_after=%lu wifi_disconnects=%lu hif_errors=%lu xmem_hif_errors=%lu "
             "secure_calls=%lu ns_overlap=%lu hif_reads=%lu hif_writes=%lu xmem_reads=%lu xmem_writes=%lu "
-            "audio_underruns=%lu audio_recoveries=%lu audio_errors=%lu min_ring=%lu lcd_spi_errors=%lu lcd_frames=%lu "
+            "audio_underruns=%lu audio_recoveries=%lu audio_errors=%lu min_ring=%lu "
+            "audio_silent_ms=%llu audio_erase_no_gap=%lu lcd_spi_errors=%lu lcd_frames=%lu "
             "lv_max_gap_before_ms=%lu lv_max_gap_ms=%lu lv_missed=%lu uart_overruns=%lu",
             (unsigned long)a->wifi_up, (unsigned long)b->wifi_up, (unsigned long)(b->disconnects - a->disconnects),
             (unsigned long)(b->hif.hif_errors - a->hif.hif_errors), (unsigned long)(b->hif.errors - a->hif.errors),
@@ -124,17 +138,15 @@ static void flash_stress_report(const char *label)
             (unsigned long)(b->hif.reads - a->hif.reads), (unsigned long)(b->hif.writes - a->hif.writes),
             (unsigned long)(b->audio.underruns - a->audio.underruns), (unsigned long)(b->audio.recoveries - a->audio.recoveries),
             (unsigned long)(b->audio.errors - a->audio.errors), (unsigned long)b->audio.min_ring,
+            (unsigned long long)((b->audio.silent_us - a->audio.silent_us) / 1000U), (unsigned long)b->erase_no_gap,
             (unsigned long)(b->sys.spi_errors - a->sys.spi_errors),
             (unsigned long)(b->sys.frames - a->sys.frames), (unsigned long)(a->sys.gap_us / 1000),
             (unsigned long)(b->sys.gap_us / 1000), (unsigned long)(b->sys.missed - a->sys.missed),
             (unsigned long)(b->uart - a->uart));
         if (added > 0 && (size_t)added < sizeof(flash_stress_text) - 2 - (size_t)n) { n += added; }
 #if CC35_ERASE_AUDIO == 2
-        added = snprintf(flash_stress_text + n, sizeof(flash_stress_text) - 2 - (size_t)n,
-            " erase_irq_max_gap_us=%lu erase_irq_windows=%lu erase_irq_services=%lu erase_irq_skipped=%lu",
-            (unsigned long)b->gap.max_us, (unsigned long)b->gap.windows,
-            (unsigned long)b->gap.services, (unsigned long)b->gap.skipped);
-        if (added > 0 && (size_t)added < sizeof(flash_stress_text) - 2 - (size_t)n) { n += added; }
+        n += audio_erase_format_status(flash_stress_text + n, sizeof(flash_stress_text) - 2 - (size_t)n,
+                                       &b->erase_irq);
 #endif
         const flash_stress_hist_t *hist[] = {&flash_stress_published.erase, &flash_stress_published.write};
         const char *names[] = {"erase", "write"};
@@ -156,10 +168,9 @@ static void flash_stress_report(const char *label)
 }
 static void flash_stress_run(void)
 {
+    flash_stress_erase_no_gap = 0;
 #if CC35_ERASE_AUDIO == 2
-    taskENTER_CRITICAL();
-    audio_erase_state.gap = (audio_erase_gap_t){0};
-    taskEXIT_CRITICAL();
+    audio_erase_reset_status();
 #endif
     flash_stress_health_t before;
     flash_stress_health(&before);

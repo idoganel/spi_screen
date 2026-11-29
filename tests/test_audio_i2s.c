@@ -1,13 +1,18 @@
 /* Real task service and callbacks with deterministic RTOS/peripheral substitutes. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
+static uint32_t test_tick;
+#if CC35_FLASH_RADIO_TEST
+#define AUDIO_I2S_TIME_US() (test_tick * 1000U)
+#endif
 #define __attribute__(x)
 #include "../platform/cc35xx/audio_i2s.c"
 #undef __attribute__
 #undef audio
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
-static uint32_t test_tick, test_cycles, test_pointer, test_next, test_starts, test_stops, test_fills;
+static uint32_t test_cycles, test_pointer, test_next, test_starts, test_stops, test_fills;
 #if CC35_ERASE_AUDIO
 static uint32_t test_notifies;
 #endif
@@ -231,6 +236,33 @@ int main(void)
     CHECK(audio_i2s_state.completed == AUDIO_I2S_FRAMES && audio_i2s_state.stats.failed_recoveries == 2);
     CHECK(audio_i2s_state.progress_ms == progress);
     CHECK(!audio_i2s_stop());
+#if CC35_FLASH_RADIO_TEST
+    /* Stress tones keep retrying beyond the usual failure latch. Deliberate
+     * STOP ends a measured recovery interval even if DMA has not restarted. */
+    CHECK(audio_i2s_command("AUDIO TONE 1000 60000"));
+    audio_i2s_health_t start, health;
+    audio_i2s_health(&start);
+    test_fault(); audio_i2s_service();
+    uint32_t silent_ms = 0;
+    for (unsigned attempt = 1; attempt <= AUDIO_I2S_FAILED_RECOVERIES + 2; ++attempt) {
+        silent_ms += audio_i2s_state.backoff;
+        test_tick += audio_i2s_state.backoff;
+        audio_i2s_service();
+        CHECK(test_clocks && audio_i2s_state.stats.recoveries == attempt);
+        audio_i2s_health(&health);
+        CHECK(health.silent_us - start.silent_us == (uint64_t)silent_ms * 1000U);
+        test_fault(); audio_i2s_service();
+        CHECK(!audio_i2s_state.stats.failed && audio_i2s_state.wanted);
+    }
+    test_tick += 17;
+    audio_i2s_health(&health);
+    CHECK(!health.streaming && health.underruns - start.underruns == AUDIO_I2S_FAILED_RECOVERIES + 3U);
+    CHECK(health.silent_us - start.silent_us == (uint64_t)(silent_ms + 17U) * 1000U);
+    CHECK(!audio_i2s_stop());
+    test_tick += 10000;
+    audio_i2s_health(&health);
+    CHECK(health.silent_us - start.silent_us == (uint64_t)(silent_ms + 17U) * 1000U);
+#endif
     /* Freeze completed while every restart can change interpolated position.
      * Three failed recovery attempts must latch failure and stop all retries. */
     CHECK(!audio_i2s_start(22050, 220500, test_source, &test_fills));
