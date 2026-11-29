@@ -676,12 +676,17 @@ no code depends on it.
   call-free CRAM handler after SDK open. The wrapper temporarily raises
   that vector to priority 0 inside the existing mask. I2SWFF3 still owns the
   clock, power and two-pointer startup sequence.
+  FE1b records the live isolation failures and register values before the
+  erase. When I2S cannot be promoted, PRIMASK stays set until XIP is restored
+  so a priority-0 interrupt cannot fetch a flash handler during STIG.
   [Generator](../firmware/cc35xx/prepare-erase-audio.py) · [Wrapper](../platform/cc35xx/audio_erase.c)
 - **Why.** Keep the DMA fed with predecoded DMEM PCM while the erase prevents
   XIP and PSRAM access. Restore the normal priority before rescheduling.
 - **Upgrade check.** Match the generator's exact sector boundary, re-audit
   the linked handler and stack locations, and recheck I2S pointer ownership,
   IRQ acknowledgement, the FreeRTOS priority mask and STIG stack switching.
+  Verify the erase routine still makes progress with PRIMASK held and that
+  XIP is available before restoring it.
   Repeat the short audio comparison on both flash layouts. See [FE1](erase-audio.md).
 
 ## 27. 16 MB W25Q12PW OTA map for the full product (O1c)

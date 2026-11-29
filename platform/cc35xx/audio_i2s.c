@@ -26,6 +26,10 @@
 #include DeviceFamily_constructPath(driverlib/i2s.h)
 #include DeviceFamily_constructPath(inc/hw_memmap.h)
 #include DeviceFamily_constructPath(inc/hw_i2s.h)
+#if CC35_FLASH_RADIO_TEST && !defined(AUDIO_I2S_TIME_US)
+#include DeviceFamily_constructPath(inc/hw_rtc.h)
+#define AUDIO_I2S_TIME_US() HWREG(RTC_BASE + RTC_O_TIME1U)
+#endif
 #if CC35_ERASE_AUDIO == 2
 #include DeviceFamily_constructPath(driverlib/interrupt.h)
 #include DeviceFamily_constructPath(inc/hw_ints.h)
@@ -98,13 +102,40 @@ static struct {
 
 #if CC35_FLASH_RADIO_TEST
 static uint32_t audio_i2s_history_underruns, audio_i2s_history_recoveries, audio_i2s_history_errors;
-void audio_i2s_health(uint32_t *underruns, uint32_t *recoveries, uint32_t *errors, uint32_t *min_ring)
+static struct {
+    uint64_t silent_us, session_begin_us;
+    uint32_t off_since_us, off, session;
+} audio_i2s_stress;
+static void audio_i2s_tone(void *context, uint32_t position, int16_t *out, uint32_t frames);
+
+static uint64_t audio_i2s_silent_us(void)
+{
+    return audio_i2s_stress.silent_us +
+        (audio_i2s_stress.off ? (uint32_t)(AUDIO_I2S_TIME_US() - audio_i2s_stress.off_since_us) : 0);
+}
+
+static void audio_i2s_silence_end(void)
 {
     taskENTER_CRITICAL();
-    *underruns = audio_i2s_history_underruns + audio.stats.underruns;
-    *recoveries = audio_i2s_history_recoveries + audio.stats.recoveries;
-    *errors = audio_i2s_history_errors + audio.stats.errors;
-    *min_ring = audio.stats.min_fill;
+    audio_i2s_stress.silent_us = audio_i2s_silent_us();
+    audio_i2s_stress.off = 0;
+    taskEXIT_CRITICAL();
+}
+
+void audio_i2s_health(audio_i2s_health_t *health)
+{
+    taskENTER_CRITICAL();
+    health->silent_us = audio_i2s_silent_us();
+    health->underruns = audio_i2s_history_underruns + audio.stats.underruns;
+    health->recoveries = audio_i2s_history_recoveries + audio.stats.recoveries;
+    health->errors = audio_i2s_history_errors + audio.stats.errors;
+    health->min_ring = audio.stats.min_fill;
+    health->session = audio_i2s_stress.session;
+    health->streaming = audio.stats.running && !audio.fault &&
+#if CC35_ERASE_AUDIO == 2
+        !audio_erase_state.fault &&
+#endif
+        I2SGetOutPointer(I2S_BASE);
     taskEXIT_CRITICAL();
 }
 #endif
@@ -206,6 +237,14 @@ static void audio_i2s_clocks_stop(void)
     if (audio.clocks_started) {
         I2S_stopClocks(audio.handle);
         audio.clocks_started = 0;
+#if CC35_FLASH_RADIO_TEST
+        /* RTC time continues across XMEM's masked ticks. Count the known
+         * clock-off part of recovery, even during a status snapshot. */
+        if (audio.recovering) {
+            audio_i2s_stress.off_since_us = AUDIO_I2S_TIME_US();
+            audio_i2s_stress.off = 1;
+        }
+#endif
     }
 }
 #if CC35_ERASE_AUDIO == 2
@@ -270,6 +309,9 @@ static void audio_i2s_prime(void)
     audio.fault = 0; audio.stats.running = 1;
     audio.progress_ms = audio.healthy_ms = audio_i2s_ms();
     I2S_startClocks(audio.handle); audio.clocks_started = 1;
+#if CC35_FLASH_RADIO_TEST
+    audio_i2s_silence_end();
+#endif
     taskENTER_CRITICAL();
     audio_erase_state.running = 1;
     I2S_startWrite(audio.handle);
@@ -288,6 +330,9 @@ static void audio_i2s_prime(void)
     audio.progress_ms = audio.healthy_ms = audio_i2s_ms();
     I2S_setWriteQueueHead(audio.handle, &audio.tx[0]);
     I2S_startClocks(audio.handle); audio.clocks_started = 1;
+#if CC35_FLASH_RADIO_TEST
+    audio_i2s_silence_end();
+#endif
     I2S_startWrite(audio.handle);
 #endif
 }
@@ -303,6 +348,9 @@ static void audio_i2s_service(void)
         audio_i2s_drain_begin();
     }
     if (audio.request == 2) {
+#if CC35_FLASH_RADIO_TEST
+        audio_i2s_silence_end();
+#endif
         audio.wanted = audio.recovering = 0;
         audio_i2s_drain_begin();
         if (audio_i2s_drain_done()) { audio.fault = audio.request = 0; xSemaphoreGive(audio.ack); }
@@ -310,6 +358,9 @@ static void audio_i2s_service(void)
     }
 #if CC35_OTA_INSTALL && CC35_SIV_OTA
     if (audio.request == 3) {
+#if CC35_FLASH_RADIO_TEST
+        audio_i2s_silence_end();
+#endif
         audio.recovering = 0;
         audio_i2s_drain_begin();
         if (audio_i2s_drain_done()) {
@@ -343,7 +394,11 @@ static void audio_i2s_service(void)
         }
         audio.recovery_active = 0;
         audio_i2s_drain_begin(); audio.recovering = 1;
-        if (audio.stats.failed_recoveries >= AUDIO_I2S_FAILED_RECOVERIES) {
+        if (audio.stats.failed_recoveries >= AUDIO_I2S_FAILED_RECOVERIES
+#if CC35_FLASH_RADIO_TEST
+            && audio.source != audio_i2s_tone
+#endif
+        ) {
             audio.stats.failed = 1;
             audio.wanted = audio.recovering = 0;
             /* No documented SDK peripheral reset clears a wedged OUTPTR.
@@ -399,6 +454,9 @@ static void audio_i2s_cancel(void)
      * callback. Cancel the request and DMA before releasing borrowed data;
      * a delayed worker/ack must never restart an expired stack context. */
     taskENTER_CRITICAL();
+#if CC35_FLASH_RADIO_TEST
+    audio_i2s_silence_end();
+#endif
     audio.request = audio.wanted = audio.recovering = audio.fault = 0;
     if (audio.stats.running || audio.draining) {
         audio.stats.running = 0;
@@ -524,6 +582,8 @@ int audio_i2s_start(uint32_t rate, uint32_t samples, audio_i2s_source_t source, 
     audio_i2s_history_underruns += audio.stats.underruns;
     audio_i2s_history_recoveries += audio.stats.recoveries;
     audio_i2s_history_errors += audio.stats.errors;
+    audio_i2s_stress.session_begin_us = audio_i2s_stress.silent_us;
+    ++audio_i2s_stress.session;
 #endif
     memset(&audio.stats, 0, sizeof(audio.stats));
 #if CC35_FLASH_RADIO_TEST
@@ -591,6 +651,24 @@ int audio_i2s_command(const char *line)
             (unsigned long)s.dma_config, (unsigned long)s.irq_flags, (unsigned long)s.wclk,
             (unsigned long)s.sleep_owned, (unsigned long)s.sleep_constraints, (unsigned long)s.dependency);
         cc35_console_write(audio_i2s_text);
+#if CC35_FLASH_RADIO_TEST
+        taskENTER_CRITICAL();
+        uint64_t silent_us = audio_i2s_silent_us() - audio_i2s_stress.session_begin_us;
+        taskEXIT_CRITICAL();
+        snprintf(audio_i2s_text, sizeof(audio_i2s_text), "AUDIO silent_ms=%llu\r\n",
+                 (unsigned long long)(silent_us / 1000U));
+        cc35_console_write(audio_i2s_text);
+#endif
+#if CC35_ERASE_AUDIO == 2
+        audio_erase_status_t erase;
+        audio_erase_status(&erase);
+        memcpy(audio_i2s_text, "AUDIO", 5);
+        int n = audio_erase_format_status(audio_i2s_text + 5, sizeof(audio_i2s_text) - 7, &erase);
+        if (n) {
+            memcpy(audio_i2s_text + 5 + n, "\r\n", 3);
+            cc35_console_write(audio_i2s_text);
+        }
+#endif
     } else if (sscanf(command, "AUDIO TONE %lu %lu %c", &hz, &ms, &extra) == 2 && hz && hz < 11025 && ms && ms <= 60000) {
 #if CC35_OTA_INSTALL && CC35_SIV_OTA
         if (!audio_i2s_control_enter()) { cc35_console_write("AUDIO BUSY\r\n"); return 1; }

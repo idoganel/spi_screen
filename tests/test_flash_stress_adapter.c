@@ -8,6 +8,7 @@ static uint32_t test_time;
 static uint8_t test_flash[ASSET_STORE_REGION_BYTES];
 static int test_layout = 1, test_pending, test_open_fail;
 static unsigned test_opens, test_closes, test_erases, test_writes, test_notifies, test_delays;
+static audio_i2s_health_t test_audio;
 static char test_output[16000];
 void cc35_console_write(const char *s) { CHECK(strlen(test_output) + strlen(s) < sizeof(test_output)); strcat(test_output, s); }
 uint32_t cc35_console_overruns(void) { return 3; }
@@ -20,8 +21,7 @@ int asset_flash_store_layout(uint32_t *physical, uint32_t *logical)
 }
 void wifi_health(uint32_t *up, uint32_t *disconnects) { *up = 1; *disconnects = 0; }
 void wifi_hif_snapshot(wifi_hif_stats_t *h) { memset(h, 0, sizeof(*h)); }
-void audio_i2s_health(uint32_t *u, uint32_t *r, uint32_t *e, uint32_t *min_ring)
-{ *u = *r = *e = 0; *min_ring = 3; }
+void audio_i2s_health(audio_i2s_health_t *health) { *health = test_audio; }
 void sys_stats_health(sys_stats_health_t *s) { memset(s, 0, sizeof(*s)); }
 TaskHandle_t xTaskCreateStatic(void (*entry)(void *), const char *name, unsigned words,
     void *arg, unsigned priority, StackType_t *stack, StaticTask_t *tcb)
@@ -50,7 +50,17 @@ int XMEMWFF3_read(XMEM_Handle h, size_t offset, void *data, size_t size, unsigne
 int XMEMWFF3_write(XMEM_Handle h, size_t offset, void *data, size_t size, unsigned flags)
 { CHECK(h && !flags && offset + size <= sizeof(test_flash)); ++test_writes; memcpy(test_flash + offset, data, size); test_time += 1000; return 0; }
 int XMEMWFF3_erase(XMEM_Handle h, size_t offset, size_t size)
-{ CHECK(h && offset + size <= sizeof(test_flash)); ++test_erases; memset(test_flash + offset, 255, size); test_time += 25000; return 0; }
+{
+    CHECK(h && offset + size <= sizeof(test_flash));
+    if (++test_erases == 2 && test_audio.streaming) {
+        /* Recovery finished before XMEM returned. Endpoint DMA alone misses this gap. */
+        ++test_audio.underruns;
+        test_audio.silent_us += 25000;
+    }
+    memset(test_flash + offset, 255, size);
+    test_time += 25000;
+    return 0;
+}
 int main(void)
 {
     CHECK(!flash_stress_command("LCD TEST"));
@@ -63,14 +73,19 @@ int main(void)
     memset(test_flash, 0xaa, sizeof(test_flash));
     CHECK(flash_stress_command("FLASH STRESS 1 2 20 4096") && test_notifies == 1 && flash_stress_running());
     CHECK(flash_stress_command("FLASH STRESS 1") && test_notifies == 1);
+    test_audio = (audio_i2s_health_t){.streaming = 1, .session = 1, .min_ring = 3,
+        .underruns = 4, .silent_us = 500000};
     flash_stress_run();
     CHECK(!flash_stress_running() && flash_stress_invalidated() && test_erases == 2 && test_delays == 1);
     CHECK(strstr(test_output, "store=invalidated") && strstr(test_output, "FLASH STRESS DONE mode=rw") && strstr(test_output, "verify_errors=0"));
     CHECK(strstr(test_output, "erase_p50_us=25000 erase_p99_us=25000") && strstr(test_output, "min_ring=3"));
+    CHECK(strstr(test_output, "audio_underruns=1") &&
+          strstr(test_output, "audio_silent_ms=25 audio_erase_no_gap=1"));
     CHECK(test_opens == test_closes && !flash_stress_handle);
     unsigned writes = test_writes;
     CHECK(flash_stress_command("FLASH STRESS READ 1 2")); flash_stress_run();
     CHECK(test_writes == writes && test_erases == 2);
+    CHECK(!flash_stress_after.erase_no_gap);
     CHECK(flash_stress_command("FLASH STRESS 1 2"));
     CHECK(flash_stress_command("FLASH STRESS STOP")); flash_stress_run();
     CHECK(flash_stress_core.stopped && test_erases == 2);

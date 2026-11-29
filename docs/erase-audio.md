@@ -92,6 +92,100 @@ for all ten loadable ELF segments (1,734,088 file bytes in total). The
 signed vendor image differed only within the Toolbox's final 72-byte
 signature field.
 
+## Board #2X result, 2026-11-29
+
+The 4 MB IS25WJ032F ran with Wi-Fi off. Each row started a 22.05 kHz
+`AUDIO TONE 1000 60000` and ran `FLASH STRESS 4 32 0 4096`. The logs are
+in `build/bench/fe1/`. All four runs completed 128 erases in about 14 s.
+
+| Mode | Erase p50 / p99 / max (µs) | Final audio status |
+| --- | --- | --- |
+| 0 | 25,999 / 30,999 / 32,012 | 4 underruns, 3 recoveries, 0 errors, stopped at frame 96,000 |
+| 1 | 25,999 / 30,188 / 30,188 | 4 underruns, 3 recoveries, 0 errors, stopped at frame 94,208 |
+| 2 | 25,999 / 29,999 / 30,408 | 4 underruns, 3 recoveries, 4 errors, stopped at frame 94,208. `erase_irq_windows=0 erase_irq_services=0 erase_irq_skipped=4` |
+| 0 | 25,999 / 31,300 / 31,300 | 4 underruns, 3 recoveries, 0 errors, stopped at frame 96,000 |
+
+All four tones latched `failed_recoveries=3 failed=1` near 4.3 s of
+confirmed playback. Mode 2 refused priority promotion on all four erases it
+attempted while audio was healthy. The old image recorded only the refusal
+count, so the runtime condition cannot be recovered from those logs.
+
+The strongest remaining candidate is an enabled external IRQ at priority 0.
+The runtime priority grouping is another candidate because early boot can
+configure AIRCR before the app starts. Offline checks narrowed the diagnosis:
+
+- A local FE1 mode-2 reproduction places the SDK's 512-byte-aligned
+  `.ramVecs` at `0x00003a00`, inside the non-secure CRAM range
+  `0x00000000..0x00007fff` in SWRU626 Table 4-1 and the
+  [linker script](../firmware/cc35xx/cc35xx_freertos.cmd).
+- SDK `XMEMWFF3.c:1321–1331` calls the wrapper under `HwiP_disable`.
+  `HwiPWFF3_freertos.c:185–205` invokes the FreeRTOS task critical section.
+  The linked `ulSetInterruptMask` writes BASEPRI `0x10`, and
+  `ClockPWFF3_freertos.c:745–748` and `FlashWFF3.c:505–508` leave it
+  alone. The baseline disassembly reads PRIMASK before masking.
+- SDK `I2SWFF3.c:140–150` sets up the normal I2S interrupt on open.
+  The project registers the CRAM leaf immediately afterward using
+  `IntRegister` (`interrupt.c:107–134`). Mode 2's advancing position
+  before the stress run confirms the leaf was servicing playback then.
+  SDK `HwiPWFF3_freertos.c:91–116` sets the I2S priority to 14 from the
+  generated default, and FreeRTOS `port.c:1070–1074` sets PendSV and
+  SysTick to 15. These are configuration and code findings. The refusal
+  requires a snapshot at the erase call to identify the actual register.
+
+## FE1b status
+
+The mode-2 wrapper reads the vector only if the whole hardware table is
+in CRAM and aligned. It checks the exact Thumb entry and all the mask and
+priority conditions before promotion. It now holds PRIMASK until XIP returns
+when there is no promotion. The old fallback restored PRIMASK before the
+erase, which could have let an unexpected priority-0 handler run from flash.
+The [SDK workaround log](software-limitations.md#fe1-xmem-sector-hook-and-direct-ram-i2s-vector)
+tracks the boundary.
+
+Mode 2 appends the same fields to `FLASH STRESS STATUS`, `FLASH STRESS DONE`
+and the `AUDIO STATUS` diagnostics. `erase_irq_skipped` counts refused
+promotions while the I2S leaf is active and healthy. Idle and recovery
+windows do not attempt promotion. `erase_skip_mask` ORs all refusals since
+boot or the start of the most recent stress run.
+
+| Bit | Failed check | Recorded value |
+| --- | --- | --- |
+| `0x001` | PRIMASK already set | |
+| `0x002` | BASEPRI differs from `0x10` | `erase_skip_basepri` |
+| `0x004` | PRIGROUP splits implemented priority bits | `erase_skip_prigroup` |
+| `0x008` | VTOR outside CRAM or misaligned | `erase_skip_vtor` |
+| `0x010` | I2S vector entry differs from the CRAM leaf | `erase_skip_i2s_vector` |
+| `0x020` | I2S disabled in the NVIC | |
+| `0x040` | I2S priority already 0 | |
+| `0x080` | PendSV priority 0 | |
+| `0x100` | SysTick priority 0 | |
+| `0x200` | Another enabled external IRQ at priority 0 | `erase_skip_irq` (NVIC IRQ number, vector index minus 16) |
+| `0x400` | DebugMonitor enabled at priority 0 | |
+
+Each value records the most recent failure of its check. Interpret the value
+only when the corresponding bit is set. `erase_skip_irq=-1` means no other
+priority-0 IRQ was recorded.
+
+With `CC35_FLASH_RADIO_TEST=1`, a console tone keeps retrying after three
+failed recoveries, using the existing backoff and bounded drain. Its usual
+duration and `AUDIO STOP` still end it. `FLASH STRESS` reports run deltas
+for underruns and `audio_silent_ms`, the measured RTC time with I2S clocks
+stopped for recovery, rounded down to milliseconds. `AUDIO STATUS` reports
+the current playback's corresponding `silent_ms`. This is a lower bound
+on audible gaps because DMA can starve before clocks stop or after clocks
+restart. `audio_erase_no_gap` counts successful sector calls with live
+DMA at both boundaries in the same session and no intervening underrun or
+recovery silence. An audio capture is needed to measure sample-level gaps.
+
+Mode-2 linker usage on 4 MB with `CC35_XFLASH=0`, in bytes:
+
+| Region | FE1 | FE1b |
+| --- | ---: | ---: |
+| Flash | 1,722,220 | 1,723,124 |
+| CRAM | 14,660 | 14,660 |
+| DTCM | 63,129 | 63,193 |
+| DMEM | 482,725 | 482,821 |
+
 ## Reviewer board run
 
 The read/write stress test invalidates the stored pack and writes its test
@@ -100,8 +194,8 @@ Use the correct image for the physical flash and require a successful signed
 build/audit before programming. All rows below use `CC35_XFLASH=0` to free
 memory for the experiment and keep the same feature set for comparison.
 
-For the 4 MB IS25WJ032F, run one row at a time with `$mode` set to
-`0`, `1`, `2`, then `0` again for the return control.
+For FE1b on the 4 MB IS25WJ032F, run one row at a time in the order `0`,
+`2`, then `0` again for the return control. Keep Wi-Fi off to match FE1.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -MakeVariables "CC35_FLASH_RADIO_TEST=1 CC35_ERASE_AUDIO=$mode CC35_XFLASH=0"
@@ -140,17 +234,20 @@ Expect `FLASH STRESS start ... store=invalidated reason=none`, then
 should show `rate=22050 running=1`. The bounded regions are
 `0x0db000..0x21b000` on 4 MB and `0x1b3000..0x2f3000` on 16 MB
 (end exclusive). Capture `erase_p50_us`, `erase_p99_us`, `erase_max_us`,
-`audio_underruns`, `min_ring` and `audio_errors`. The percentiles use
+`audio_underruns`, `audio_silent_ms`, `audio_erase_no_gap`, `min_ring` and
+`audio_errors`. The percentiles use
 nearest rank with 1 ms bucket ceilings, using the observed max for the
 128 ms and above bucket. Erase API times include scheduling, including
 the post-erase refill. `min_ring` is the minimum of the current playback
 session, so start a fresh tone before each row.
 
-For 0 and 1, listen for gaps and check underruns even if audible playback
-recovers. For 2, the success signature is continuous tone, zero underrun,
-recovery and I2S-error deltas, `min_ring>=2`,
-`erase_irq_windows=erase_count`, `erase_irq_services>0`, and
-`erase_irq_skipped=0`. `erase_irq_max_gap_us` covers service intervals
+For 0 and 1, listen for gaps and verify the tone keeps retrying through the
+run with `failed=0`. For 2, the success signature is continuous tone, zero
+underrun, recovery and I2S-error deltas, `audio_silent_ms=0`, `min_ring>=2`,
+`audio_erase_no_gap=erase_irq_windows=erase_count=128`,
+`erase_irq_services>0`, and `erase_irq_skipped=0 erase_skip_mask=0x000`.
+If promotion still fails, capture both status lines with the mask and
+register values before repeating the run. `erase_irq_max_gap_us` covers service intervals
 within a sector window, including the start and end tails. At 22.05 kHz
 the ordinary service interval is about 11.61 ms. Run an A/V clip at
 44.1 kHz separately to exercise the tighter deadline and source decode.

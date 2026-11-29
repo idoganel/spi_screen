@@ -40,8 +40,14 @@ uint32_t audio_i2s_position(void);
 void audio_i2s_progress(uint32_t *completed, uint32_t *failed);
 void audio_i2s_stats(audio_i2s_stats_t *stats);
 #if CC35_FLASH_RADIO_TEST
+typedef struct {
+    uint64_t silent_us;
+    uint32_t underruns, recoveries, errors, min_ring;
+    uint32_t session, streaming;
+} audio_i2s_health_t;
+
 /* Lifetime counters survive the ordinary per-play statistics reset. */
-void audio_i2s_health(uint32_t *underruns, uint32_t *recoveries, uint32_t *errors, uint32_t *min_ring);
+void audio_i2s_health(audio_i2s_health_t *health);
 #endif
 int audio_i2s_command(const char *line);
 #endif
