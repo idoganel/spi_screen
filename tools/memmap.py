@@ -27,7 +27,7 @@ def classify(output, owner, section):
     text = (output + " " + owner + " " + section).lower().replace("\\", "/")
     if any(token in text for token in (
         ".bench_", "bench.obj", "bench.c.obj", "vpipe_bench", "lcd_test", "spi_diag",
-        "wadupload_test", "test_storage", "flash_stress", "hsm_i2s",
+        "wadupload_test", "test_storage", "flash_stress", "hsm_i2s", "audio_erase",
     )):
         return "bench/test-only"
     if "freertos" in text or output == ".stack":

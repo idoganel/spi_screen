@@ -2,7 +2,9 @@
 import argparse
 from pathlib import Path
 import json
+import os
 import re
+import subprocess
 
 import mb16_layout
 from memmap import allocations, parse_map
@@ -175,7 +177,92 @@ def audit_mb16_toolbox(build, layout):
         assert 0 < size and size + 4096 < s[slot][1], f'{file} does not fit its slot'
 
 
-def audit(build=None, mb16_version=None, write_report=True):
+def audit_erase_audio(text, build, expected=None):
+    """The erase-time I2S vector must be a leaf with only internal data and MMIO."""
+    generated = bool(re.search(r'\bXMEMWFF3\.obj\b', text))
+    irq = re.search(r'^\s*([0-9a-f]{8})\s+audio_erase_irq\b', text, re.M)
+    mode = 2 if irq else int(generated)
+    assert expected is None or mode == expected, f'Expected erase-audio mode {expected}, linked {mode}'
+    if generated:
+        assert 'XMEMWFF3.c.obj' not in text and 'audio_i2s_sector_restored' in text, 'Missing or duplicate FE1 XMEM hooks'
+    if not irq:
+        return mode, {}
+    assert generated and 'audio_erase_sector' in text, 'Missing FE1 sector wrapper'
+    report = parse_map(text, 'erase-audio')
+    sections = {s['name']: s for s in report['sections']}
+    regions = {r['name']: r for r in report['regions']}
+    dmem = regions['DRAM']
+
+    def in_dmem(address, size):
+        return dmem['origin'] <= address < address + size <= dmem['origin'] + dmem['size']
+
+    def address_of(name):
+        match = re.search(r'^\s*([0-9a-f]{8})\s+' + name + r'\b', text, re.M)
+        assert match, f'Missing FE1 symbol {name}'
+        return int(match[1], 16)
+
+    vector = sections['.ramVecs']
+    assert vector['origin'] % 512 == 0 and vector['origin'] + vector['size'] <= 0x8000 and \
+        vector['size'] >= 69 * 4, 'I2S vector table must be aligned in CRAM'
+    ramfunc = sections['.TI.ramfunc']
+    code, = [i for i in ramfunc['inputs'] if i['owner'] == 'audio_erase.obj']
+    run = ramfunc['run_origin'] + code['origin'] - ramfunc['origin']
+    assert 0 <= run == (int(irq[1], 16) & ~1) < run + code['size'] <= 0x8000, \
+        'I2S ISR and literals must run in CRAM'
+    assert address_of('FlashSectorErase') < 0x8000, 'FE1 must retain the SDK CRAM erase routine'
+    buffers, = [i for i in sections['.internalRAM.bss']['inputs']
+                if i['owner'] == 'audio_erase.obj' and i['section'] == '.internalRAM.bss.audio_erase']
+    start, size = buffers['origin'], buffers['size']
+    pcm, state = (address_of(name) for name in ('audio_erase_pcm', 'audio_erase_state'))
+    pcm_bytes = (state if state > pcm else start + size) - pcm
+    assert in_dmem(start, size) and start == min(pcm, state) and pcm % 32 == 0 and pcm_bytes % 1024 == 0 and \
+        pcm_bytes >= 3 * 1024 and state + 52 <= start + size, 'FE1 metadata and reserve must be in DMEM'
+    stack = sections['.stack']
+    assert in_dmem(stack['origin'], stack['size']), 'Exception MSP must be in DMEM'
+    for name in ('FlashWFF3_flashTempStackBuf', 'FlashWFF3_flashTempMspStackBuf'):
+        assert in_dmem(address_of(name), 1024), f'{name} must keep the exception frame in DMEM'
+
+    compiler = Path(os.environ.get('TICLANG_ARMCOMPILER', 'C:/ti/ti_cgt_arm_llvm_4.0.4.LTS'))
+    dump = subprocess.check_output([compiler / 'bin/tiarmobjdump.exe', '-d', '--section=.TI.ramfunc',
+                                    f'--start-address={run:#x}', f'--stop-address={run + code["size"]:#x}',
+                                    build / 'spi_screen.out'], text=True)
+    labels = re.findall(r'^\w+ <([^>]+)>:', dump, re.M)
+    assert labels == ['audio_erase_irq'], 'Expected exactly one function in the FE1 RAM input'
+    # Fail closed on a compiler change. These instructions cover the straight
+    # line handler, local branches and the exception return. Only literal
+    # addresses below, and base/index operations on those values, reach memory.
+    opcodes = ('push', 'pop', 'ldr', 'str', 'strhi', 'strlo', 'and', 'and.w', 'ands', 'cmp', 'subs',
+               'adds', 'lsls', 'lsrs', 'mov', 'movs', 'it', 'nop', 'udiv', 'mls', 'rsb', 'sub.w',
+               'add.w', 'ldr.w', 'str.w')
+    instructions = re.findall(r'^[ \t]*([0-9a-f]+):[ \t]+((?:[0-9a-f]{2,4}[ \t]+)+)([.\w]+)[ \t]*([^\n]*)', dump, re.M)
+    assert instructions, 'Missing FE1 disassembly'
+    local = {int(offset, 16) for offset, _, op, _ in instructions if op != '.word'}
+    literals = {}
+    cursor = run
+    for offset, encoding, op, operands in instructions:
+        addr = int(offset, 16)
+        assert addr == cursor, 'FE1 disassembly skipped code or data'
+        cursor += len(''.join(encoding.split())) // 2
+        if op == '.word':
+            literals[addr] = int(operands.strip(), 16)
+        elif re.fullmatch(r'b(?:eq|ne|mi|pl|hi|ls|lo|hs|gt|ge|lt|le)?|cbn?z', op):
+            target = re.search(r'0x([0-9a-f]+)\s+<audio_erase_irq', operands)
+            assert target and int(target[1], 16) in local, f'FE1 nonlocal branch: {op} {operands}'
+        elif op == 'bx':
+            assert operands == 'lr', f'FE1 nonlocal branch: {op} {operands}'
+        else:
+            assert op in opcodes, f'FE1 unexpected instruction: {op} {operands}'
+            assert not re.match(r'pc\b', operands) and (op != 'pop' or operands.endswith('pc}')), \
+                f'FE1 unexpected control transfer: {op} {operands}'
+    assert cursor == run + code['size'], 'FE1 disassembly stopped early'
+    assert {pcm, state} <= set(literals.values()), 'Missing FE1 data addresses'
+    assert all(value in (pcm, state, 0x41108014) or 0x41270000 <= value < 0x41271000
+               for value in literals.values()), 'FE1 literal points outside internal data or I2S/RTC MMIO'
+    print(f'FE1 RAM audit passed: I2S vector and call-free ISR in CRAM, {pcm_bytes:,} B PCM in DMEM')
+    return mode, {'audio_erase:.internalRAM.bss.audio_erase': {'address': start, 'bytes': size}}
+
+
+def audit(build=None, mb16_version=None, write_report=True, erase_audio=None):
     mb16 = mb16_version is not None
     build = Path(build) if build else ROOT / 'build/fw'
     layout = audit_mb16_layout(build, mb16_version) if mb16 else None
@@ -201,6 +288,7 @@ def audit(build=None, mb16_version=None, write_report=True):
         assert not re.search(r'(lwip|wifi_stack|wifi_host_driver|hostap|nimble)\.a', text, re.I), 'Wi-Fi in disabled build'
     # TI map's output section header may span a newline and contain a * marker.
     allocation = text.split('SECTION ALLOCATION MAP', 1)[1].split('GLOBAL SYMBOLS', 1)[0]
+    erase_mode, erase_placements = audit_erase_audio(text, build, erase_audio)
     for name in ('.dtcm_dma', '.internalRAM.bss', '.asset_flash', '.asset_save_request') + (
             ('.wifi_ram',) if wifi else ()):
         match = re.search(re.escape(name) + r'\s+\*?\s*0\s+([0-9a-f]{8})\s+([0-9a-f]{8})', allocation)
@@ -246,13 +334,20 @@ def audit(build=None, mb16_version=None, write_report=True):
         address, size = int(match[1], 16), int(match[2], 16)
         assert dmem['origin'] <= address and address + size <= dmem['origin'] + dmem['size'], 'DMEM input escaped to DTCM'
     placements = audit_siv_ota(text, allocation, dmem, install=mb16)
+    placements.update(erase_placements)
     stress = re.search(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+flash_stress\.obj\s+\(\.internalRAM.bss.flash_stress\)', allocation, re.M)
     if stress:
         address, size = int(stress[1], 16), int(stress[2], 16)
         assert wifi and dmem['free'] >= 16384, 'Flash stress requires Wi-Fi and >=16 KiB free DMEM'
-        assert 8192 <= size <= 16384, 'Stress stack/TCB/buffer/statistics budget changed'
-        assert dmem['origin'] <= address and address + size <= dmem['origin'] + dmem['size'], 'Stress task must stay in DMEM'
+        assert 4096 <= size <= 5120, 'Stress TCB/buffer/health budget changed'
+        assert dmem['origin'] <= address and address + size <= dmem['origin'] + dmem['size'], 'Stress buffer must stay in DMEM'
         placements['flash_stress:.internalRAM.bss.flash_stress'] = {'address': address, 'bytes': size}
+        scratch = re.search(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+flash_stress\.obj\s+\(\.bss.flash_stress\)', allocation, re.M)
+        assert scratch, 'Missing stress stack/report DTCM input'
+        address, size = int(scratch[1], 16), int(scratch[2], 16)
+        assert 10240 <= size <= 11264 and dtcm['origin'] <= address <= address + size <= dtcm['origin'] + dtcm['size'], \
+            'Stress stack/report must fit in DTCM'
+        placements['flash_stress:.bss.flash_stress'] = {'address': address, 'bytes': size}
     for obj, section, expected, region in (
             ('lcd_buffers', '.dtcm_dma', 32640, dtcm),
             ('lcd_buffers', '.internalRAM.bss.bands', 32640, dmem),
@@ -304,7 +399,13 @@ def audit(build=None, mb16_version=None, write_report=True):
     assert re.search(i2s_driver, text), 'I2SWFF3 driver missing'
     i2s_object = re.search(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+.*\(\.bss.I2SWFF3_objects\)', allocation, re.M)
     assert i2s_object and dmem['origin'] <= int(i2s_object[1], 16) and int(i2s_object[1], 16) + int(i2s_object[2], 16) <= dmem['origin'] + dmem['size'], 'I2S SDK DMA state must be DMEM'
-    assert 4096 + 3072 <= placements['audio_i2s:.internalRAM.bss.audio']['bytes'] <= 8192, 'I2S ring/stack budget changed'
+    audio_bytes = placements['audio_i2s:.internalRAM.bss.audio']['bytes']
+    if erase_mode == 2:
+        assert 3072 <= audio_bytes <= 4096, 'FE1 audio task stack/control budget changed'
+    elif erase_mode == 1:
+        assert audio_bytes in (3992 + n * 4 * 4 for n in (256, 512, 1024, 2048)), 'FE1 software ring budget changed'
+    else:
+        assert 4096 + 3072 <= audio_bytes <= 8192, 'I2S ring/stack budget changed'
     for match in re.finditer(r'^\s+([0-9a-f]{8})\s+([0-9a-f]{8})\s+.*' + i2s_driver + r'\s+\((\.(?:bss|data)[^)]*)\)', allocation, re.M):
         address, size = int(match[1], 16), int(match[2], 16)
         assert dmem['origin'] <= address and address + size <= dmem['origin'] + dmem['size'], 'I2S driver state escaped DMEM'
@@ -438,16 +539,19 @@ if __name__ == '__main__':
     parser.add_argument('--mb16', nargs=2, metavar=('BUILD_DIR', 'VERSION'),
                         help='audit a CC35_FLASH_MB=16 bundle (build/mb16/<VERSION>)')
     parser.add_argument('--verify-only', action='store_true', help='with --mb16: do not write memory.json')
+    parser.add_argument('--erase-audio', type=int, choices=(0, 1, 2), help='require this FE1 build mode')
     args = parser.parse_args()
     if args.mb16:
         directory = Path(args.mb16[0])
         try:
-            audit(directory, args.mb16[1], not args.verify_only)
+            audit(directory, args.mb16[1], not args.verify_only, args.erase_audio)
         except (AssertionError, ValueError, OSError, KeyError) as error:
             raise SystemExit(f'16 MB audit failed: {error}')
     elif args.psram_only:
-        sections = audit_psram(args.psram_only.read_text(), lite=args.lite)
+        text = args.psram_only.read_text()
+        sections = audit_psram(text, lite=args.lite)
+        audit_erase_audio(text, args.psram_only.parent, args.erase_audio)
         print('PSRAM placement audit passed' + (f': {sections[".asset_psram"][1]:,} B pack, '
               f'{sections[".bench_psram"][1]:,} B benchmark metrics' if sections else ': no lite reservations'))
     else:
-        audit()
+        audit(erase_audio=args.erase_audio)

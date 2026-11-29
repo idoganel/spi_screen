@@ -1,8 +1,19 @@
 #ifndef CC35_AUDIO_I2S_H
 #define CC35_AUDIO_I2S_H
 #include <stdint.h>
-#define AUDIO_I2S_FRAMES 256U
+#ifndef CC35_ERASE_AUDIO
+#define CC35_ERASE_AUDIO 0
+#endif
+#ifndef CC35_AUDIO_FRAMES
+#define CC35_AUDIO_FRAMES 256U
+#endif
+#define AUDIO_I2S_FRAMES CC35_AUDIO_FRAMES
+#if CC35_ERASE_AUDIO == 2
+#include "audio_erase_core.h"
+#define AUDIO_I2S_RING AUDIO_ERASE_BLOCKS(CC35_ERASE_AUDIO_MS)
+#else
 #define AUDIO_I2S_RING 4U
+#endif
 #define AUDIO_I2S_FAILED_RECOVERIES 3U
 /* One priority-1 owner. Callback runs only in the priority-2 audio task and
  * must not block/yield or call the lifecycle API. This also makes timeout
@@ -30,7 +41,7 @@ void audio_i2s_progress(uint32_t *completed, uint32_t *failed);
 void audio_i2s_stats(audio_i2s_stats_t *stats);
 #if CC35_FLASH_RADIO_TEST
 /* Lifetime counters survive the ordinary per-play statistics reset. */
-void audio_i2s_health(uint32_t *underruns, uint32_t *recoveries, uint32_t *errors);
+void audio_i2s_health(uint32_t *underruns, uint32_t *recoveries, uint32_t *errors, uint32_t *min_ring);
 #endif
 int audio_i2s_command(const char *line);
 #endif

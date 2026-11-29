@@ -12,10 +12,16 @@ static char test_output[16000];
 void cc35_console_write(const char *s) { CHECK(strlen(test_output) + strlen(s) < sizeof(test_output)); strcat(test_output, s); }
 uint32_t cc35_console_overruns(void) { return 3; }
 int asset_player_reset_pending(void) { return test_pending; }
-int asset_flash_store_layout_valid(void) { return test_layout; }
+int asset_flash_store_layout(uint32_t *physical, uint32_t *logical)
+{
+    if (!test_layout) { return 0; }
+    *physical = 0x1b3000; *logical = 0xa01b3000;
+    return 1;
+}
 void wifi_health(uint32_t *up, uint32_t *disconnects) { *up = 1; *disconnects = 0; }
 void wifi_hif_snapshot(wifi_hif_stats_t *h) { memset(h, 0, sizeof(*h)); }
-void audio_i2s_health(uint32_t *u, uint32_t *r, uint32_t *e) { *u = *r = *e = 0; }
+void audio_i2s_health(uint32_t *u, uint32_t *r, uint32_t *e, uint32_t *min_ring)
+{ *u = *r = *e = 0; *min_ring = 3; }
 void sys_stats_health(sys_stats_health_t *s) { memset(s, 0, sizeof(*s)); }
 TaskHandle_t xTaskCreateStatic(void (*entry)(void *), const char *name, unsigned words,
     void *arg, unsigned priority, StackType_t *stack, StaticTask_t *tcb)
@@ -35,7 +41,7 @@ int xSemaphoreGive(SemaphoreHandle_t l) { CHECK(l && l->taken); l->taken = 0; re
 void XMEMWFF3_init(void) { }
 XMEM_Handle XMEMWFF3_open(XMEM_Params *p)
 {
-    CHECK(test_layout && p->regionBase == 0xdb000 && p->regionStartAddr == 0xa00db000 && p->regionSize == sizeof(test_flash));
+    CHECK(test_layout && p->regionBase == 0x1b3000 && p->regionStartAddr == 0xa01b3000 && p->regionSize == sizeof(test_flash));
     ++test_opens; return test_open_fail ? NULL : (void *)1;
 }
 int XMEMWFF3_close(XMEM_Handle h) { CHECK(h); ++test_closes; return 0; }
@@ -60,6 +66,7 @@ int main(void)
     flash_stress_run();
     CHECK(!flash_stress_running() && flash_stress_invalidated() && test_erases == 2 && test_delays == 1);
     CHECK(strstr(test_output, "store=invalidated") && strstr(test_output, "FLASH STRESS DONE mode=rw") && strstr(test_output, "verify_errors=0"));
+    CHECK(strstr(test_output, "erase_p50_us=25000 erase_p99_us=25000") && strstr(test_output, "min_ring=3"));
     CHECK(test_opens == test_closes && !flash_stress_handle);
     unsigned writes = test_writes;
     CHECK(flash_stress_command("FLASH STRESS READ 1 2")); flash_stress_run();

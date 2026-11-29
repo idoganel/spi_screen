@@ -80,6 +80,15 @@ int main(void)
     for (unsigned i = 0; i < sizeof(edges) / sizeof(edges[0]); ++i) { flash_stress_hist_add(&hist, edges[i]); total += edges[i]; }
     CHECK(hist.count == 13 && hist.total == total && hist.maximum == 200000);
     for (unsigned i = 0; i < 7; ++i) { CHECK(hist.bins[i] == (i == 6 ? 1U : 2U)); }
+    CHECK(!flash_stress_erase_percentile(&test_state, 50));
+    test_state.erase.count = 100;
+    test_state.erase.maximum = 145500;
+    test_state.erase_ms_bins[26] = 50;
+    test_state.erase_ms_bins[40] = 49;
+    test_state.erase_ms_bins[128] = 1;
+    CHECK(flash_stress_erase_percentile(&test_state, 50) == 26999);
+    CHECK(flash_stress_erase_percentile(&test_state, 99) == 40999);
+    CHECK(flash_stress_erase_percentile(&test_state, 100) == 145500);
     flash_stress_config_t c = {2, 2, 0, 256, 0};
     test_reset();
     CHECK(!strcmp(flash_stress_begin(&test_state, &c, &test_io, test_buffer, 1), "handoff_pending"));

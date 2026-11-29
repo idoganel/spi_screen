@@ -6,6 +6,9 @@
 #include "wifi.h"
 #include "wifi_hif.h"
 #include "audio_i2s.h"
+#if CC35_ERASE_AUDIO == 2
+#include "audio_erase.h"
+#endif
 #include "sys_stats.h"
 #include <FreeRTOS.h>
 #include <task.h>
@@ -23,20 +26,25 @@
 #endif
 
 #define FLASH_STRESS_RAM __attribute__((section(".internalRAM.bss.flash_stress"), aligned(8)))
+#define FLASH_STRESS_DTCM __attribute__((section(".bss.flash_stress"), aligned(8)))
 _Static_assert(FLASH_STRESS_SECTORS * FLASH_STRESS_SECTOR == ASSET_STORE_REGION_BYTES,
     "stress core must cover exactly the P2 vendor region");
 typedef struct {
     uint32_t wifi_up, disconnects, uart;
     wifi_hif_stats_t hif;
-    struct { uint32_t underruns, recoveries, errors; } audio;
+    struct { uint32_t underruns, recoveries, errors, min_ring; } audio;
+#if CC35_ERASE_AUDIO == 2
+    audio_erase_gap_t gap;
+#endif
     sys_stats_health_t sys;
 } flash_stress_health_t;
-static StackType_t flash_stress_stack[4096 / sizeof(StackType_t)] FLASH_STRESS_RAM;
+/* These CPU-only allocations leave DMEM for the OTA and I2S DMA reserves. */
+static StackType_t flash_stress_stack[4096 / sizeof(StackType_t)] FLASH_STRESS_DTCM;
 static StaticTask_t flash_stress_tcb FLASH_STRESS_RAM;
 static uint8_t flash_stress_buffer[FLASH_STRESS_SECTOR] FLASH_STRESS_RAM;
-static flash_stress_core_t flash_stress_core FLASH_STRESS_RAM, flash_stress_published FLASH_STRESS_RAM;
+static flash_stress_core_t flash_stress_core FLASH_STRESS_DTCM, flash_stress_published FLASH_STRESS_DTCM;
 static flash_stress_health_t flash_stress_before FLASH_STRESS_RAM, flash_stress_after FLASH_STRESS_RAM;
-static char flash_stress_text[2304] FLASH_STRESS_RAM;
+static char flash_stress_text[2304] FLASH_STRESS_DTCM;
 static TaskHandle_t flash_stress_task_handle;
 static SemaphoreHandle_t flash_stress_report_lock;
 static StaticSemaphore_t flash_stress_report_lock_buffer;
@@ -79,7 +87,12 @@ static const flash_stress_io_t flash_stress_io = {
 static void flash_stress_health(flash_stress_health_t *h)
 {
     wifi_health(&h->wifi_up, &h->disconnects); wifi_hif_snapshot(&h->hif);
-    audio_i2s_health(&h->audio.underruns, &h->audio.recoveries, &h->audio.errors);
+    audio_i2s_health(&h->audio.underruns, &h->audio.recoveries, &h->audio.errors, &h->audio.min_ring);
+#if CC35_ERASE_AUDIO == 2
+    taskENTER_CRITICAL();
+    h->gap = audio_erase_state.gap;
+    taskEXIT_CRITICAL();
+#endif
     sys_stats_health(&h->sys); h->uart = cc35_console_overruns();
 }
 static void flash_stress_publish(void)
@@ -102,7 +115,7 @@ static void flash_stress_report(const char *label)
         int added = snprintf(flash_stress_text + n, sizeof(flash_stress_text) - 2 - (size_t)n,
             " wifi_up_before=%lu wifi_up_after=%lu wifi_disconnects=%lu hif_errors=%lu xmem_hif_errors=%lu "
             "secure_calls=%lu ns_overlap=%lu hif_reads=%lu hif_writes=%lu xmem_reads=%lu xmem_writes=%lu "
-            "audio_underruns=%lu audio_recoveries=%lu audio_errors=%lu lcd_spi_errors=%lu lcd_frames=%lu "
+            "audio_underruns=%lu audio_recoveries=%lu audio_errors=%lu min_ring=%lu lcd_spi_errors=%lu lcd_frames=%lu "
             "lv_max_gap_before_ms=%lu lv_max_gap_ms=%lu lv_missed=%lu uart_overruns=%lu",
             (unsigned long)a->wifi_up, (unsigned long)b->wifi_up, (unsigned long)(b->disconnects - a->disconnects),
             (unsigned long)(b->hif.hif_errors - a->hif.hif_errors), (unsigned long)(b->hif.errors - a->hif.errors),
@@ -110,11 +123,19 @@ static void flash_stress_report(const char *label)
             (unsigned long)(b->hif.hif_reads - a->hif.hif_reads), (unsigned long)(b->hif.hif_writes - a->hif.hif_writes),
             (unsigned long)(b->hif.reads - a->hif.reads), (unsigned long)(b->hif.writes - a->hif.writes),
             (unsigned long)(b->audio.underruns - a->audio.underruns), (unsigned long)(b->audio.recoveries - a->audio.recoveries),
-            (unsigned long)(b->audio.errors - a->audio.errors), (unsigned long)(b->sys.spi_errors - a->sys.spi_errors),
+            (unsigned long)(b->audio.errors - a->audio.errors), (unsigned long)b->audio.min_ring,
+            (unsigned long)(b->sys.spi_errors - a->sys.spi_errors),
             (unsigned long)(b->sys.frames - a->sys.frames), (unsigned long)(a->sys.gap_us / 1000),
             (unsigned long)(b->sys.gap_us / 1000), (unsigned long)(b->sys.missed - a->sys.missed),
             (unsigned long)(b->uart - a->uart));
         if (added > 0 && (size_t)added < sizeof(flash_stress_text) - 2 - (size_t)n) { n += added; }
+#if CC35_ERASE_AUDIO == 2
+        added = snprintf(flash_stress_text + n, sizeof(flash_stress_text) - 2 - (size_t)n,
+            " erase_irq_max_gap_us=%lu erase_irq_windows=%lu erase_irq_services=%lu erase_irq_skipped=%lu",
+            (unsigned long)b->gap.max_us, (unsigned long)b->gap.windows,
+            (unsigned long)b->gap.services, (unsigned long)b->gap.skipped);
+        if (added > 0 && (size_t)added < sizeof(flash_stress_text) - 2 - (size_t)n) { n += added; }
+#endif
         const flash_stress_hist_t *hist[] = {&flash_stress_published.erase, &flash_stress_published.write};
         const char *names[] = {"erase", "write"};
         for (unsigned h = 0; h < 2; ++h) {
@@ -135,16 +156,22 @@ static void flash_stress_report(const char *label)
 }
 static void flash_stress_run(void)
 {
+#if CC35_ERASE_AUDIO == 2
+    taskENTER_CRITICAL();
+    audio_erase_state.gap = (audio_erase_gap_t){0};
+    taskEXIT_CRITICAL();
+#endif
     flash_stress_health_t before;
     flash_stress_health(&before);
     taskENTER_CRITICAL(); flash_stress_before = before; taskEXIT_CRITICAL();
     memset(&flash_stress_core, 0, sizeof(flash_stress_core));
     flash_stress_core.config = flash_stress_config;
     flash_stress_core.previous_us = flash_stress_us(NULL);
-    const char *reason = asset_flash_store_layout_valid() ? NULL : "layout";
+    uint32_t physical, logical;
+    const char *reason = asset_flash_store_layout(&physical, &logical) ? NULL : "layout";
     if (!reason) {
         XMEM_Params params = {0};
-        params.regionBase = 0x0db000U; params.regionStartAddr = 0xa00db000U; params.regionSize = ASSET_STORE_REGION_BYTES;
+        params.regionBase = physical; params.regionStartAddr = logical; params.regionSize = ASSET_STORE_REGION_BYTES;
         XMEMWFF3_init(); flash_stress_handle = XMEMWFF3_open(&params);
         if (!flash_stress_handle) { reason = "open"; }
     }

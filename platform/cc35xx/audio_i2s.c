@@ -1,6 +1,9 @@
 /* I2SWFF3 pin/clock/queue ownership and bounded drain adapted from doom_cc35.
  * No mixer: sources generate one packed PCM16 stereo transaction at a time. */
 #include "audio_i2s.h"
+#if CC35_ERASE_AUDIO
+#include "audio_erase.h"
+#endif
 #if defined(SPI_TARGET_CC35)
 #include "sys_stats.h"
 #else
@@ -23,6 +26,10 @@
 #include DeviceFamily_constructPath(driverlib/i2s.h)
 #include DeviceFamily_constructPath(inc/hw_memmap.h)
 #include DeviceFamily_constructPath(inc/hw_i2s.h)
+#if CC35_ERASE_AUDIO == 2
+#include DeviceFamily_constructPath(driverlib/interrupt.h)
+#include DeviceFamily_constructPath(inc/hw_ints.h)
+#endif
 
 #define AUDIO_RAM __attribute__((section(".internalRAM.bss.audio"), aligned(8)))
 #define AUDIO_ACK_MS 250U
@@ -53,13 +60,24 @@ static void audio_i2s_control_leave(void)
 static volatile int audio_i2s_flash_paused;
 #endif
 #endif
+#if CC35_ERASE_AUDIO == 2
+_Static_assert(AUDIO_I2S_FRAMES == AUDIO_ERASE_DMA_FRAMES, "prime and IRQ block sizes must agree");
+#else
 static int16_t audio_i2s_pcm[AUDIO_I2S_RING][AUDIO_I2S_FRAMES * 2U] AUDIO_RAM;
+#endif
 /* Only the console owner formats diagnostics, never the refill task/ISR. */
 static char audio_i2s_text[384] AUDIO_RAM;
+#if !CC35_ERASE_AUDIO
 _Static_assert(sizeof(audio_i2s_pcm) == 4096, "audited four-transaction DMEM ring");
+#endif
 static struct {
+#if CC35_ERASE_AUDIO == 2
+    I2S_Transaction prime_tx;
+    uint32_t prime_frame, irq_completed;
+#else
     I2S_Transaction tx[AUDIO_I2S_RING];
     List_List writes, free;
+#endif
     StaticTask_t tcb;
     StackType_t stack[768];
     StaticSemaphore_t ack_storage;
@@ -80,16 +98,53 @@ static struct {
 
 #if CC35_FLASH_RADIO_TEST
 static uint32_t audio_i2s_history_underruns, audio_i2s_history_recoveries, audio_i2s_history_errors;
-void audio_i2s_health(uint32_t *underruns, uint32_t *recoveries, uint32_t *errors)
+void audio_i2s_health(uint32_t *underruns, uint32_t *recoveries, uint32_t *errors, uint32_t *min_ring)
 {
     taskENTER_CRITICAL();
     *underruns = audio_i2s_history_underruns + audio.stats.underruns;
     *recoveries = audio_i2s_history_recoveries + audio.stats.recoveries;
     *errors = audio_i2s_history_errors + audio.stats.errors;
+    *min_ring = audio.stats.min_fill;
     taskEXIT_CRITICAL();
 }
 #endif
 static uint32_t audio_i2s_ms(void) { return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS; }
+#if CC35_ERASE_AUDIO
+void audio_i2s_sector_restored(void)
+{
+    /* The SDK has restored XIP and BASEPRI. The higher-priority refill task
+     * can now run before XMEM begins its next sector, even without a tick. */
+    if (audio.stats.running) { xTaskNotifyGive(audio.task); }
+}
+#endif
+#if CC35_ERASE_AUDIO == 2
+static void audio_i2s_unused_callback(I2S_Handle handle, int_fast16_t status, I2S_Transaction *tx)
+{
+    (void)handle; (void)status; (void)tx;
+}
+
+static void audio_i2s_collect_irq(void)
+{
+    taskENTER_CRITICAL();
+    uint32_t completed = audio_erase_state.ring.completed;
+    uint32_t min_ring = audio_erase_state.ring.min_ring;
+    if (completed != audio.irq_completed) {
+        audio.irq_completed = completed;
+        audio.completed = audio.prime_frame + completed * AUDIO_I2S_FRAMES;
+        audio.stats.failed_recoveries = 0;
+        audio.progress_ms = audio_i2s_ms();
+        sys_stats_audio(0, min_ring);
+    }
+    if (min_ring < audio.stats.min_fill) { audio.stats.min_fill = min_ring; }
+    if (audio_erase_state.fault && !audio.fault) {
+        ++audio.stats.underruns;
+        if (audio_erase_state.i2s_error) { ++audio.stats.errors; }
+        sys_stats_audio(1, AUDIO_I2S_RING);
+        audio.fault = 1;
+    }
+    taskEXIT_CRITICAL();
+}
+#else
 static void audio_i2s_wake(void)
 {
     BaseType_t wake = pdFALSE;
@@ -122,6 +177,7 @@ static void audio_i2s_written(I2S_Handle handle, int_fast16_t status, I2S_Transa
     if (status == I2S_ALL_TRANSACTIONS_SUCCESS) { ++audio.stats.underruns; sys_stats_audio(1, AUDIO_I2S_RING); audio.fault = 1; }
     audio_i2s_wake();
 }
+#endif
 uint32_t audio_i2s_position(void)
 {
     taskENTER_CRITICAL();
@@ -152,20 +208,33 @@ static void audio_i2s_clocks_stop(void)
         audio.clocks_started = 0;
     }
 }
+#if CC35_ERASE_AUDIO == 2
+static void audio_i2s_fill(int16_t *pcm, uint32_t position)
+#else
 static void audio_i2s_fill(I2S_Transaction *tx, uint32_t position)
+#endif
 {
     uint32_t start = prof_cycles();
+#if CC35_ERASE_AUDIO == 2
+    audio.source(audio.context, position, pcm, AUDIO_I2S_FRAMES);
+#else
     audio.source(audio.context, position, tx->bufPtr, AUDIO_I2S_FRAMES);
+#endif
     uint32_t cycles = prof_cycles() - start;
     audio.stats.decode_cycles += cycles; ++audio.stats.fills;
     if (cycles > audio.stats.decode_max_cycles) { audio.stats.decode_max_cycles = cycles; }
+#if CC35_ERASE_AUDIO != 2
     tx->arg = position;
+#endif
 }
 static void audio_i2s_drain_begin(void)
 {
     if (!audio.stats.running) { return; }
     taskENTER_CRITICAL();
     audio.stats.running = 0;
+#if CC35_ERASE_AUDIO == 2
+    audio_erase_state.running = 0;
+#endif
     I2SDisableInt(I2S_BASE, I2S_INT_ALL);
     audio.drain_ms = audio_i2s_ms(); audio.draining = 1;
     taskEXIT_CRITICAL();
@@ -184,6 +253,28 @@ static int audio_i2s_drain_done(void)
 }
 static void audio_i2s_prime(void)
 {
+#if CC35_ERASE_AUDIO == 2
+    audio.prime_frame = audio.completed;
+    audio.irq_completed = 0;
+    for (unsigned i = 0; i < AUDIO_I2S_RING; ++i) {
+        audio_i2s_fill(audio_erase_pcm[i], audio.prime_frame + i * AUDIO_I2S_FRAMES);
+    }
+    /* The SDK primes two hardware blocks from this transaction. The RAM
+     * vector takes over at the first DMA_OUT, without advancing SDK lists. */
+    I2S_Transaction_init(&audio.prime_tx);
+    audio.prime_tx.bufPtr = audio_erase_pcm[0];
+    audio.prime_tx.bufSize = 2U * sizeof(audio_erase_pcm[0]);
+    I2S_setWriteQueueHead(audio.handle, &audio.prime_tx);
+    audio_erase_state.ring = audio_erase_ring_prime(AUDIO_I2S_RING);
+    audio_erase_state.fault = audio_erase_state.i2s_error = 0;
+    audio.fault = 0; audio.stats.running = 1;
+    audio.progress_ms = audio.healthy_ms = audio_i2s_ms();
+    I2S_startClocks(audio.handle); audio.clocks_started = 1;
+    taskENTER_CRITICAL();
+    audio_erase_state.running = 1;
+    I2S_startWrite(audio.handle);
+    taskEXIT_CRITICAL();
+#else
     List_clearList(&audio.writes); List_clearList(&audio.free);
     uint32_t start = audio.completed;
     for (unsigned i = 0; i < AUDIO_I2S_RING; ++i) {
@@ -198,9 +289,13 @@ static void audio_i2s_prime(void)
     I2S_setWriteQueueHead(audio.handle, &audio.tx[0]);
     I2S_startClocks(audio.handle); audio.clocks_started = 1;
     I2S_startWrite(audio.handle);
+#endif
 }
 static void audio_i2s_service(void)
 {
+#if CC35_ERASE_AUDIO == 2
+    if (audio_erase_state.running) { audio_i2s_collect_irq(); }
+#endif
     /* Stop from a confirmed completion, not interpolated/queued position.
      * This covers finite tones and tracks, including a padded final block. */
     if (audio.wanted && audio.completed >= audio.total) {
@@ -265,6 +360,18 @@ static void audio_i2s_service(void)
     }
     if (!audio.stats.running || audio.fault) { return; }
     if (now - audio.healthy_ms >= 2000) { audio.backoff = 50; }
+#if CC35_ERASE_AUDIO == 2
+    /* Only completed blocks are reusable. Publish the producer index after
+     * the decoded PCM is in DMEM, even if an interrupt arrives during decode. */
+    for (unsigned i = 0; i < AUDIO_I2S_RING && !audio_erase_state.fault; ++i) {
+        uint32_t produced = audio_erase_state.ring.produced;
+        if (produced - audio_erase_state.ring.completed >= AUDIO_I2S_RING) { break; }
+        audio_i2s_fill(audio_erase_pcm[produced % AUDIO_I2S_RING],
+                       audio.prime_frame + produced * AUDIO_I2S_FRAMES);
+        __DMB();
+        audio_erase_state.ring.produced = produced + 1;
+    }
+#else
     for (unsigned i = 0; i < AUDIO_I2S_RING; ++i) {
         taskENTER_CRITICAL();
         I2S_Transaction *tx = (I2S_Transaction *)List_get(&audio.free);
@@ -276,6 +383,7 @@ static void audio_i2s_service(void)
         if (!audio.fault) { List_put(&audio.writes, &tx->queueElement); ++audio.queued; }
         taskEXIT_CRITICAL();
     }
+#endif
 }
 static void audio_i2s_task(void *context)
 {
@@ -294,6 +402,9 @@ static void audio_i2s_cancel(void)
     audio.request = audio.wanted = audio.recovering = audio.fault = 0;
     if (audio.stats.running || audio.draining) {
         audio.stats.running = 0;
+#if CC35_ERASE_AUDIO == 2
+        audio_erase_state.running = 0;
+#endif
         I2SDisableInt(I2S_BASE, I2S_INT_ALL);
         audio_i2s_clocks_stop();
         I2SSetOutPointer(I2S_BASE, 0);
@@ -395,9 +506,16 @@ int audio_i2s_start(uint32_t rate, uint32_t samples, audio_i2s_source_t source, 
         p.afterWordPadding = 16; p.CCLKDivider = 0;
         p.SD0Use = I2S_SD0_DISABLED; p.SD0Channels = I2S_CHANNELS_NONE;
         p.SD1Use = I2S_SD1_OUTPUT; p.SD1Channels = I2S_CHANNELS_STEREO;
+#if CC35_ERASE_AUDIO == 2
+        p.writeCallback = audio_i2s_unused_callback; p.errorCallback = audio_i2s_unused_callback;
+#else
         p.writeCallback = audio_i2s_written; p.errorCallback = audio_i2s_error;
+#endif
         audio.handle = I2S_open(CONFIG_I2S_AUDIO, &p);
         if (!audio.handle) { cc35_console_write("AUDIO ERROR open\r\n"); return -1; }
+#if CC35_ERASE_AUDIO == 2
+        IntRegister(INT_I2S_IRQ_REQ, audio_erase_irq);
+#endif
         audio.handle_rate = rate;
     }
     uint32_t timeouts = audio.stats.timeouts, drains = audio.stats.drain_timeouts;

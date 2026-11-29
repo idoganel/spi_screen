@@ -6,6 +6,8 @@ command, task, buffers or runtime flash handle. Its SAVE/ERASE handoff and
 one-way boot write window are unchanged. No hardware was used for implementation.
 Board results and the verdict are at the end of this file.
 
+FE1 extends this command with [audio erase measurements and a two-flash board procedure](erase-audio.md).
+
 ## Question and source evidence
 
 doom chip-limits #7 adopted a conservative rule from shared secure-uDMA use;
@@ -59,18 +61,19 @@ Build and boot banners print both flag names/values; WIFI STATS prints the
 actual bounce value. At 0 the bounce adapter calls the installed SDK XMEM
 implementation; HIFRead/HIFWrite wrappers continue counting errors/calls.
 
-The stress worker is a persistent, statically allocated priority-0 task (console
-and HTTP are priority 1; audio is priority 2). Its 4,096-byte stack, TCB, one
-4 KiB sector buffer, two core snapshots and format/health storage live in the
-dedicated `.internalRAM.bss.flash_stress` DMEM input. No PSRAM stack or DMA
-source is introduced. `fw_audit.py` checks its placement and 16 KiB static margin.
+The stress worker is a persistent, statically allocated priority-0 task. Its
+TCB, one 4 KiB sector buffer and health snapshots live in DMEM.
+Since FE1, the worker's 4,096-byte stack, live and published counters, and format buffer
+live in DTCM. The console copies formatted output into its own UART buffer.
+`fw_audit.py` checks both placements and the 16 KiB static DMEM margin.
 Measure both task and console stack minima using SYS MEM after each row; require
 >=1,024 B free. The report temporarily uses about 2.3 KiB of the calling stack.
 
 Only the worker accesses its separate XMEM handle. Before opening it, it calls
 the **same** `asset_flash_store_layout_valid()` check as P2, including NVS/key/app
-boundaries. The handle spans physical `[0x0db000,0x21b000)` and logical
-`0xa00db000`, exactly `ASSET_STORE_REGION_BYTES=1310720`. The core and each target
+boundaries. The handle spans physical `[0x0db000,0x21b000)` on 4 MB or
+`[0x1b3000,0x2f3000)` on 16 MB, exactly `ASSET_STORE_REGION_BYTES=1310720`.
+The core and each target
 read/write/erase adapter independently enforce subtraction-based region bounds;
 erase additionally requires one aligned 4 KiB sector. No raw flash writes exist.
 The boot adapter's handle and write latch are not reused or reopened.
@@ -138,6 +141,7 @@ same fields), no spaces inside values. Integers are decimal except `crc32`.
 | `verify_errors` | Mismatching bytes for erased/pattern comparisons, plus one per CRC mismatch or invalidation verification failure |
 | `xmem_errors` | Failed data calls / rejected bounds, or one for layout/open failure |
 | `erase_count`, `erase_avg_us`, `erase_max_us` | Erase calls (including failed calls), integer mean and maximum elapsed us |
+| `erase_p50_us`, `erase_p99_us` | Nearest-rank estimates from 1 ms buckets, capped at the observed max. The overflow bucket starts at 128 ms and reports the observed max. |
 | `write_count`, `write_avg_us`, `write_max_us` | Write calls, including the four-byte magic invalidation, mean and max |
 | `read_count`, `read_avg_us`, `read_max_us` | Read calls, including baseline/sweep/invalidation reads, mean and max |
 | `elapsed_ms` | RTC wall time through final sample, includes verification, task waits and gaps; excludes DONE serialization; open setup is excluded on normal starts |
@@ -149,6 +153,8 @@ same fields), no spaces inside values. Integers are decimal except `crc32`.
 | `xmem_hif_errors`, `xmem_reads`, `xmem_writes` | Bounce-adapter error/read/write deltas (not stress IO) |
 | `secure_calls`, `ns_overlap` | HIF XMEM secure-call delta; calls beginning while the nonsecure LCD bank was active |
 | `audio_underruns`, `audio_recoveries`, `audio_errors` | Lifetime counter deltas, preserved across ordinary per-play stats resets in the test image |
+| `min_ring` | Minimum fill reported by the current playback session |
+| `erase_irq_max_gap_us`, `erase_irq_windows`, `erase_irq_services`, `erase_irq_skipped` | FE1 mode 2 only. Longest interval inside an armed erase window, windows armed, I2S IRQs serviced in those windows, and windows refused by the IRQ isolation check. |
 | `lcd_spi_errors`, `lcd_frames` | SYS SPI error delta; completed LVGL refresh + video presentation records delta (excludes raw LCD bench/fill commands) |
 | `lv_max_gap_before_ms`, `lv_max_gap_ms` | Absolute SYS longest refresh gaps at start/end, truncated ms, **not a subtraction of maxima**; an older larger gap can hide smaller new gaps |
 | `lv_missed`, `uart_overruns` | SYS >16 ms refresh count delta; driver-reported UART RX overrun delta |

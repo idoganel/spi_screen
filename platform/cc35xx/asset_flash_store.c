@@ -49,6 +49,16 @@ int asset_flash_store_layout_valid(void)
         vendor_image_slot_1_region_size == ASSET_FLASH_APP_BYTES;
 }
 
+#if CC35_FLASH_RADIO_TEST
+int asset_flash_store_layout(uint32_t *physical, uint32_t *logical)
+{
+    if (!asset_flash_store_layout_valid()) { return 0; }
+    *physical = ASSET_FLASH_PHYSICAL;
+    *logical = ASSET_FLASH_LOGICAL;
+    return 1;
+}
+#endif
+
 static uint32_t asset_flash_ms(void *context)
 {
     (void)context;

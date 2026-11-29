@@ -11,6 +11,23 @@ void flash_stress_hist_add(flash_stress_hist_t *hist, uint32_t us)
     if (us > hist->maximum) { hist->maximum = us; }
 }
 
+uint32_t flash_stress_erase_percentile(const flash_stress_core_t *s, uint32_t percent)
+{
+    if (!s->erase.count) { return 0; }
+    /* At most 10,000 x 320 calls per run. Return the nearest-rank bucket
+     * ceiling, capped by the observed maximum (also the overflow bound). */
+    uint32_t rank = (s->erase.count * percent + 99U) / 100U;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < FLASH_STRESS_ERASE_BUCKETS - 1; ++i) {
+        count += s->erase_ms_bins[i];
+        if (count >= rank) {
+            uint32_t upper = (i + 1U) * 1000U - 1U;
+            return upper < s->erase.maximum ? upper : s->erase.maximum;
+        }
+    }
+    return s->erase.maximum;
+}
+
 uint8_t flash_stress_pattern(uint32_t pass, uint32_t sector, uint32_t offset)
 {
     /* Bijective word mixing makes changing any one coordinate change the word.
@@ -48,6 +65,10 @@ static int flash_stress_call(flash_stress_core_t *s, const flash_stress_io_t *io
                  kind == 1 ? io->erase(io->context, offset, size) : io->write(io->context, offset, buffer, size);
     uint32_t elapsed = io->us(io->context) - start;
     flash_stress_hist_add(kind == 0 ? &s->read : kind == 1 ? &s->erase : &s->write, elapsed);
+    if (kind == 1) {
+        uint32_t ms = elapsed / 1000U;
+        ++s->erase_ms_bins[ms < FLASH_STRESS_ERASE_BUCKETS ? ms : FLASH_STRESS_ERASE_BUCKETS - 1];
+    }
     flash_stress_sample_time(s, io);
     if (failed) { ++s->xmem_errors; s->running = 0; return 0; }
     if (kind != 1) { s->bytes += size; }
@@ -127,12 +148,14 @@ int flash_stress_format(char *out, size_t size, const char *label, const flash_s
     int n = snprintf(out, size,
         "FLASH STRESS %s mode=%s passes=%lu sectors=%lu pass=%lu sector=%lu completed=%lu bytes=%llu "
         "verify_errors=%lu xmem_errors=%lu erase_count=%lu erase_avg_us=%llu erase_max_us=%lu "
+        "erase_p50_us=%lu erase_p99_us=%lu "
         "write_count=%lu write_avg_us=%llu write_max_us=%lu read_count=%lu read_avg_us=%llu read_max_us=%lu "
         "chunk=%lu gap_ms=%lu elapsed_ms=%llu running=%lu stopped=%lu invalidated=%lu crc32=%08lx",
         label, s->config.read_only ? "read" : "rw", (unsigned long)s->config.passes, (unsigned long)s->config.sectors,
         (unsigned long)s->pass, (unsigned long)s->sector, (unsigned long)s->completed, (unsigned long long)s->bytes,
         (unsigned long)s->verify_errors, (unsigned long)s->xmem_errors, (unsigned long)s->erase.count,
         (unsigned long long)(s->erase.count ? s->erase.total / s->erase.count : 0), (unsigned long)s->erase.maximum,
+        (unsigned long)flash_stress_erase_percentile(s, 50), (unsigned long)flash_stress_erase_percentile(s, 99),
         (unsigned long)s->write.count, (unsigned long long)(s->write.count ? s->write.total / s->write.count : 0),
         (unsigned long)s->write.maximum, (unsigned long)s->read.count,
         (unsigned long long)(s->read.count ? s->read.total / s->read.count : 0), (unsigned long)s->read.maximum,

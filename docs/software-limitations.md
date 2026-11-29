@@ -663,6 +663,27 @@ no code depends on it.
   and restore both the TX-only and SDK SPI paths with a normal LCD draw
   after the probe.
 
+## FE1. XMEM sector hook and direct RAM I2S vector
+
+- **SDK behavior.** `XMEMWFF3.c:1319–1339` keeps the FreeRTOS BASEPRI mask
+  active across each sector. The stock I2S vector runs through HwiP, an
+  XIP SDK handler, and callbacks that use RTOS services. Software I2S
+  transactions larger than the hardware limit get split into DMA blocks.
+- **What we do.** In modes 1 and 2, the build generator
+  changes a build-local XMEM copy at the sector call site. The post-restore
+  notification runs after XIP and PSRAM are accessible, preserving the XMEM
+  mutex and range checks. Mode 2 replaces the runtime I2S vector with a
+  call-free CRAM handler after SDK open. The wrapper temporarily raises
+  that vector to priority 0 inside the existing mask. I2SWFF3 still owns the
+  clock, power and two-pointer startup sequence.
+  [Generator](../firmware/cc35xx/prepare-erase-audio.py) · [Wrapper](../platform/cc35xx/audio_erase.c)
+- **Why.** Keep the DMA fed with predecoded DMEM PCM while the erase prevents
+  XIP and PSRAM access. Restore the normal priority before rescheduling.
+- **Upgrade check.** Match the generator's exact sector boundary, re-audit
+  the linked handler and stack locations, and recheck I2S pointer ownership,
+  IRQ acknowledgement, the FreeRTOS priority mask and STIG stack switching.
+  Repeat the short audio comparison on both flash layouts. See [FE1](erase-audio.md).
+
 ## 27. 16 MB W25Q12PW OTA map for the full product (O1c)
 
 - **Toolbox/SDK behaviour.** For the 16 MB OTA map `Mem_cfg` computes the two vendor slots from the free flash

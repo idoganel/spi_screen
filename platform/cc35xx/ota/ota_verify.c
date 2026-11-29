@@ -79,12 +79,18 @@ static void ota_verify_phase(const char *phase)
 int siv_app_flash_pause(void)
 {
     ota_verify_phase("erasing");
+#if CC35_ERASE_AUDIO
+    return 0;
+#else
     return audio_i2s_pause_for_flash();
+#endif
 }
 
 void siv_app_flash_resume(void)
 {
+#if !CC35_ERASE_AUDIO
     audio_i2s_resume_after_flash();
+#endif
     ota_verify_phase("writing");
 }
 

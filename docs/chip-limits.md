@@ -197,7 +197,7 @@ Do not treat an offline build as a hardware measurement.
   - With the stock SDK HIF (secure uDMA), flash calls also wait behind Wi-Fi jobs for up to 280 ms.
 - **Cost:**
   - Every erase freezes LVGL for up to about 65 ms.
-  - Audio (46 ms I2S ring) survived a full pass with LVGL paused (FR1), but with LVGL running an erase reached 47.6 ms and an A/V clip started during stress underran at frame 1 and latched audio off (M1d rerun, `docs/flash-radio.md`). Erases must not overlap audio playback.
+  - Audio (46 ms software ring) survived a full pass with LVGL paused (FR1), but with LVGL running an erase reached 47.6 ms and an A/V clip started during stress underran at frame 1 and latched audio off (M1d rerun, `docs/flash-radio.md`). Production pauses playback during slot erase. FE1 investigates an opt-in RAM interrupt path.
 - **What we did:**
   - Measured it with the opt-in `FLASH STRESS` build (`docs/flash-radio.md`).
   - Kept the CPU-bounce HIF.
@@ -333,3 +333,17 @@ Do not treat an offline build as a hardware measurement.
 - **Evidence.** Extrapolation of the 4 MB measurement only. The board run fills this in.
 - **Wish.** An erase that only covers the manifest-declared image length, or a background pre-erase of the
   inactive slot (benchmark-spec E6) outside a demo.
+
+## 15. I2S DMA can preload only two 256-frame blocks
+
+- **Scenario.** Keep stereo PCM16 playing while XMEM masks the stock I2S
+  interrupt across a 4 KiB sector erase.
+- **Limit.** Two hardware pointers and the 8-bit end-frame index cap
+  uninterrupted playback at 23.22 ms at 22.05 kHz or 11.61 ms at 44.1 kHz.
+  The SDK splits larger software transactions and still must re-arm DMA.
+- **Cost.** The 47.6 ms prior board maximum exceeds that bound at both
+  rates. FE1's 60 ms reserve consumes 14,336 B of DMEM for PCM.
+- **What we did.** Add an opt-in CRAM interrupt that re-arms existing DMEM
+  PCM during an erase, with refill after XIP becomes available.
+- **Evidence.** SDK `I2SWFF3.c:310–319,581–585,687–713`, `hw_i2s.h:190–204,458–465`,
+  SWRU626 §22.5.5.2, and [FE1 findings and board procedure](erase-audio.md).

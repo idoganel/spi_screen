@@ -145,8 +145,10 @@ try {
         $map[$memory_start..($memory_end - 1)] | ForEach-Object { Write-Host $_ }
     }
     if ($own_warnings -ne 0) { throw 'Warnings in project firmware sources.' }
+    $erase_audio = if ($settings.ContainsKey('CC35_ERASE_AUDIO')) { $settings['CC35_ERASE_AUDIO'] } else { $env:CC35_ERASE_AUDIO }
+    $erase_audit = @('--erase-audio', $(if ($erase_audio) { $erase_audio } else { '0' }))
     if ($Unsigned) {
-        $audit_args = @('--psram-only', (Join-Path $fw_build 'spi_screen.map'))
+        $audit_args = @('--psram-only', (Join-Path $fw_build 'spi_screen.map')) + $erase_audit
         if ($lite) { $audit_args += '--lite' }
         & python -B tools/fw_audit.py @audit_args
         Write-Host 'Unsigned link complete. Signed bundle audit requires a signed build.'
@@ -156,9 +158,9 @@ try {
         if ($siv -ceq '1') { $audit_args += '--siv' }
         & python -B tools/ota_lite_audit.py @audit_args
     } elseif ($mb16) {
-        & python -B tools/fw_audit.py --mb16 $fw_build $mb16_version
+        & python -B tools/fw_audit.py --mb16 $fw_build $mb16_version @erase_audit
     } else {
-        & python -B tools/fw_audit.py
+        & python -B tools/fw_audit.py @erase_audit
     }
     if ($LASTEXITCODE -ne 0) { throw 'Firmware placement audit failed.' }
     $exit_code = 0

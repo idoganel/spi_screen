@@ -8,4 +8,7 @@ int asset_flash_store_boot(void *psram, uint32_t capacity,
 void asset_flash_store_stage(const asset_store_request_t *request);
 /* Shared by the opt-in experiment, before opening its independently bounded handle. */
 int asset_flash_store_layout_valid(void);
+#if CC35_FLASH_RADIO_TEST
+int asset_flash_store_layout(uint32_t *physical, uint32_t *logical);
+#endif
 #endif

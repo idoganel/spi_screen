@@ -94,6 +94,14 @@ static void cc35_app(void *arg)
         "\r\nSPI SCREEN build=%s %s %s board=#2X ET PSRAM=1 assets flash=" MAIN_FLASH_NAME " UART1=" CC35_CONSOLE_BAUD_TEXT " CC35_FLASH_RADIO_TEST=%d CC35_WIFI_BOUNCE_CPU=%d\r\n",
         CC35_BUILD_ID, __DATE__, __TIME__, CC35_FLASH_RADIO_TEST, CC35_WIFI_BOUNCE_CPU);
     cc35_console_write(banner);
+#if CC35_FLASH_RADIO_TEST || CC35_ERASE_AUDIO
+    cc35_console_write("AUDIO CC35_ERASE_AUDIO=" BENCH_VALUE_TEXT(CC35_ERASE_AUDIO)
+                       " CC35_AUDIO_FRAMES=" BENCH_VALUE_TEXT(AUDIO_I2S_FRAMES)
+#if CC35_ERASE_AUDIO == 2
+                       " CC35_ERASE_AUDIO_MS=" BENCH_VALUE_TEXT(CC35_ERASE_AUDIO_MS)
+#endif
+                       "\r\n");
+#endif
 #if CC35_OTA_INSTALL
     /* Same markers as the lite image: the version tells two installed images apart, and a trial
      * prints OTA TRIAL from ota_verify_boot(). Before any other flash user. */

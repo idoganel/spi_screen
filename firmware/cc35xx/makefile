@@ -116,6 +116,36 @@ ifeq ($(filter $(CC35_WIFI),0 1),)
 $(error CC35_WIFI must be 0 or 1)
 endif
 CC35_FLASH_RADIO_TEST ?= 0
+CC35_ERASE_AUDIO ?= 0
+CC35_AUDIO_FRAMES ?= $(if $(filter 1,$(CC35_ERASE_AUDIO)),512,256)
+CC35_ERASE_AUDIO_MS ?= 60
+ifneq ($(words $(CC35_ERASE_AUDIO)),1)
+$(error CC35_ERASE_AUDIO must be 0, 1 or 2)
+endif
+ifeq ($(filter 0 1 2,$(CC35_ERASE_AUDIO)),)
+$(error CC35_ERASE_AUDIO must be 0, 1 or 2)
+endif
+ifeq ($(CC35_ERASE_AUDIO),1)
+ifneq ($(words $(CC35_AUDIO_FRAMES)),1)
+$(error CC35_AUDIO_FRAMES must be 256, 512, 1024 or 2048)
+endif
+ifeq ($(filter 256 512 1024 2048,$(CC35_AUDIO_FRAMES)),)
+$(error CC35_AUDIO_FRAMES must be 256, 512, 1024 or 2048)
+endif
+else ifneq ($(CC35_AUDIO_FRAMES),256)
+$(error CC35_AUDIO_FRAMES is configurable only with CC35_ERASE_AUDIO=1)
+endif
+ifneq ($(CC35_ERASE_AUDIO),0)
+ifneq ($(filter 1,$(CC35_OTA_LITE) $(CC35_HSM_I2S_TEST)),)
+$(error FE1 requires the full product and a separate build from the HSM/I2S experiment)
+endif
+ERASE_AUDIO_CFLAGS := -DCC35_ERASE_AUDIO=$(CC35_ERASE_AUDIO) -DCC35_AUDIO_FRAMES=$(CC35_AUDIO_FRAMES)
+ifeq ($(CC35_ERASE_AUDIO),2)
+ERASE_AUDIO_CFLAGS += -DCC35_ERASE_AUDIO_MS=$(CC35_ERASE_AUDIO_MS)
+endif
+ERASE_AUDIO_XMEM := $(BUILD_DIR)/erase_audio_sdk/XMEMWFF3.c
+ERASE_AUDIO_PREPARE := python -B "$(FW_DIR)/prepare-erase-audio.py" "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/ti/drivers/xmem/XMEMWFF3.c" "$(ERASE_AUDIO_XMEM)"
+endif
 CC35_HSM_I2S_TEST ?= 0
 ifneq ($(words $(CC35_HSM_I2S_TEST)),1)
 $(error CC35_HSM_I2S_TEST must be 0 or 1)
@@ -284,6 +314,10 @@ SOURCES := $(FW_DIR)/app/main_app.c \
 SOURCES := $(filter-out %/wifi.c %/wifi_files.c %/wifi_port.c %/wifi_hif.c %/wifi_xmem.c %/web.c %/asset_service.c,$(SOURCES))
 SOURCES := $(filter-out %/flash_stress.c %/flash_stress_core.c,$(SOURCES))
 SOURCES := $(filter-out %/hsm_i2s_test.c %/hsm_i2s_core.c,$(SOURCES))
+ifneq ($(CC35_ERASE_AUDIO),2)
+SOURCES := $(filter-out %/audio_erase.c,$(SOURCES))
+endif
+SOURCES += $(ERASE_AUDIO_XMEM)
 ifeq ($(CC35_HSM_I2S_TEST),1)
 CFLAGS += -DCC35_HSM_I2S_TEST=1
 HSM_I2S_SDK_CFLAGS := -DENABLE_KEY_STORAGE=1 -I"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/third_party/mbedtls/include" \
@@ -403,10 +437,14 @@ endif
 	@echo CC35_BENCH_TRACE=$(CC35_BENCH_TRACE) CC35_FAN_DIAG=$(CC35_FAN_DIAG)
 	@echo CC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK)
 	@echo CC35_DMA_TRACE=$(CC35_DMA_TRACE) CC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) CC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) CC35_WIFI=$(CC35_WIFI)
+ifneq ($(CC35_ERASE_AUDIO),0)
+	@echo CC35_ERASE_AUDIO=$(CC35_ERASE_AUDIO) CC35_AUDIO_FRAMES=$(CC35_AUDIO_FRAMES) CC35_ERASE_AUDIO_MS=$(CC35_ERASE_AUDIO_MS)
+endif
 	$(if $(filter 1,$(FW_UNSIGNED)),,powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/stage-toolbox.ps1" -Source "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)" -Destination "$(TOOLBOX_RUNTIME)")
 	powershell -NoProfile -ExecutionPolicy Bypass -File "$(FW_DIR)/configure-wifi.ps1" -Wifi $(CC35_WIFI) -HsmI2s $(CC35_HSM_I2S_TEST) $(OTA_LITE_CFG) $(MB16_CFG) $(SIV_CFG_ARG)
 	python -B tools/fw_build_files.py sysconfig "$(BUILD_DIR)/syscfg" "$(SYSCONFIG_TOOL)" "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/.metadata/product.json" "$(SIMPLELINK_WIFI_TOOLBOX_INSTALL_DIR)/.metadata/product.json" "$(BUILD_DIR)/spi_screen.syscfg"
 	$(SIV_PREPARE)
+	$(ERASE_AUDIO_PREPARE)
 ifeq ($(CC35_HSM_I2S_TEST),1)
 	python -B "$(FW_DIR)/prepare-hsm-i2s.py" "$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source/ti/drivers" "$(BUILD_DIR)/hsm_i2s_sdk"
 endif
@@ -420,6 +458,7 @@ BUILD_ID_FLAG := -DCC35_BUILD_ID=\"$(GIT_SHA)\"
 APP_EPOCH := $(BUILD_EPOCH)
 endif
 source_cflags = $(if $(filter $(1),$(ID_SOURCES)),$(BUILD_ID_FLAG))$(call console_cflags,$(1)) \
+    $(if $(filter main_app.c audio_i2s.c audio_erase.c av_player.c ota_verify.c flash_stress.c sys_stats.c XMEMWFF3.c,$(notdir $(1))),$(ERASE_AUDIO_CFLAGS)) \
     $(if $(filter $(1),$(APP_SOURCE)),-DCC35_VIDEO_PREFETCH_NAME=$(CC35_VIDEO_PREFETCH) -DCC35_VIDEO_XFER_NAME=$(CC35_VIDEO_XFER)) \
     $(if $(filter main_app.c asset_player.c av_player.c asset_playback.c video_profile.c st7789.c,$(notdir $(1))),-DCC35_VIDEO_PROFILE=$(CC35_VIDEO_PROFILE)) \
     $(if $(filter main_app.c asset_player.c av_player.c asset_playback.c video_prefetch.c video_profile.c,$(notdir $(1))),-DCC35_VIDEO_PREFETCH=$(VIDEO_PREFETCH)) \

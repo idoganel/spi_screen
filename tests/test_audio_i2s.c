@@ -8,6 +8,9 @@
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 static uint32_t test_tick, test_cycles, test_pointer, test_next, test_starts, test_stops, test_fills;
+#if CC35_ERASE_AUDIO
+static uint32_t test_notifies;
+#endif
 static int test_isr, test_clocks;
 static uint32_t test_suppress_request, test_opens, test_closes, test_in, test_in_next;
 static int test_lose_start_ack, test_errors;
@@ -22,7 +25,13 @@ uint32_t xTaskGetTickCount(void) { CHECK(!test_isr); return test_tick; }
 uint32_t xTaskGetTickCountFromISR(void) { CHECK(test_isr); return test_tick; }
 void vTaskNotifyGiveFromISR(TaskHandle_t task, BaseType_t *wake) { (void)task; *wake = 0; CHECK(test_isr); }
 uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t wait) { (void)clear; (void)wait; return 0; }
-void xTaskNotifyGive(TaskHandle_t task) { (void)task; }
+void xTaskNotifyGive(TaskHandle_t task)
+{
+    (void)task;
+#if CC35_ERASE_AUDIO
+    ++test_notifies;
+#endif
+}
 TaskHandle_t xTaskCreateStatic(void (*fn)(void *), const char *name, size_t depth,
     void *arg, unsigned priority, StackType_t *stack, StaticTask_t *tcb)
 {
@@ -93,20 +102,30 @@ static void test_fault(void)
 }
 int main(void)
 {
+#if CC35_ERASE_AUDIO
+    audio_i2s_sector_restored();
+    CHECK(test_notifies == 0);
+#endif
     CHECK(!audio_i2s_start(44100, 441000, test_source, &test_fills));
+#if CC35_ERASE_AUDIO
+    uint32_t before = test_notifies;
+    audio_i2s_sector_restored();
+    CHECK(test_notifies == before + 1);
+#endif
     CHECK(test_fills == 4 && test_starts == 1);
     CHECK(test_params.SD0Use == I2S_SD0_DISABLED && test_params.SD1Use == I2S_SD1_OUTPUT);
-    CHECK(test_params.afterWordPadding == 16 && test_params.fixedBufferLength == 1024 && !test_params.CCLKDivider);
+    CHECK(test_params.afterWordPadding == 16 && test_params.fixedBufferLength == AUDIO_I2S_FRAMES * 4U && !test_params.CCLKDivider);
     /* WFF3 reports tx 0 before ownership is safe: it must not be refilled. */
     test_isr = 1; test_params.writeCallback(&test_handle, I2S_TRANSACTION_SUCCESS, test_head); test_isr = 0;
     audio_i2s_service(); CHECK(test_fills == 4);
     test_tick += 6;
     I2S_Transaction *next = (I2S_Transaction *)test_head->queueElement.next;
     test_isr = 1; test_params.writeCallback(&test_handle, I2S_TRANSACTION_SUCCESS, next); test_isr = 0;
-    CHECK(audio_i2s_state.completed == 256 && audio_i2s_state.queued == 3);
+    CHECK(audio_i2s_state.completed == AUDIO_I2S_FRAMES && audio_i2s_state.queued == 3);
     audio_i2s_service(); CHECK(test_fills == 5);
-    CHECK(audio_i2s_state.tx[0].arg == 1024 && audio_i2s_pcm[0][0] == 1024);
-    CHECK(audio_i2s_position() >= 256 && audio_i2s_position() <= 512);
+    CHECK(audio_i2s_state.tx[0].arg == AUDIO_I2S_RING * AUDIO_I2S_FRAMES &&
+          audio_i2s_pcm[0][0] == (int16_t)(AUDIO_I2S_RING * AUDIO_I2S_FRAMES));
+    CHECK(audio_i2s_position() >= AUDIO_I2S_FRAMES && audio_i2s_position() <= 2U * AUDIO_I2S_FRAMES);
     /* Stuck hardware must hit the bounded drain, never SDK's unbounded spin. */
     test_pointer = test_next = 1; test_fault(); audio_i2s_service();
     CHECK(audio_i2s_state.recovering == 1 && !audio_i2s_state.stats.running);
@@ -117,7 +136,7 @@ int main(void)
     test_tick += 49; audio_i2s_service(); CHECK(test_starts == restart);
     ++test_tick; audio_i2s_service(); CHECK(test_starts == restart + 1 && test_fills == fills + 4);
     CHECK(audio_i2s_state.stats.recoveries == 1 && audio_i2s_state.backoff == 100);
-    CHECK(audio_i2s_state.tx[0].arg == 256); /* Replay unconfirmed queued samples. */
+    CHECK(audio_i2s_state.tx[0].arg == AUDIO_I2S_FRAMES); /* Replay unconfirmed queued samples. */
     test_pointer = 0; /* Model normal consumption after AIF reinitialization. */
     test_fault(); audio_i2s_service();
     test_tick += 99; audio_i2s_service(); CHECK(test_starts == restart + 1);
@@ -167,7 +186,7 @@ int main(void)
     CHECK(audio_i2s_command("AUDIO TONE 1000 1"));
     CHECK(audio_i2s_state.total == 22 && test_clocks);
     test_pointer = test_next = 1;
-    audio_i2s_state.completed = 256;
+    audio_i2s_state.completed = AUDIO_I2S_FRAMES;
     audio_i2s_service(); CHECK(!audio_i2s_state.stats.running && test_clocks);
     test_tick += 50; audio_i2s_service(); CHECK(!test_clocks && !test_next);
     CHECK(audio_i2s_position() == 22);
@@ -203,13 +222,13 @@ int main(void)
     CHECK(!audio_i2s_start(22050, 220500, test_source, &test_fills));
     /* A duplicated/stale completion cannot refresh the driver's watchdog or
      * forgive failed retries; the confirmed count must strictly advance. */
-    audio_i2s_state.completed = 256;
+    audio_i2s_state.completed = AUDIO_I2S_FRAMES;
     audio_i2s_state.stats.failed_recoveries = 2;
     uint32_t progress = audio_i2s_state.progress_ms;
     test_tick += 5;
     next = (I2S_Transaction *)test_head->queueElement.next;
     test_isr = 1; test_params.writeCallback(&test_handle, I2S_TRANSACTION_SUCCESS, next); test_isr = 0;
-    CHECK(audio_i2s_state.completed == 256 && audio_i2s_state.stats.failed_recoveries == 2);
+    CHECK(audio_i2s_state.completed == AUDIO_I2S_FRAMES && audio_i2s_state.stats.failed_recoveries == 2);
     CHECK(audio_i2s_state.progress_ms == progress);
     CHECK(!audio_i2s_stop());
     /* Freeze completed while every restart can change interpolated position.

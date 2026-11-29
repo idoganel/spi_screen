@@ -4,6 +4,7 @@
 #include <stdint.h>
 #define FLASH_STRESS_SECTOR 4096U
 #define FLASH_STRESS_SECTORS 320U
+#define FLASH_STRESS_ERASE_BUCKETS 129U
 typedef struct {
     uint32_t count, maximum, bins[7];
     uint64_t total;
@@ -25,8 +26,10 @@ typedef struct {
     uint32_t running, stopped, invalidated, previous_us;
     uint64_t bytes, elapsed_us;
     uint32_t baseline[FLASH_STRESS_SECTORS];
+    uint32_t erase_ms_bins[FLASH_STRESS_ERASE_BUCKETS];
 } flash_stress_core_t;
 void flash_stress_hist_add(flash_stress_hist_t *hist, uint32_t us);
+uint32_t flash_stress_erase_percentile(const flash_stress_core_t *s, uint32_t percent);
 uint8_t flash_stress_pattern(uint32_t pass, uint32_t sector, uint32_t offset);
 /* begin/step are single-owner. Publish snapshots between steps for STATUS.
  * begin rejects busy/pending before IO; RW commits an invalid magic before erase.
