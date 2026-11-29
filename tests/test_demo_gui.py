@@ -10,8 +10,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 
-from demo_gui.protocol import (Console, RpmFilter, Telemetry, clip_info, cpu_groups, demos, fan_status,
-                               line_kind, update_version, wifi_status)
+from demo_gui.protocol import (Console, CpuWindow, RpmFilter, Telemetry, clip_info, cpu_group_of, cpu_groups,
+                               demos, fan_status, line_kind, update_version, wifi_status)
 from demo_gui.replay import Replay
 from demo_gui.settings import Settings, load, validate
 from demo_gui.workers import BoardWorker, Cancel
@@ -109,6 +109,43 @@ class ProtocolTests(unittest.TestCase):
                 'SYS CPU window_ms=1000']
         self.assertEqual(cpu_groups(rows), {'UI': 10, 'Video': 28.25, 'Wi-Fi': 4, 'Update': 5,
                                            'Idle': 50, 'Other': 2.75})
+
+    def test_cpu_group_names_from_the_board(self):
+        # Task names printed by SYS CPU on the 16 MB product, 2026-11-29 (tcpip_threa is truncated by FreeRTOS).
+        expected = {'lvgl': 'UI', 'lcd_console': 'Video', 'tcpip_threa': 'Wi-Fi', 'wifi': 'Wi-Fi',
+                    'transport': 'Wi-Fi', 'cme': 'Wi-Fi', 'eventThread': 'Wi-Fi', 'http': 'Wi-Fi',
+                    'http_accept': 'Wi-Fi', 'IDLE': 'Idle', 'siv': 'Update', 'sys_log': 'Other',
+                    'input': 'Other', 'Tmr Svc': 'Other'}
+        for name, group in expected.items():
+            with self.subTest(task=name):
+                self.assertEqual(cpu_group_of(name), group)
+
+    @staticmethod
+    def cpu_reading(window_ms, **runtime_us):
+        rows = [f'SYS CPU task={name} id={i} pct=0.00 runtime_us={us}' for i, (name, us) in enumerate(runtime_us.items(), 1)]
+        return rows + [f'SYS CPU window_ms={window_ms} other_pct=unavailable unaccounted_us=0']
+
+    def test_cpu_window_shows_a_burst_the_average_hides(self):
+        window = CpuWindow()
+        # 10 minutes of uptime at about 1% http, then 1 s in which http runs 40% of the time.
+        self.assertIsNone(window.feed(self.cpu_reading(600000, lvgl=180_000_000, IDLE=390_000_000, http=6_000_000)))
+        totals = window.feed(self.cpu_reading(601000, lvgl=180_300_000, IDLE=390_300_000, http=6_400_000))
+        self.assertAlmostEqual(totals['Wi-Fi'], 40.0)
+        self.assertAlmostEqual(totals['UI'], 30.0)
+        self.assertAlmostEqual(totals['Idle'], 30.0)
+        # The cumulative view of the same second (6.4 s of http in 601 s) is about 1%.
+        cumulative = cpu_groups(['SYS CPU task=http id=1 pct=1.06 runtime_us=6400000'])
+        self.assertLess(cumulative['Wi-Fi'], 2)
+
+    def test_cpu_window_ignores_a_board_reset(self):
+        window = CpuWindow()
+        window.feed(self.cpu_reading(600000, lvgl=180_000_000))
+        self.assertIsNone(window.feed(self.cpu_reading(2000, lvgl=600_000)))  # window restarted
+        self.assertIsNone(window.feed(self.cpu_reading(1000, lvgl=900_000)))  # window shrank
+        totals = window.feed(self.cpu_reading(2000, lvgl=1_200_000))
+        self.assertAlmostEqual(totals['UI'], 30.0)
+        window.reset()
+        self.assertIsNone(window.feed(self.cpu_reading(3000, lvgl=1_500_000)))
 
     def test_settings(self):
         defaults = validate({})

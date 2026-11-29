@@ -136,22 +136,66 @@ class Telemetry:
 CPU_GROUPS = {
     'UI': ('lvgl',),
     'Video': ('lcd_console', 'spi_console', 'media', 'asset', 'video', 'audio'),
-    'Wi-Fi': ('transport', 'tcpip', 'wifi', 'wlan', 'hif'),
-    'Update': ('siv', 'ota', 'http', 'web'),
+    # cme is the SDK connection manager and eventThread its event pump; http is the receive path of
+    # an update, so the install's network cost shows here. Board task names, SYS CPU 2026-11-29.
+    'Wi-Fi': ('transport', 'tcpip', 'wifi', 'wlan', 'hif', 'cme', 'eventthread', 'http', 'web'),
+    'Update': ('siv', 'ota'),
     'Idle': ('idle',),
 }
 
 
+def cpu_group_of(name):
+    name = name.lower()
+    return next((group for group, prefixes in CPU_GROUPS.items() if name.startswith(prefixes)), 'Other')
+
+
 def cpu_groups(lines):
+    """Cumulative share since the board's last SYS RESET (what SYS CPU reports)."""
     totals = dict.fromkeys((*CPU_GROUPS, 'Other'), 0.0)
     for line in lines:
         if line.startswith('SYS CPU task='):
             row = fields(line, 'SYS CPU ', ('task', 'pct'))
-            name = str(row['task']).lower()
-            group = next((group for group, prefixes in CPU_GROUPS.items()
-                          if name.startswith(prefixes)), 'Other')
-            totals[group] += row['pct']
+            totals[cpu_group_of(str(row['task']))] += row['pct']
     return totals
+
+
+class CpuWindow:
+    """Per-interval group load from successive SYS CPU readings.
+
+    SYS CPU is an average since the last SYS RESET, so after minutes of uptime a short burst such as an
+    install barely moves it. Each row carries the task's cumulative runtime_us, so the difference between
+    two readings, over the elapsed window_ms, is the load in between. SYS RESET is deliberately not used:
+    it also zeroes the frame, audio, SPI and fan counters that SYS LOG and the benchmarks read.
+    """
+
+    def __init__(self):
+        self.previous = None
+
+    def reset(self):
+        self.previous = None
+
+    def feed(self, lines):
+        runtime, window_ms = {}, None
+        for line in lines:
+            if line.startswith('SYS CPU task='):
+                row = fields(line, 'SYS CPU ', ('task', 'id', 'runtime_us'))
+                runtime[(str(row['task']), row['id'])] = row['runtime_us']
+            elif line.startswith('SYS CPU window_ms='):
+                window_ms = fields(line, 'SYS CPU ', ('window_ms',))['window_ms']
+        if not runtime or type(window_ms) is not int:
+            return None
+        previous, self.previous = self.previous, (runtime, window_ms)
+        if previous is None or window_ms <= previous[1]:
+            # First reading, or the board reset its window: nothing to subtract yet.
+            return None
+        elapsed_us = (window_ms - previous[1]) * 1000
+        totals = dict.fromkeys((*CPU_GROUPS, 'Other'), 0.0)
+        for key, used in runtime.items():
+            delta = used - previous[0].get(key, 0)
+            if delta < 0:
+                return None
+            totals[cpu_group_of(key[0])] += 100.0 * delta / elapsed_us
+        return totals
 
 
 def fan_status(line):

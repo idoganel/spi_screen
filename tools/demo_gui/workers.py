@@ -15,12 +15,15 @@ from serial_config import detect_baud
 import siv_push
 import wifi
 
-from .protocol import (Console, Rejected, Telemetry, clip_info, cpu_groups,
+from .protocol import (Console, CpuWindow, Rejected, Telemetry, clip_info, cpu_groups,
                        demos, fan_status, running_slot, wifi_address, wifi_status)
 from .settings import file_path
 
 # Console poll for the Network card; WIFI STATUS is cheap but the console is shared with playback.
 WIFI_POLL_SECONDS = 2
+# SYS CPU group bars: one reading per second. The load is the difference between readings, so a short
+# burst (an install) shows up instead of being averaged into minutes of uptime.
+CPU_POLL_SECONDS = 1
 # POST /asset/stop is dropped if the board has not started the play yet, so ask again for a while.
 STOP_TRIES, STOP_RETRY_SECONDS = 12, 0.25
 
@@ -139,6 +142,7 @@ class BoardWorker(Thread):
         self.play_sample = None
         self.resume_needed = False
         self.next_fan = self.next_cpu = self.next_wifi = 0
+        self.cpu_window = CpuWindow()
         self.pending_reboot = ''
         self.expected_slot = None
         self.fan_lock = Lock()
@@ -232,6 +236,8 @@ class BoardWorker(Thread):
         return wifi_address(line)
 
     def snapshot(self, connected=True):
+        if not connected:
+            self.cpu_window.reset()
         # `ota_mode` is the board's own claim (BENCH INFO ota=). Older firmware doesn't say, so fall back to
         # what the image has shown it can do: a running-slot status (lite SIV) means install.
         mode = self.ota_mode or ('install' if running_slot(self.ota) or self.ota.get('supported')
@@ -405,9 +411,11 @@ class BoardWorker(Thread):
                     self.finish_reboot()
 
     def read_cpu(self):
-        self.next_cpu = time.monotonic() + 3
+        self.next_cpu = time.monotonic() + CPU_POLL_SECONDS
         _, lines = self.command('SYS CPU', 'SYS CPU window_ms=')
-        self.emit('cpu', (cpu_groups(lines), '\n'.join(line for line in lines if line.startswith('SYS CPU '))))
+        # Per-interval load; the cumulative average only until the second reading, or after a board reset.
+        totals = self.cpu_window.feed(lines) or cpu_groups(lines)
+        self.emit('cpu', (totals, '\n'.join(line for line in lines if line.startswith('SYS CPU '))))
 
     def idle(self):
         while not self.quit.is_set():
