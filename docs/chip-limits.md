@@ -347,3 +347,26 @@ Do not treat an offline build as a hardware measurement.
   PCM during an erase, with refill after XIP becomes available.
 - **Evidence.** SDK `I2SWFF3.c:310–319,581–585,687–713`, `hw_i2s.h:190–204,458–465`,
   SWRU626 §22.5.5.2, and [FE1 findings and board procedure](erase-audio.md).
+
+## 16. XIP instruction fetches can fault during the SDK's STIG erase window
+
+- **Scenario.** An interrupt attempts to fetch a handler from external flash
+  during `FlashSectorErase`.
+- **Limit.** XIP instruction fetches depend on the cache, OTFDE and xSPI
+  path (SWRU626 §8.6.1). The direct-access enable field in §8.9.1 Table 8-36
+  documents an AHB error response when both access controllers are off.
+  The 4 MB SDK STIG config keeps the direct-access bit set
+  (`XMEMWFF3.c:1355–1372`). The STIG command status in §8.9.32 describes
+  controller command progress. The SDK separately polls flash WIP across
+  the erase (`FlashWFF3.c:222–259,806–848`). Direct-access enable alone
+  provides no guarantee of a successful XIP read or a bounded stall during
+  that interval.
+- **Cost and workaround.** Treat XIP as unavailable throughout the sector
+  call. Mode 2 runs only the audited CRAM I2S handler with DMEM PCM and
+  defers the SDK's priority-0 RTC wake IRQ until the erase returns.
+- **Evidence.** `FlashWFF3.c:1036–1055,1153–1175` disables OTFDE, switches
+  the OSPI target, restores the path and forces a data read before return.
+  The SDK explicitly warns that even the first fetch after switch-back can
+  fault until the hardware settles. `driverlib/xip.c:174–183` requires
+  execution outside flash while disabling OTFDE. The exact outcome of a
+  fetch at any given cycle during an erase remains unmeasured on the board.

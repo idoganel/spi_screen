@@ -186,6 +186,47 @@ Mode-2 linker usage on 4 MB with `CC35_XFLASH=0`, in bytes:
 | DTCM | 63,129 | 63,193 |
 | DMEM | 482,725 | 482,821 |
 
+## FE1c RTC isolation
+
+The next 4 MB mode-2 test ran 128 erases with Wi-Fi off and measured a
+26.0 ms median and 31.1 ms maximum. It recorded `erase_irq_windows=0`,
+`erase_irq_skipped=44`, `erase_skip_mask=0x200` and `erase_skip_irq=49`.
+The tone retried through 44 underruns with `audio_silent_ms=4774`.
+
+1. `Power_init` enables RTC channel 0 events and IRQ 49 for sleep wakeup.
+   `HwiP_enableInterrupt` only calls `IntEnable`, leaving the default
+   priority 0 in place. The sleep policy arms the compare before sleep,
+   then disarms it and clears both the peripheral event and NVIC pending
+   bit before restoring PRIMASK. ClockP uses SysTimer channel 1 separately.
+   See SDK `PowerWFF3.c:199–230`, `HwiPWFF3_freertos.c:230–235`,
+   `driverlib/interrupt.c:211–229`, `PowerWFF3_freertos.c:143–144,367–396,547`,
+   and `ClockPWFF3_freertos.c:150–171`.
+2. Exception 65 starts at the generated default `Exception_handlerSpin`
+   entry (`build/fw/syscfg/ti_freertos_config.c:230–231`). The SDK copies
+   the vectors into CRAM on first registration (`driverlib/interrupt.c:119–134`).
+   The 4 MB mode-2 map puts `.ramVecs` at `0x00003a00` and
+   `Exception_handlerSpin` at XIP address `0x14113f10` with Thumb entry
+   `0x14113f11`. The linked handler disables interrupts and loops without
+   calling anything (`ExceptionArmV8M.c:72–77`). The sleep policy consumes
+   the normal event with PRIMASK set. The board's skip record only shows
+   that IRQ 49 was enabled during erase.
+3. XIP fetches can fault. The SDK uses CRAM for its STIG path and even
+   checks for XIP readiness after restoring OTFDE. See the TRM register
+   and SDK references in [chip limits](chip-limits.md#16-xip-instruction-fetches-can-fault-during-the-sdks-stig-erase-window).
+
+Mode 2 moves the enabled RTC IRQ from priority 0 to 1 under PRIMASK before
+the isolation scan. The scan still examines every enabled external IRQ
+other than I2S. Promotion requires the original runtime checks, including
+BASEPRI `0x10`, which masks the new RTC priority. The wrapper restores both
+priorities under PRIMASK after each sector and preserves RTC pending state.
+Any pending RTC event is deferred by at most that sector window, about
+32 ms measured on board #2X. In normal operation Power arms the compare
+in idle, outside the running erase task.
+
+The FE1c mode-2 link uses 1,723,156 B of flash (+32 B from FE1b),
+14,660 B of CRAM, 63,193 B of DTCM and 482,821 B of DMEM. The RAM use
+matches FE1b and includes the same 14,336 B PCM reserve.
+
 ## Reviewer board run
 
 The read/write stress test invalidates the stored pack and writes its test
@@ -194,7 +235,7 @@ Use the correct image for the physical flash and require a successful signed
 build/audit before programming. All rows below use `CC35_XFLASH=0` to free
 memory for the experiment and keep the same feature set for comparison.
 
-For FE1b on the 4 MB IS25WJ032F, run one row at a time in the order `0`,
+For FE1c on the 4 MB IS25WJ032F, run one row at a time in the order `0`,
 `2`, then `0` again for the return control. Keep Wi-Fi off to match FE1.
 
 ```powershell

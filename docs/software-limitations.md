@@ -679,12 +679,23 @@ no code depends on it.
   FE1b records the live isolation failures and register values before the
   erase. When I2S cannot be promoted, PRIMASK stays set until XIP is restored
   so a priority-0 interrupt cannot fetch a flash handler during STIG.
+  FE1c temporarily moves the SDK's enabled priority-0 RTC wake IRQ (IRQ 49)
+  to priority 1 while checking isolation and erasing one sector. Both NVIC
+  priorities are restored under PRIMASK after the SDK erase returns. The
+  wrapper leaves the RTC peripheral, NVIC enable and pending state alone.
   [Generator](../firmware/cc35xx/prepare-erase-audio.py) · [Wrapper](../platform/cc35xx/audio_erase.c)
 - **Why.** Keep the DMA fed with predecoded DMEM PCM while the erase prevents
-  XIP and PSRAM access. Restore the normal priority before rescheduling.
+  XIP and PSRAM access. `Power_init` enables the RTC for WFI wakeup without
+  installing an ISR. Its default vector points to an XIP spin handler. The
+  temporary priority change defers any pending RTC IRQ by at most the
+  remainder of one sector window (about 32 ms measured on the 4 MB part).
+  The running erase and the SDK's idle sleep policy execute in separate
+  windows, and the policy disarms and clears its compare before unmasking.
 - **Upgrade check.** Match the generator's exact sector boundary, re-audit
   the linked handler and stack locations, and recheck I2S pointer ownership,
   IRQ acknowledgement, the FreeRTOS priority mask and STIG stack switching.
+  Recheck `PowerWFF3.c:199–230` and `PowerWFF3_freertos.c:367–396` for RTC
+  registration, priority assignment and wake-event cleanup changes.
   Verify the erase routine still makes progress with PRIMASK held and that
   XIP is available before restoring it.
   Repeat the short audio comparison on both flash layouts. See [FE1](erase-audio.md).

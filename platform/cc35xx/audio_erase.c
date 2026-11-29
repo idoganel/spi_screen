@@ -1,6 +1,7 @@
 #include "audio_erase.h"
 #include <FreeRTOS.h>
 #include <task.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <ti/devices/DeviceFamily.h>
 #include DeviceFamily_constructPath(driverlib/i2s.h)
@@ -11,6 +12,8 @@
 #define AUDIO_ERASE_RAM __attribute__((section(".internalRAM.bss.audio_erase"), aligned(32)))
 #define AUDIO_ERASE_NOW() HWREG(RTC_BASE + RTC_O_TIME1U)
 #define AUDIO_ERASE_IRQn ((IRQn_Type)(INT_I2S_IRQ_REQ - 16))
+#define AUDIO_ERASE_RTC_IRQn ((IRQn_Type)(INT_RTC_EVENT_IRQ - 16))
+#define AUDIO_ERASE_MASKED_PRIORITY (configMAX_SYSCALL_INTERRUPT_PRIORITY >> (8U - __NVIC_PRIO_BITS))
 #define AUDIO_ERASE_CRAM_END 0x8000U
 #define AUDIO_ERASE_VTOR_ALIGN 512U
 _Static_assert(configMAX_SYSCALL_INTERRUPT_PRIORITY == 0x10 && __NVIC_PRIO_BITS == 4,
@@ -121,37 +124,45 @@ static uint32_t audio_erase_skip_reasons(uint32_t primask, uint32_t priority)
 
 FlashStigStatus audio_erase_sector(uint32_t address, uint8_t device)
 {
-    /* XMEM owns BASEPRI and its write mutex. Raise only our RAM vector, and
-     * restore its regular priority before XMEM drops that mask. */
+    /* XMEM owns BASEPRI and the write mutex. Keep PRIMASK set while changing
+     * priorities so neither IRQ can run between the writes. */
     const uint32_t primask = __get_PRIMASK();
     __disable_irq();
     const uint32_t priority = NVIC_GetPriority(AUDIO_ERASE_IRQn);
-    uint32_t reasons = 0;
-    if (audio_erase_state.running && !audio_erase_state.fault) {
-        reasons = audio_erase_skip_reasons(primask, priority);
+    const bool playing = audio_erase_state.running && !audio_erase_state.fault;
+    const uint32_t rtc_priority = NVIC_GetPriority(AUDIO_ERASE_RTC_IRQn);
+    const bool mask_rtc = playing && !rtc_priority && NVIC_GetEnableIRQ(AUDIO_ERASE_RTC_IRQn);
+    if (mask_rtc) {
+        /* Power uses this IRQ to wake from idle. Defer it without clearing
+         * pending state and let the isolation scan check the live priority. */
+        NVIC_SetPriority(AUDIO_ERASE_RTC_IRQn, AUDIO_ERASE_MASKED_PRIORITY);
     }
+    const uint32_t reasons = playing ? audio_erase_skip_reasons(primask, priority) : 0;
+    const bool isolated = playing && !reasons;
     if (reasons) {
         audio_erase_skip.mask |= reasons;
         ++audio_erase_state.gap.skipped;
     }
-    if (reasons || !audio_erase_state.running || audio_erase_state.fault) {
-        /* BASEPRI alone cannot protect XIP when isolation is absent. */
-        FlashStigStatus status = FlashSectorErase(address, device);
-        __set_PRIMASK(primask);
-        return status;
+    if (isolated) {
+        audio_erase_gap_begin(&audio_erase_state.gap, AUDIO_ERASE_NOW());
+        NVIC_SetPriority(AUDIO_ERASE_IRQn, 0);
+        __DSB();
+        __ISB();
+        __enable_irq();
     }
-    audio_erase_gap_begin(&audio_erase_state.gap, AUDIO_ERASE_NOW());
-    NVIC_SetPriority(AUDIO_ERASE_IRQn, 0);
-    __DSB();
-    __ISB();
-    __enable_irq();
+    /* The fallback keeps PRIMASK set because BASEPRI alone cannot protect XIP. */
     FlashStigStatus status = FlashSectorErase(address, device);
-    __disable_irq();
-    NVIC_SetPriority(AUDIO_ERASE_IRQn, priority);
+    if (isolated) {
+        __disable_irq();
+        NVIC_SetPriority(AUDIO_ERASE_IRQn, priority);
+        audio_erase_gap_end(&audio_erase_state.gap, AUDIO_ERASE_NOW());
+    }
+    if (mask_rtc) {
+        NVIC_SetPriority(AUDIO_ERASE_RTC_IRQn, rtc_priority);
+    }
     __DSB();
     __ISB();
-    audio_erase_gap_end(&audio_erase_state.gap, AUDIO_ERASE_NOW());
-    __enable_irq();
+    __set_PRIMASK(primask);
     return status;
 }
 
