@@ -6,11 +6,12 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from unittest.mock import Mock, call
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 
-from demo_gui.protocol import (Console, CpuWindow, RpmFilter, Telemetry, clip_info, cpu_group_of, cpu_groups,
+from demo_gui.protocol import (Console, CpuWindow, Rejected, RpmFilter, Telemetry, clip_info, cpu_group_of, cpu_groups,
                                demos, fan_status, line_kind, update_version, wifi_status)
 from demo_gui.replay import Replay
 from demo_gui.settings import Settings, load, validate
@@ -151,11 +152,16 @@ class ProtocolTests(unittest.TestCase):
         defaults = validate({})
         self.assertEqual(defaults, Settings())
         self.assertEqual((defaults.port, defaults.rate, defaults.clip, defaults.loops), ('COM17', 250, 'v_real', 6))
+        self.assertEqual((defaults.source, defaults.flash_clip), ('psram', 'v_new'))
+        flash = validate({'source': 'flash', 'flash_clip': 'clip-01'})
+        self.assertEqual((flash.source, flash.flash_clip), ('flash', 'clip-01'))
         self.assertEqual(defaults.highlight_update.name, 'update 0.2')
         self.assertTrue(defaults.updates[1].tampered)
         self.assertEqual(validate({'port': 'com9'}).port, 'COM9')
         self.assertEqual(validate({'baud': 115200}).baud, 115200)
         for settings in ({'port': 'COM0'}, {'clip': 'test\nSTOP'}, {'loops': True}, {'rate': -1},
+                         {'source': 'xflash'}, {'source': None}, {'flash_clip': 'test\nSTOP'},
+                         {'flash_clip': ''}, {'flash_clip': 'v' * 26}, {'flash_clip': 123},
                          {'baud': 0}, {'baud': '4000000'},
                          {'pack': 'build/../secrets/never-open.bin'}, {'credentials': 'SeCrEtS/never-open.json'},
                          {'updates': []}, {'updates': [{'name': 'x', 'path': None}]}):
@@ -170,6 +176,46 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(load(path), Settings())
             self.assertTrue(path.is_file())
             self.assertEqual(load(path), Settings())
+
+
+class ClipSourceTests(unittest.TestCase):
+    def setUp(self):
+        self.worker = BoardWorker(Settings(), Mock())
+        self.worker.ip = '192.0.2.1'
+        self.worker.command = Mock()
+        self.worker.network.submit = Mock()
+        self.worker.wait = Mock()
+
+    def test_ram_uploads_only_if_selection_fails_or_the_clip_is_missing(self):
+        ok = ('ASSET OK', [])
+        loaded = ('ASSET OK', ['v_real type=VIDEO 240x240 frames=150 fps=30/1',
+                               'v_real_audio type=AUDIO 44100x2'])
+        select = call('ASSET SRC psram', 'ASSET OK')
+        listing = call('ASSET LIST', 'ASSET OK', 15)
+        for before_upload, expected_commands in (([ok, loaded], [select, listing]),
+                                                  ([Rejected('ASSET ERROR')], [select, select, listing]),
+                                                  ([ok, ok], [select, listing, select, listing])):
+            with self.subTest(commands=expected_commands):
+                self.worker.command.reset_mock()
+                self.worker.network.submit.reset_mock()
+                self.worker.command.side_effect = before_upload + [ok, loaded]
+                self.assertEqual(self.worker.ensure_clip('psram', 'v_real', True), 5)
+                self.assertEqual(self.worker.command.call_args_list, expected_commands)
+                self.assertEqual(self.worker.network.submit.call_count, int(len(expected_commands) > 2))
+
+    def test_flash_checks_for_the_video_and_requires_audio_only_for_av(self):
+        video = ['v_new type=VIDEO 240x240 frames=120 fps=30/1']
+        for lines, error in (([], 'no flash clip v_new'), (video, 'v_new has no audio track')):
+            with self.subTest(lines=lines):
+                self.worker.command.reset_mock()
+                self.worker.command.side_effect = [('ASSET OK', []), ('ASSET OK', lines)]
+                with self.assertRaisesRegex(Rejected, error):
+                    self.worker.ensure_clip('flash', 'v_new', True)
+                self.assertEqual(self.worker.command.call_args_list, [call('ASSET SRC flash', 'ASSET OK'),
+                                                                      call('ASSET LIST', 'ASSET OK', 15)])
+        self.worker.command.side_effect = [('ASSET OK', []), ('ASSET OK', video)]
+        self.assertEqual(self.worker.ensure_clip('flash', 'v_new', False), 4)
+        self.worker.network.submit.assert_not_called()
 
 
 class ResetFallbackTests(unittest.TestCase):
@@ -244,6 +290,31 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(commands[start - 3:start], ['SYS RESET', 'SYS LOG 500', 'LV PAUSE'])
             self.assertEqual(commands[start + 1:start + 3], ['HTTP verify', 'LV RESUME'])
         self.assertLess(commands.index('LV RESUME'), commands.index('FAN 50'))
+
+    def test_flash_highlight_and_play_then_ram_and_back_without_reupload(self):
+        self.start()
+        self.worker.submit('highlight', True, source='flash')
+        self.assertEqual(self.until('summary'), 'Flash · 150 KB/s · 30.0 fps · 0 dropped · audio OK')
+        self.until('status', lambda value: 'Played from flash' in value)
+        commands = self.replay.commands
+        start = commands.index('ASSET SRC flash')
+        self.assertEqual(commands[start:start + 8], ['ASSET SRC flash', 'ASSET LIST', 'SYS RESET',
+                         'SYS LOG 500', 'LV PAUSE', 'ASSET PLAY v_new 6', 'HTTP verify', 'LV RESUME'])
+        self.assertNotIn('HTTP pack', commands)
+
+        self.worker.submit('video')
+        self.until('status', lambda value: value == 'Video complete.')
+        self.worker.submit('video', source='flash')
+        self.assertEqual(self.until('summary'), 'Played from flash')
+        self.until('status', lambda value: value == 'Video complete. Played from flash.')
+        self.worker.submit('video')
+        self.until('status', lambda value: value == 'Video complete.')
+        self.assertEqual(commands.count('HTTP pack'), 1)
+        self.assertEqual(commands.count('ASSET PLAY v_real 1'), 2)
+        play = commands.index('ASSET PLAY v_new 1')
+        self.assertEqual(commands[play - 3:play + 2], ['ASSET SRC flash', 'ASSET LIST', 'LV PAUSE',
+                                                      'ASSET PLAY v_new 1', 'LV RESUME'])
+        self.assertEqual(self.replay.asset_source, 'psram')
 
     def test_stop_during_verify_and_noaudio_rejection(self):
         self.replay.script['ASSET PLAY v_real 6 noaudio'] = [(0, 'ASSET ERROR invalid command')]

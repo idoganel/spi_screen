@@ -31,6 +31,8 @@ class Settings:
                       Update('tampered', 'build/o1b2-3-bad.siv', True))
     rate: int = 250
     baud: int = field(default_factory=console_baud)
+    source: str = 'psram'
+    flash_clip: str = 'v_new'
 
     @property
     def highlight_update(self):
@@ -50,9 +52,12 @@ def validate(data):
     if data.keys() - defaults.keys():
         raise ValueError('Settings contain an unknown field.')
     values = defaults | data
-    for key, pattern in (('port', r'COM[1-9]\d*'), ('clip', r'[a-zA-Z0-9_-]{1,25}')):
+    for key, pattern in (('port', r'COM[1-9]\d*'), ('clip', r'[a-zA-Z0-9_-]{1,25}'),
+                         ('flash_clip', r'[a-zA-Z0-9_-]{1,25}')):
         if not isinstance(values[key], str) or not re.fullmatch(pattern, values[key], re.ASCII | re.IGNORECASE):
             raise ValueError(f'Invalid {key}.')
+    if values['source'] not in ('psram', 'flash'):
+        raise ValueError('Source must be psram or flash.')
     for key, limit, start in (('loops', 1000, 1), ('rate', 0xffffffff, 0),
                               ('baud', MAX_BAUD, LEGACY_BAUD)):
         if type(values[key]) is not int or not start <= values[key] <= limit:

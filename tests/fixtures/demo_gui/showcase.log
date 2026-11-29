@@ -37,15 +37,21 @@ SYS CPU window_ms=1000 other_pct=unavailable unaccounted_us=0 registry_overflow=
 FAN duty={duty}% pwm_hz=25000 tach_period_ticks=2800 pulse_ticks=1400 tick_hz=160000 ppr=2 rpm={rpm} timeouts=0 glitches=0
 > FAN SET
 FAN OK duty={duty}%
-> ASSET LIST empty
-ASSET LIST src=builtin restored=0 seq=0 bytes=40000 entries=0 valid=0
+> ASSET LIST builtin
+ASSET LIST src=builtin restored=0 seq=0 bytes=3038511 entries=2 valid=0
+v_new type=VIDEO 240x240 frames=120 fps=30/1 packed=2850000 raw=13824000
+v_new_audio type=AUDIO 44100x2 frames=120 fps=30/1 packed=188511 raw=705600
 ASSET OK
-> ASSET LIST loaded
+> ASSET LIST psram
 ASSET LIST src=psram restored=0 seq=1 bytes=4110000 entries=2 valid=1
 v_real type=VIDEO 240x240 frames=150 fps=30/1 packed=4000000 raw=17280000
 v_real_audio type=AUDIO 1x1 frames=235 fps=1/1 packed=110000 raw=220000
 ASSET OK
 > ASSET SRC psram
+ASSET OK
+> ASSET SRC psram empty
+ASSET ERROR invalid command/id/source/size, decode or transfer; PSRAM may be invalid; ASSET SRC flash
+> ASSET SRC flash
 ASSET OK
 > LV PAUSE
 LV OK
@@ -85,12 +91,28 @@ LV OK
 3.0|SYS t=3000 cpu_idle=69 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=90 underruns=0 i2s_running=0 idle_ticks=2070 over50=0
 3.25|ASSET PLAY v_real src=psram frames=97 achieved_fps=30.000 errors=0 over50=0
 3.25|ASSET OK
+> ASSET PLAY v_new 1
+0.5|SYS t=500 cpu_idle=60 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=15 underruns=0 i2s_running=1 idle_ticks=300 over50=0
+1.0|ASSET AV v_new frames=30 late=0 dropped=0 underruns=0 interrupted=0 error=0 over50=0
+1.0|ASSET OK
+> ASSET PLAY v_new 6
+0.5|SYS t=500 cpu_idle=60 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=15 underruns=0 i2s_running=1 idle_ticks=300 over50=0
+1.0|SYS t=1000 cpu_idle=60 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=30 underruns=0 i2s_running=1 idle_ticks=600 over50=0
+1.6|SYS t=1500 cpu_idle=60 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=45 underruns=0 i2s_running=1 idle_ticks=900 over50=0
+2.0|ASSET AV v_new frames=60 late=0 dropped=0 underruns=0 interrupted=0 error=0 over50=0
+2.0|ASSET OK
+> ASSET PLAY v_new 6 noaudio
+0.5|SYS t=500 cpu_idle=70 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=15 underruns=0 i2s_running=0 idle_ticks=350 over50=0
+1.0|SYS t=1000 cpu_idle=70 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=30 underruns=0 i2s_running=0 idle_ticks=700 over50=0
+1.6|SYS t=1500 cpu_idle=70 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=45 underruns=0 i2s_running=0 idle_ticks=1050 over50=0
+2.0|ASSET PLAY v_new src=builtin frames=60 achieved_fps=30.000 errors=0 over50=0
+2.0|ASSET OK
 # PS1: POST /asset/stop ends the play within a frame; the result line says interrupted=1.
 > ASSET STOP
-0.3|ASSET AV v_real frames=21 late=0 dropped=0 underruns=0 interrupted=1 error=0 over50=0 reason=stop
+0.3|ASSET AV {clip} frames=21 late=0 dropped=0 underruns=0 interrupted=1 error=0 over50=0 reason=stop
 0.3|ASSET OK
 > ASSET STOP noaudio
-0.3|ASSET PLAY v_real src=psram frames=21 achieved_fps=30.000 errors=0 over50=0 interrupted=1 reason=stop
+0.3|ASSET PLAY {clip} src={source} frames=21 achieved_fps=30.000 errors=0 over50=0 interrupted=1 reason=stop
 0.3|ASSET OK
 > HTTP pack
 0.1|2000000/4110000

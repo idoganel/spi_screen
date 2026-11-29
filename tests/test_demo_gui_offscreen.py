@@ -25,7 +25,7 @@ from tempfile import TemporaryDirectory
 
 import siv_pack
 from demo_gui.replay import Replay
-from demo_gui.settings import DEFAULT_PATH, ROOT, Settings, Update
+from demo_gui.settings import DEFAULT_PATH, ROOT, Settings, Update, load
 from demo_gui.window import Window
 
 
@@ -54,7 +54,7 @@ class WindowTest(unittest.TestCase):
                     window.receive('net', dict(state='connected', ssid='Tira-Guest-Network-With-A-Long-Name', ip='192.0.2.28',
                                    rssi=-52, channel=6, uptime_ms=754000, session_bytes=4_259_000,
                                    profiles=('Tira-Guest-Network-With-A-Long-Name', 'Lab')))
-                    window.receive('summary', '150 KB/s · 30.0 fps · 0 dropped · audio OK')
+                    window.receive('summary', 'Flash · 150 KB/s · 30.0 fps · 0 dropped · audio OK')
                     window.receive('fan', (2450, 50))
                     window.show_result({'ok': True, 'kb_s': 150})
                     window.refresh()
@@ -178,18 +178,29 @@ class WindowTest(unittest.TestCase):
 
     def test_replay_buttons_and_signal_delivery(self):
         replay = Replay(ROOT / 'tests/fixtures/demo_gui/showcase.log')
-        window = Window(Settings(), DEFAULT_PATH, replay)
-        window.resize(1366, 768)
-        window.show()
-        try:
-            self.wait_for(window.av.isEnabled)
-            window.av.click()
-            self.wait_for(lambda: not window.busy and 'audio OK' in window.summary.text())
-            window.silent.click()
-            self.wait_for(lambda: not window.busy and 'audio off' in window.summary.text())
-        finally:
-            window.close()
-            self.wait_for(lambda: not window.isVisible())
+        build = ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=build) as directory:
+            path = Path(directory) / 'demo_gui.json'
+            window = Window(Settings(), path, replay)
+            window.resize(1366, 768)
+            window.show()
+            try:
+                self.wait_for(window.av.isEnabled)
+                self.assertEqual(window.source_group.checkedButton().text(), 'RAM')
+                window.av.click()
+                self.wait_for(lambda: not window.busy and 'audio OK' in window.summary.text())
+                next(item for item in window.source_group.buttons() if item.text() == 'Flash').click()
+                self.assertEqual(window.source_group.checkedButton().text(), 'Flash')
+                self.assertEqual(load(path).source, 'flash')
+                window.silent.click()
+                self.wait_for(lambda: not window.busy and 'audio off' in window.summary.text())
+                self.assertTrue(window.summary.text().startswith('Flash · '))
+                self.assertEqual(replay.commands.count('HTTP pack'), 1)
+                self.assertIn('ASSET PLAY v_new 6 noaudio', replay.commands)
+            finally:
+                window.close()
+                self.wait_for(lambda: not window.isVisible())
 
     def wait_for(self, condition):
         deadline = time.monotonic() + 8

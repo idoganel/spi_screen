@@ -148,10 +148,10 @@ class BoardWorker(Thread):
         self.fan_lock = Lock()
         self.fan_pending = None
 
-    def submit(self, action, value=None):
+    def submit(self, action, value=None, *, source=None):
         if action in ('highlight', 'video', 'verify', 'install'):
             self.stop_requested.clear()
-        self.jobs.put((action, value))
+        self.jobs.put((action, value, self.settings.source if source is None else source))
 
     def fan(self, duty):
         with self.fan_lock:
@@ -420,7 +420,7 @@ class BoardWorker(Thread):
     def idle(self):
         while not self.quit.is_set():
             try:
-                action, value = self.jobs.get_nowait()
+                action, value, source = self.jobs.get_nowait()
             except Empty:
                 with self.fan_lock:
                     duty, self.fan_pending = self.fan_pending, None
@@ -433,7 +433,7 @@ class BoardWorker(Thread):
                 self.console.read()
                 continue
             try:
-                if self.dispatch(action, value):
+                if self.dispatch(action, value, source):
                     return
             except (Rejected, ValueError) as error:
                 self.emit('status', str(error))
@@ -444,9 +444,9 @@ class BoardWorker(Thread):
                 if action != 'raw' and not self.pending_reboot:
                     self.emit('busy', False)
 
-    def dispatch(self, action, value):
+    def dispatch(self, action, value, source):
         if action in ('highlight', 'video'):
-            self.play(value if action == 'highlight' else None)
+            self.play(value if action == 'highlight' else None, source)
         elif action == 'fan_screen':
             for command in ('LV RESUME', 'LV SCENE fan', 'LV DEMO live'):
                 self.command(command)
@@ -471,12 +471,28 @@ class BoardWorker(Thread):
             return True
         return False
 
-    def ensure_clip(self, audio):
-        clip = self.settings.clip
+    def list_clip(self, clip):
         _, lines = self.command('ASSET LIST', 'ASSET OK', 15)
-        duration, has_audio = clip_info(lines, clip)
-        if duration and (not audio or has_audio):
+        return clip_info(lines, clip)
+
+    def ensure_clip(self, source, clip, audio):
+        if source == 'flash':
+            self.command('ASSET SRC flash', 'ASSET OK')
+            duration, has_audio = self.list_clip(clip)
+            if not duration:
+                raise Rejected(f'This firmware has no flash clip {clip}. Install 0.5.0.0 or later with that clip built in.')
+            if audio and not has_audio:
+                raise Rejected(f'Flash clip {clip} has no audio track. Install firmware with {clip}_audio built in.')
             return duration
+        try:
+            self.command('ASSET SRC psram', 'ASSET OK')
+        except Rejected:
+            # Selecting flash leaves the uploaded pack intact. A rejected selection means it is unavailable.
+            pass
+        else:
+            duration, has_audio = self.list_clip(clip)
+            if duration and (not audio or has_audio):
+                return duration
         if not self.ip:
             raise Rejected('Connect Wi-Fi to load the demo clip.')
         self.emit('status', 'Loading the demo clip…')
@@ -486,8 +502,7 @@ class BoardWorker(Thread):
         except (OSError, ValueError, RuntimeError, HTTPException):
             raise Rejected('Could not load the demo clip. Check the configured pack and Wi-Fi.') from None
         self.command('ASSET SRC psram', 'ASSET OK')
-        _, lines = self.command('ASSET LIST', 'ASSET OK', 15)
-        duration, has_audio = clip_info(lines, clip)
+        duration, has_audio = self.list_clip(clip)
         if not duration or (audio and not has_audio):
             raise Rejected('The demo pack is missing the clip or its audio track.')
         return duration
@@ -537,12 +552,14 @@ class BoardWorker(Thread):
         self.emit('result', result)
         return result
 
-    def play(self, highlight):
+    def play(self, highlight, source):
         # None means one ordinary playback. The highlight variants carry an
         # explicit audio boolean so video-only still runs the update workflow.
         is_highlight = highlight is not None
         if is_highlight and (not self.ip or (not highlight and not self.noaudio)):
             raise Rejected('This highlight is unavailable.')
+        from_flash = source == 'flash'
+        clip = self.settings.flash_clip if from_flash else self.settings.clip
         update = self.settings.highlight_update
         self.cancel = Cancel() if is_highlight else None
         pending = None
@@ -566,7 +583,7 @@ class BoardWorker(Thread):
 
         try:
             self.tick()
-            seconds_per_loop = self.ensure_clip(is_highlight)
+            seconds_per_loop = self.ensure_clip(source, clip, highlight is True if from_flash else is_highlight)
             loops = self.settings.loops if is_highlight else 1
             if is_highlight and not self.replay:
                 try:
@@ -590,13 +607,13 @@ class BoardWorker(Thread):
             self.command('LV PAUSE')
             self.playing, self.play_sample = True, advance
             self.emit('play', (True, highlight))
-            self.emit('status', 'Playing video…')
+            self.emit('status', 'Playing video from flash…' if from_flash else 'Playing video…')
             argument = ' noaudio' if highlight is False else ''
             waiting_for_play = True
             self.stop_sent = False
             self.play_active = True
             try:
-                ack, lines = self.command(f'ASSET PLAY {self.settings.clip} {loops}{argument}',
+                ack, lines = self.command(f'ASSET PLAY {clip} {loops}{argument}',
                                           ('ASSET OK', 'ASSET ERROR'), seconds_per_loop * loops * 2 + 15)
             except Rejected:
                 waiting_for_play = False
@@ -626,7 +643,11 @@ class BoardWorker(Thread):
                 if self.cancel.event.is_set() or stopped:
                     self.emit('status', 'Highlight stopped. Fan screen resumed.')
                 elif not result.get('ok'):
-                    self.emit('status', 'Update failed.' if pending else 'Video ended before the update started.')
+                    status = 'Update failed.' if pending else 'Video ended before the update started.'
+                    if from_flash:
+                        self.emit('summary', 'Played from flash')
+                        status = 'Played from flash. ' + status
+                    self.emit('status', status)
                 else:
                     play = fields(result_line, '')
                     fps = play.get('achieved_fps')
@@ -640,10 +661,14 @@ class BoardWorker(Thread):
                     dropped, gaps = play.get('over50', 0), play.get('underruns', 0)
                     audio = 'audio off' if not highlight else f'{gaps} audio gaps' if gaps else 'audio OK'
                     message = f'{result.get("kb_s", 0)} KB/s · {fps_text} · {dropped} dropped · {audio}'
-                    self.emit('summary', message)
-                    self.emit('status', 'Highlight complete. Fan screen resumed.')
+                    self.emit('summary', 'Flash · ' + message if from_flash else message)
+                    self.emit('status', 'Highlight complete. Played from flash. Fan screen resumed.' if from_flash
+                              else 'Highlight complete. Fan screen resumed.')
             else:
-                self.emit('status', 'Video stopped.' if stopped else 'Video complete.')
+                if not stopped and from_flash:
+                    self.emit('summary', 'Played from flash')
+                self.emit('status', 'Video stopped.' if stopped else
+                          'Video complete. Played from flash.' if from_flash else 'Video complete.')
         finally:
             self.play_sample = None
             self.playing = False

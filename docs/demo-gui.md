@@ -37,7 +37,10 @@ from the repository root.
 | Console baud (`baud`) | 4,000,000, or `CC35_BAUD` if set and the settings file omits `baud` |
 | Credentials file | `build/wifi-tira.json`, using the [Wi-Fi tool format](wifi.md) |
 | Asset pack | `build/demo-real-av.bin`, containing `v_real` and `v_real_audio` |
-| Clip and minimum loops | `v_real`, 6 loops. Long updates can extend playback |
+| RAM clip (`clip`) | `v_real` |
+| Flash clip (`flash_clip`) | `v_new` |
+| Clip source (`source`) | `psram` (RAM). The **Clip from** selector also saves `flash` when you choose Flash |
+| Minimum loops | 6. Long updates can extend playback |
 | Update | **update 0.2** from `build/o1b2-2.siv` |
 | Tampered update | **tampered** from `build/o1b2-3-bad.siv`, flagged tampered |
 | Rate cap | 250 decimal KB/s. Use 0 for uncapped |
@@ -67,15 +70,24 @@ Wi-Fi, shows the trial version and slot and asks for accept or rollback.
 
 ## Controls
 
+The **Clip from: RAM / Flash** buttons sit next to the highlights. The
+selected source applies to both highlights and the plain **Video** button.
+To use the owner's built-in clip with sound, choose **Flash** on a 16 MB
+image built with `v_new` and `v_new_audio` (see [build commands](assets.md#16-mb-built-in-clip)).
+For **Video + audio + update**, select a suitable first untampered update
+in Settings, such as `build/mb16/update-0.6.0.0.siv` when running `0.5.0.0`.
+
 | Control | Board commands |
 |---|---|
 | Connect automatically | `BENCH INFO` (`SYS VERSION` on lite), `WIFI STATUS`, and if needed `WIFI LEAVE` and `WIFI JOIN` via the Wi-Fi helper. Reads `GET /ota/status` when Wi-Fi comes up |
 | **Reconnect** (Network card) | `WIFI LEAVE`, then `WIFI JOIN` with the saved profile. With several profiles in the credentials file a chooser appears next to it and the chosen one is tried first |
-| **Video + audio + update** | `ASSET LIST`. If the clip or audio entry is missing, upload the pack to `POST /pack`, select it with `ASSET SRC psram` and list again. Send `SYS RESET`, `SYS LOG 500`, `LV PAUSE`, and `ASSET PLAY <clip> <loops>`. Start `POST /ota/verify` about one second after the first observed video frames. Send `LV RESUME` when play ends |
+| **RAM** source | Before playback, try `ASSET SRC psram`, then `ASSET LIST`. If selection is rejected or the pack lacks the required entries, send `POST /pack`, `ASSET SRC psram` and `ASSET LIST`. A valid uploaded pack can be selected again after playing from Flash |
+| **Flash** source | Before playback, send `ASSET SRC flash` and `ASSET LIST` (`src=builtin`). Use `flash_clip` and report a missing clip or missing audio for the A/V highlight. Flash never sends `POST /pack`. The status and result identify Flash playback |
+| **Video + audio + update** | Select and check the source as above, then send `SYS RESET`, `SYS LOG 500`, `LV PAUSE` and `ASSET PLAY <clip> <loops>`. Start `POST /ota/verify` about one second after the first observed video frames. Send `LV RESUME` when play ends |
 | **Video + update** | Same sequence with `ASSET PLAY <clip> <loops> noaudio`. Firmware that rejects silent playback causes the button to be disabled for that connection |
 | **Stop** | Cancels the active SIV request and calls `POST /asset/stop` (PS1). The play ends within about a second, the result line says `interrupted=1`, and the panel sends `LV RESUME`. If the route answers 404 (older firmware), the status line says "Stopping after this loop…" and playback finishes at its scheduled end. Works for both highlights and the plain **Video** button |
 | **Fan screen** | `LV RESUME`, `LV SCENE fan`, `LV DEMO live` |
-| **Video** | Loads the clip if needed, then sends `LV PAUSE`, `ASSET PLAY <clip> 1` and `LV RESUME` |
+| **Video** | Selects and checks the source, then sends `LV PAUSE`, `ASSET PLAY <clip> 1` and `LV RESUME` |
 | **LVGL demo** | `LV SCENE <name>`. The list comes from `lvgl_demos=` in `BENCH INFO` |
 | **Off / Low / Med / High** or slider | `FAN <pct>`. Presets are 0/33/66/100. Drag updates go out at most four times a second, with a final value on release |
 | **Verify** / **Send tampered file** | `POST /ota/verify?rate=<cap>` for the selected file or a configured tampered file |
@@ -127,7 +139,7 @@ python -B tools/demo_gui.py --replay tests/fixtures/demo_gui/showcase.log
 ```
 
 Replay supplies synthetic UART records, asset pack progress and OTA
-results. Both highlights, standalone verification and tamper rejection
+results. Both clip sources, both highlights, standalone verification and tamper rejection
 are available without the board or demo files. The automated replay tests
 also exercise the lite and the product (`ota=install`) installation and
 reboot state sequences, `WIFI LOST` and reconnect, and Stop through the

@@ -307,6 +307,33 @@ UI animations, motion graphics and screen-recorded content; natural video
 needs a shorter clip, lower FPS (15 FPS → ~5.5 MB) or a different codec
 (e.g. MJPEG via `LV_USE_TJPGD`). A2/A4 should measure this clip on the board.
 
+## 16 MB built-in clip
+
+From the worktree root in PowerShell, pack the first four seconds of the
+owner's local `new_vid.mp4`, then embed the pack in both demo versions:
+
+```powershell
+python -B tools/assetpack.py build build/vf1/newvid-4s.bin --video v_new new_vid.mp4 --seconds 4 --fps 30 --size 240
+& ./scripts/build-16mb-demo.ps1 -Versions 0.5.0.0,0.6.0.0 -MakeVariables CC35_DEMO=1 -AssetPack build/vf1/newvid-4s.bin -IncludeFirstUpdate
+```
+
+Run the second line directly in PowerShell or through `powershell -Command`
+so `-Versions` receives an array. `-AssetPack` passes `ASSET_PACK` to both
+builds. `-IncludeFirstUpdate` writes `build/mb16/update-0.5.0.0.siv` for
+boards running an older image, alongside `update-0.6.0.0.siv`.
+
+The owner's 3,038,511 B pack contains 120 frames at 240×240 and 30 fps,
+plus `v_new_audio` at 44.1 kHz stereo. `tools/embed_assets.py` accepts packs
+from 32 to **3,117,056 B**. The 16 MB layout in `tools/mb16_layout.py` allows
+**6,750,228 signed bytes per app slot**, with the build audit requiring at
+least 64 KiB of headroom. The added bytes make every update carrying the clip
+larger and take longer to transfer during installation. Keep the owner media
+and its generated pack local.
+
+In the [demo panel](demo-gui.md#controls), **Clip from: Flash** selects the
+built-in pack (`ASSET SRC flash`, then `ASSET LIST` reports `src=builtin`).
+The CPU decodes the clip and its own audio from XIP flash into DMA-safe buffers.
+
 ## A2 board playback (offline implemented; board measurements pending)
 
 Build the host tools with `scripts/check.ps1 -Clean`, then build/sign with

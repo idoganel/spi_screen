@@ -39,6 +39,7 @@ class Replay:
         self.lock = Lock()
         self.commands = []
         self.loaded = False
+        self.asset_source = 'builtin'
         self.joined = False
         self.lite = False
         # '' is today's product (BENCH INFO without ota=), 'verify' and 'install' answer the O1c field.
@@ -96,6 +97,7 @@ class Replay:
     def pack(self, ip, path, progress):
         result = self.transfer('HTTP pack', progress, lambda seconds: time.sleep(seconds))
         self.loaded = result['ok']
+        self.asset_source = 'psram' if self.loaded else 'builtin'
         return result, result['kb_s']
 
     def update(self, ip, update, rate, progress, install, cancel):
@@ -114,6 +116,7 @@ class ReplayPort:
         self.next_stream = None
         self.elapsed = 0
         self.playing = False
+        self.clip = ''
         self.silent = False
         # The HTTP thread interrupts a play while the board thread reads, so both touch `output` under this.
         self.lock = Lock()
@@ -138,6 +141,7 @@ class ReplayPort:
             now = time.monotonic()
             self.output.clear()
             for offset, record in replies:
+                record = record.format(clip=self.clip, source=self.replay.asset_source)
                 self.output.append((now + offset, record + '\r\n', False))
             self.output.append((now + replies[-1][0], '> ', True))
             return True
@@ -157,8 +161,17 @@ class ReplayPort:
             command = 'WIFI JOIN ****'
         if command == 'WIFI LEAVE':
             replay.joined = False
+        if command == 'ASSET SRC flash':
+            replay.asset_source = 'builtin'
+        if command == 'ASSET SRC psram':
+            if replay.loaded:
+                replay.asset_source = 'psram'
+            else:
+                key += ' empty'
         if command == 'ASSET LIST':
-            key += ' loaded' if replay.loaded else ' empty'
+            key += ' ' + replay.asset_source
+            if key not in replay.script:
+                key = command + (' loaded' if replay.asset_source == 'psram' else ' empty')
         if command.startswith('FAN ') and command[4:].isdigit():
             replay.duty = int(command[4:])
             key = 'FAN SET'
@@ -171,12 +184,13 @@ class ReplayPort:
         play = command.startswith('ASSET PLAY ')
         if play:
             self.playing = True
-            clip = command.split()[2]
+            self.clip = command.split()[2]
             mode = ' noaudio' if command.endswith(' noaudio') else ''
             self.silent = bool(mode)
             count = '1' if command.split()[3] == '1' and not mode else '6'
-            key = f'ASSET PLAY {clip} {count}{mode}'
-        replies = replay.script.get(key, [(0, 'ERROR unknown command; HELP')])
+            key = f'ASSET PLAY {self.clip} {count}{mode}'
+        fallback = 'ASSET ERROR PSRAM pack unavailable' if key == 'ASSET SRC psram empty' else 'ERROR unknown command; HELP'
+        replies = replay.script.get(key, [(0, fallback)])
         now = time.monotonic()
         with self.lock:
             self.output.append((now, command + '\r\n', False))

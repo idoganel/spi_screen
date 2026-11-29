@@ -1,6 +1,7 @@
 """Qt widgets for the audience dashboard and the presenter controls."""
 
 from collections import deque
+from dataclasses import replace
 from html import escape
 import json
 import math
@@ -11,7 +12,7 @@ import time
 from PySide6.QtCore import (QPointF, QRectF, QObject, QSignalBlocker, Qt, QTimer, Signal, Slot)
 from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QKeySequence, QLinearGradient, QPainter,
                            QPainterPath, QPen, QShortcut)
-from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QDialogButtonBox,
     QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
     QSizePolicy, QSlider, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -593,6 +594,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle('Demo settings')
         self.path = path
+        self.source = settings.source
         self.settings = None
         layout = QVBoxLayout(self)
         form = QFormLayout()
@@ -600,7 +602,8 @@ class SettingsDialog(QDialog):
         self.inputs = {}
         for key, caption in (('port', 'Serial port'), ('baud', 'Console baud'),
                              ('credentials', 'Wi-Fi credentials file'),
-                             ('pack', 'Asset pack'), ('clip', 'Clip ID'), ('loops', 'Minimum loops'),
+                             ('pack', 'RAM asset pack'), ('clip', 'RAM clip ID'), ('flash_clip', 'Flash clip ID'),
+                             ('loops', 'Minimum loops'),
                              ('rate', 'Rate cap (KB/s)')):
             edit = QLineEdit(str(getattr(settings, key)))
             form.addRow(caption, edit)
@@ -638,6 +641,7 @@ class SettingsDialog(QDialog):
 
     def accept(self):
         data = {key: edit.text() for key, edit in self.inputs.items()}
+        data['source'] = self.source
         try:
             data.update(loops=int(data['loops']), rate=int(data['rate']), baud=int(data['baud']), updates=[
                 dict(name=self.updates.item(row, 0).text(), path=self.updates.item(row, 1).text(),
@@ -737,6 +741,17 @@ class Window(QMainWindow):
         self.stop = button('Stop', self.stop_clicked, 'stop')
         for item in (self.av, self.silent, self.stop):
             highlights.addWidget(item)
+        source_controls = QHBoxLayout()
+        source_controls.setSpacing(4)
+        source_controls.addWidget(label('Clip from:', 'caption'))
+        self.source_group = QButtonGroup(self)
+        for source, caption in (('psram', 'RAM'), ('flash', 'Flash')):
+            item = button(caption, lambda checked=False, source=source: self.change_source(source))
+            item.setCheckable(True)
+            self.source_group.addButton(item)
+            item.setChecked(self.settings.source == source)
+            source_controls.addWidget(item)
+        highlights.addLayout(source_controls)
         highlights.addSpacing(14)
         self.summary = Summary()
         highlights.addWidget(self.summary, 1)
@@ -1032,6 +1047,8 @@ class Window(QMainWindow):
         self.accept.setEnabled(bool(ip and ready and trial and ota.get('accept') and not staged))
         self.rollback.setEnabled(bool(ip and ready and trial and not staged))
         self.settings_button.setEnabled(ready)
+        for item in self.source_group.buttons():
+            item.setEnabled(ready)
         self.reconnect.setEnabled(bool(connected and ready and self.net.get('profiles')))
         self.profile.setEnabled(bool(ready))
         self.command.setEnabled(bool(connected))
@@ -1053,6 +1070,14 @@ class Window(QMainWindow):
         if not self.slider.isSliderDown():
             self.set_fan(value)
 
+    def change_source(self, source):
+        if source != self.settings.source:
+            self.settings = replace(self.settings, source=source)
+            try:
+                save(self.settings_path, self.settings)
+            except (OSError, ValueError) as error:
+                self.status.setText(f'Clip source selected for this session. Could not save settings: {error}')
+
     def request(self, action, value=None):
         if self.worker and not self.busy:
             self.busy = True
@@ -1061,7 +1086,7 @@ class Window(QMainWindow):
                 self.summary.clear()
                 self.status.setText('Preparing the clip…')
             self.refresh_controls()
-            self.worker.submit(action, value)
+            self.worker.submit(action, value, source=self.settings.source)
 
     def stop_clicked(self):
         self.worker.stop_transfer()

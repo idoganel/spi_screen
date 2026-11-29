@@ -1,12 +1,15 @@
 [CmdletBinding()]
 param(
     # Versions of the 16 MB demo image. Keep the major at 0 (docs/software-limitations.md #20).
-    # The first one is flashed over the programmer; every later one is an update file.
+    # The first one can be flashed over the programmer; every later one gets an update file.
     [ValidatePattern('^0(?:\.(?:0|[1-9][0-9]{0,9})){3}$')]
     [string[]]$Versions = @('0.3.0.0', '0.4.0.0'),
     # Extra make variables, for example 'CC35_DEMO=0' for the plain product.
     [string[]]$MakeVariables = @('CC35_DEMO=1'),
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    # Asset pack to embed in every version, relative to the worktree or absolute.
+    [ValidateNotNullOrEmpty()][string]$AssetPack,
+    [switch]$IncludeFirstUpdate
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -16,13 +19,15 @@ try {
     foreach ($version in $Versions) {
         if (-not $SkipBuild) {
             $variables = @($MakeVariables) + @('CC35_FLASH_MB=16', "VERSION=$version")
+            if ($AssetPack) { $variables += "ASSET_PACK=$AssetPack" }
             & powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -MakeVariables ($variables -join ' ')
             if ($LASTEXITCODE) { throw "Build failed for $version" }
         }
     }
     $out = Join-Path $repo 'build/mb16'
-    # Every later version becomes an update file for the board that runs the first one.
-    foreach ($version in $Versions[1..($Versions.Count - 1)]) {
+    # Also package the first image when an existing board can install it over Wi-Fi.
+    $update_versions = if ($IncludeFirstUpdate) { $Versions } else { $Versions[1..($Versions.Count - 1)] }
+    foreach ($version in $update_versions) {
         $image = Join-Path $out "$version/toolbox/primary_vendor_image.sign.bin"
         if (-not (Test-Path -LiteralPath $image)) { throw "Missing signed image $image" }
         $siv = Join-Path $out "update-$version.siv"
