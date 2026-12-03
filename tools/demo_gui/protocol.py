@@ -15,7 +15,7 @@ class Rejected(RuntimeError):
 
 
 def line_kind(line):
-    if line.startswith('SYS t='):
+    if line.startswith(('SYS t=', 'SYS TASKS ', 'SYS TASKNAMES ')):
         return 'stream'
     if line.startswith(('OTA DATA ', 'OTA TRIAL ', 'WIFI LOST ')):
         return 'notice'
@@ -53,6 +53,16 @@ class Console(Board):
             line = ''
         elif line.upper().startswith(('WIFI JOIN', 'WIFI SAVE')):
             line = ''
+        elif 'SYS TASK' in line:
+            # The per-task stream lines (CC35_SYS_TASKLOG=1 firmware): data for the CSV log, not for the console
+            # pane. An echoed character can sit in front of them, as it can in front of SYS t=. SYS TASKNAMES
+            # and SYS TASKS both contain "SYS TASK".
+            text = line[line.index('SYS TASK'):]
+            names, reading = task_names_line(text), task_line(text)
+            if names:
+                self.emit('tasknames', names)
+            elif reading:
+                self.emit('tasks', reading)
         elif line:
             self.emit('log', wifi.mask(line, self.networks))
         else:
@@ -116,11 +126,16 @@ class Sample:
 class Telemetry:
     def __init__(self):
         self.previous = None
+        # True when the last row was dropped because the board's counters went backwards (a SYS RESET or a
+        # reboot), as opposed to being the first row. The CSV log records that as an event.
+        self.discarded = False
 
     def reset(self, zero=False):
         self.previous = dict.fromkeys(DELTA_KEYS, 0) if zero else None
+        self.discarded = False
 
     def feed(self, row):
+        self.discarded = False
         if any(type(row.get(key)) is not int for key in DELTA_KEYS):
             return None
         previous, self.previous = self.previous, row
@@ -128,9 +143,83 @@ class Telemetry:
             return None
         ms, frames, video, drops, audio, idle = (row[key] - previous[key] for key in DELTA_KEYS)
         if ms <= 0 or min(frames, video, drops, audio, idle) < 0:
+            self.discarded = True
             return None
         return Sample(ms / 1000, frames, video, drops, audio,
                       min(100, max(0, 100 - 100 * idle / ms)), bool(row.get('i2s_running')))
+
+
+def task_names_line(line):
+    """`SYS TASKNAMES <id>=<name> ...` as {id: name}, or None if the line is not a whole, well-formed one."""
+    if not line.startswith('SYS TASKNAMES '):
+        return None
+    names = {}
+    for token in line.split()[2:]:
+        key, separator, name = token.partition('=')
+        if not separator or not key.isdigit() or not name or int(key) in names:
+            return None
+        names[int(key)] = name
+    return names or None
+
+
+def task_line(line):
+    """`SYS TASKS t=<ms> <id>=<ticks> ...` as (t, {id: ticks}), or None if the line is not a whole, well-formed one.
+    Ticks are the board's 32-bit run-time counter, 8 us each (CC35_SYS_TASKLOG=1 firmware)."""
+    if not line.startswith('SYS TASKS t='):
+        return None
+    tokens = line.split()[2:]
+    head = line.split()[2].partition('=')
+    if not head[2].isdigit():
+        return None
+    ticks = {}
+    for token in tokens[1:]:
+        key, separator, value = token.partition('=')
+        if not separator or not key.isdigit() or not value.isdigit() or int(key) in ticks:
+            return None
+        ticks[int(key)] = int(value)
+    return (int(head[2]), ticks) if ticks and int(max(ticks.values())) < 2 ** 32 else None
+
+
+TICK_US = 8
+
+
+class TaskStream:
+    """Per-task run time from the `SYS TASKNAMES` / `SYS TASKS` lines.
+
+    The sample line carries only ids and 32-bit tick counters; the names arrive on their own line, now and
+    then. A sample is held back until its ids have names. Counters are unwrapped (32 bits, about 9.5 h) and
+    turned into the (task, id) -> runtime_us form `CpuWindow.feed_runtime` takes, with the window length from
+    the board's own `t` stamps, so the load is computed exactly as it is for SYS CPU.
+    """
+
+    def __init__(self):
+        self.names, self.last, self.base, self.origin_t = {}, {}, {}, None
+
+    def reset(self):
+        self.names, self.last, self.base, self.origin_t = {}, {}, {}, None
+
+    def feed_names(self, names):
+        self.names = names
+
+    def feed(self, reading):
+        """(runtime, window_ms) for `CpuWindow.feed_runtime`, or None while the names are not known yet.
+
+        The window is the sum of all tasks' run time, not the board's 1 ms `t` stamp: the idle task is one of
+        them, so the sum is the elapsed time to the tick, and the shares add up to 100 %."""
+        t, ticks = reading
+        if not set(ticks) <= self.names.keys():
+            return None
+        if self.origin_t is None or t < self.origin_t:
+            # First sample, or the board rebooted (its clock went backwards): start over.
+            self.last, self.base, self.origin_t = {}, {}, t
+        runtime = {}
+        for number, value in ticks.items():
+            previous = self.last.get(number)
+            if previous is not None and value < previous:
+                self.base[number] = self.base.get(number, 0) + 2 ** 32
+            self.last[number] = value
+            runtime[(self.names[number], number)] = (self.base.get(number, 0) + value) * TICK_US
+        return runtime, sum(runtime.values()) / 1000
 
 
 CPU_GROUPS = {
@@ -159,6 +248,24 @@ def cpu_groups(lines):
     return totals
 
 
+def cpu_tasks(lines):
+    """({task: cumulative pct}, window_ms) of one SYS CPU reading: the average since the board's last SYS RESET."""
+    tasks, window_ms = {}, None
+    for line in lines:
+        if line.startswith('SYS CPU task='):
+            row = fields(line, 'SYS CPU ', ('task', 'pct'))
+            tasks[str(row['task'])] = tasks.get(str(row['task']), 0.0) + row['pct']
+        elif line.startswith('SYS CPU window_ms='):
+            window_ms = fields(line, 'SYS CPU ', ('window_ms',))['window_ms']
+    return tasks, window_ms
+
+
+def cpu_task_names(lines):
+    """Task names of one SYS CPU reading, in the board's order."""
+    return tuple(dict.fromkeys(str(fields(line, 'SYS CPU ', ('task',))['task'])
+                               for line in lines if line.startswith('SYS CPU task=')))
+
+
 class CpuWindow:
     """Per-interval group load from successive SYS CPU readings.
 
@@ -169,10 +276,12 @@ class CpuWindow:
     """
 
     def __init__(self):
-        self.previous = None
+        # `tasks` (load per task) and `length_ms` (the window it was averaged over) describe the last good
+        # reading; both are None after a first or reset reading. The CSV log writes them per thread.
+        self.previous = self.tasks = self.length_ms = None
 
     def reset(self):
-        self.previous = None
+        self.previous = self.tasks = self.length_ms = None
 
     def feed(self, lines):
         runtime, window_ms = {}, None
@@ -182,7 +291,13 @@ class CpuWindow:
                 runtime[(str(row['task']), row['id'])] = row['runtime_us']
             elif line.startswith('SYS CPU window_ms='):
                 window_ms = fields(line, 'SYS CPU ', ('window_ms',))['window_ms']
-        if not runtime or type(window_ms) is not int:
+        return self.feed_runtime(runtime, window_ms)
+
+    def feed_runtime(self, runtime, window_ms):
+        """One reading as ({(task, id): cumulative runtime_us}, window_ms). Returns the group load since the
+        previous reading, or None for the first one or after a board reset."""
+        self.tasks = self.length_ms = None
+        if not runtime or type(window_ms) not in (int, float):
             return None
         previous, self.previous = self.previous, (runtime, window_ms)
         if previous is None or window_ms <= previous[1]:
@@ -190,11 +305,15 @@ class CpuWindow:
             return None
         elapsed_us = (window_ms - previous[1]) * 1000
         totals = dict.fromkeys((*CPU_GROUPS, 'Other'), 0.0)
+        tasks = {}
         for key, used in runtime.items():
             delta = used - previous[0].get(key, 0)
             if delta < 0:
                 return None
-            totals[cpu_group_of(key[0])] += 100.0 * delta / elapsed_us
+            share = 100.0 * delta / elapsed_us
+            totals[cpu_group_of(key[0])] += share
+            tasks[key[0]] = tasks.get(key[0], 0.0) + share
+        self.tasks, self.length_ms = tasks, round(window_ms - previous[1])
         return totals
 
 

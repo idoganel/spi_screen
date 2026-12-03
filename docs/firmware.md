@@ -717,6 +717,7 @@ They use only `lvgl.h`, so the simulator renders the same code.
 | `CC35_LVGL_DEMOS=1` | 0 | Builds `ui/lvdemos/*.c`, enables flex/bar/button/tabview in `config/lv_conf.h` (only under `SPI_TARGET_CC35 && CC35_LVGL_DEMOS`, or on the host), adds the console commands below and `lvgl_demos=widgets,benchmark,music,stress` to `BENCH INFO` (`lvgl_demos=0` when off). Never in the lite image (forced to 0). |
 | `CC35_DEMO=1` | 0 | **Demo preset**: `CC35_SIV_OTA=1` + `CC35_LVGL_DEMOS=1` (each still overridable on the command line); every other default is kept (`CC35_MEDIA_PRIO=2`, `CC35_LZ4_FAST=2`, xflash, trace, audio, video). |
 | `CC35_FLASH_MB=16` | 4 | O1c: the 16 MB W25Q12PW build with a Toolbox OTA map and the Wi-Fi install path in the full product (`CC35_SIV_OTA=1` is forced, `VERSION=0.m.r.b` selects the vendor version, builds into `build/mb16/<VERSION>`; `CC35_DEMO=1` gives the demo preset on it). The audit keeps the 64 KiB headroom floor for every 16 MB image, demos included. Flash and update files: `scripts/build-16mb-demo.ps1`, `scripts/flash-16mb.ps1`. Details in [siv-ota.md](siv-ota.md#16-mb-product-install-o1c). |
+| `CC35_SYS_TASKLOG=1` | 0 | Per-task CPU time on the `SYS LOG` stream, for the demo panel's CSV log: two extra lines, `SYS TASKNAMES <id>=<name> ...` (the task table: at stream start, when the set of tasks changes, and every 20th sample) and `SYS TASKS t=<ms> <id>=<ticks> ...` (one per sample, printed just before its `SYS t=` line; 32-bit run-time ticks of 8 us, the counter `SYS CPU` reports). Gives per-thread CPU at the stream rate, also during `ASSET PLAY` when `SYS CPU` cannot be read. Only the periodic stream prints them: `SYS STATS` is unchanged. Reuses the `SYS CPU` snapshot arrays and line buffer, so no RAM. Size and cost: see "SYS TASKS" below. |
 
 Build the demo image with one command (signed, ready for `scripts/flash.ps1`):
 
@@ -1566,3 +1567,24 @@ Only hardware can verify secure boot, physical wiring/offset/color settings,
 the SDK's actual 8-bit DMA reads from DTCM, ISR scheduling, stack headroom and
 the measured performance ranking. No hardware, network or secret-file access
 was performed during implementation.
+
+## SYS TASKS (`CC35_SYS_TASKLOG=1`)
+
+Measured on board #2X, 16 MB demo preset, 2026-12-03. The two images differ only in the flag (0.7.0.0 off, 0.8.0.0 on).
+Each run: `v_real` with audio, 30 s, `SYS LOG 250`, three runs per image (`build/ab_tasklog.py`).
+
+| | flag off | flag on |
+|---|---:|---:|
+| Video frames played (of 900) | 895 / 900 / 900 | 900 / 895 / 896 |
+| Frames over 50 ms (`over50`), underruns, late, missed | 0 | 0 |
+| `cpu_idle` (cumulative) | 70 | 69 |
+| CPU per 250 ms interval, mean | 29.9 % | 30.9 % |
+| Stream interval, mean (min to max) | 256 ms (249-301) | 252 ms (247-300) |
+
+Cost of the flag: about 1 percentage point of CPU (per-run means 29.9 versus 30.9, so it is larger than the run-to-run spread of
+0.2) and no change in drops or audio. Some runs show 895 or 896 of 900 frames in the `SYS` counters while the board's own
+`ASSET AV` line says `frames=900 late=0 dropped=0`. That happens in both images, so it is not the flag, and its cause is not
+investigated. Not measured: Wi-Fi traffic during the stream, and runs longer than 30 s.
+
+Line format and limits: `SYS CPU` cuts a task name short (`Tmr`) but the stream line keeps it (`Tmr_Svc`), so the panel takes its CSV
+columns from the stream line while the flag is live. Spaces, `=` and `:` in a name become `_`, a line that would not fit the 1,024 B buffer is dropped whole, and the panel ignores a line that does not parse.

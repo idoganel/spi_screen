@@ -341,6 +341,18 @@ ifeq ($(filter 0 1,$(CC35_BENCH_TRACE)),)
 $(error CC35_BENCH_TRACE must be 0 or 1)
 endif
 CFLAGS += -DCC35_BENCH_TRACE=$(CC35_BENCH_TRACE)
+# Per-task CPU time on the SYS LOG stream (a second "SYS TASKS" line after each "SYS t=" line), so the PC
+# panel's CSV log gets per-thread load at the stream rate, also during ASSET PLAY. Off by default: each line
+# takes one task snapshot (scheduler suspended) and about 0.5 KB of UART time. Costs no RAM (reuses the
+# SYS CPU snapshot arrays and line buffer). See docs/firmware.md, "SYS TASKS".
+CC35_SYS_TASKLOG ?= 0
+ifneq ($(words $(CC35_SYS_TASKLOG)),1)
+$(error CC35_SYS_TASKLOG must be 0 or 1)
+endif
+ifeq ($(filter 0 1,$(CC35_SYS_TASKLOG)),)
+$(error CC35_SYS_TASKLOG must be 0 or 1)
+endif
+CFLAGS += -DCC35_SYS_TASKLOG=$(CC35_SYS_TASKLOG)
 # Fan bring-up diagnostics (FAN DIAG, FAN PULLUP). Off by default since FS1 to keep the product
 # above the 64 KiB signed-headroom floor until the 16 MB flash; FAN CHECK stays (benchrun uses it).
 CC35_FAN_DIAG ?= 0
@@ -434,7 +446,7 @@ ifeq ($(CC35_VIDEO_XFER),host16dmem)
 endif
 	@echo CC35_XFLASH=$(CC35_XFLASH)
 	@echo CC35_DEMO=$(CC35_DEMO) CC35_LVGL_DEMOS=$(CC35_LVGL_DEMOS)
-	@echo CC35_BENCH_TRACE=$(CC35_BENCH_TRACE) CC35_FAN_DIAG=$(CC35_FAN_DIAG)
+	@echo CC35_BENCH_TRACE=$(CC35_BENCH_TRACE) CC35_FAN_DIAG=$(CC35_FAN_DIAG) CC35_SYS_TASKLOG=$(CC35_SYS_TASKLOG)
 	@echo CC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK)
 	@echo CC35_DMA_TRACE=$(CC35_DMA_TRACE) CC35_FLASH_RADIO_TEST=$(CC35_FLASH_RADIO_TEST) CC35_WIFI_BOUNCE_CPU=$(CC35_WIFI_BOUNCE_CPU) CC35_WIFI=$(CC35_WIFI)
 ifneq ($(CC35_ERASE_AUDIO),0)

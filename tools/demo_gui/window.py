@@ -9,15 +9,15 @@ import re
 from string import Template
 import time
 
-from PySide6.QtCore import (QPointF, QRectF, QObject, QSignalBlocker, Qt, QTimer, Signal, Slot)
-from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QKeySequence, QLinearGradient, QPainter,
+from PySide6.QtCore import (QPointF, QRectF, QObject, QSignalBlocker, Qt, QTimer, QUrl, Signal, Slot)
+from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontMetricsF, QKeySequence, QLinearGradient, QPainter,
                            QPainterPath, QPen, QShortcut)
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QDialogButtonBox,
     QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
     QSizePolicy, QSlider, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .protocol import CPU_GROUPS, RpmFilter, running_slot, update_version
+from .protocol import CPU_GROUPS, Rejected, RpmFilter, running_slot, update_version
 from .settings import file_path, save, validate
 from .workers import BoardWorker
 
@@ -99,6 +99,7 @@ QPushButton[primary="true"]:disabled { background: #17333a; color: #6fa59f; bord
 QPushButton[hero="true"] { font-size: $p20; padding: $p6 $p26; min-height: $p40; border-radius: $p10; }
 QPushButton[stop="true"] { font-size: $p16; padding: $p6 $p22; min-height: $p40; border-radius: $p10; }
 QPushButton[stop="true"]:enabled { color: #ffb3b7; border: 1px solid #b45860; }
+QPushButton[record="true"]:checked { color: #ffb3b7; border: 1px solid #b45860; }
 QPushButton:focus, QComboBox:focus, QLineEdit:focus { border: 2px solid $teal; }
 QComboBox { padding-right: $p8; }
 QComboBox::drop-down { border: none; width: $p24; }
@@ -604,7 +605,7 @@ class SettingsDialog(QDialog):
                              ('credentials', 'Wi-Fi credentials file'),
                              ('pack', 'RAM asset pack'), ('clip', 'RAM clip ID'), ('flash_clip', 'Flash clip ID'),
                              ('loops', 'Minimum loops'),
-                             ('rate', 'Rate cap (KB/s)')):
+                             ('rate', 'Rate cap (KB/s)'), ('log_dir', 'CSV log folder')):
             edit = QLineEdit(str(getattr(settings, key)))
             form.addRow(caption, edit)
             self.inputs[key] = edit
@@ -681,6 +682,8 @@ class Window(QMainWindow):
         self.drops = self.gaps = 0
         self.last_drag = -float('inf')
         self.stop_requested = False
+        self.recording_since = None
+        self.last_log = None
         self.net = {}
         # (link up-time in ms, when it was read): the card keeps counting while the console is busy playing.
         self.link_clock = None
@@ -726,6 +729,13 @@ class Window(QMainWindow):
         self.version.hide()
         for item in (self.board, self.wifi, self.version):
             header.addWidget(item)
+        self.record = button('Record', self.record_clicked)
+        self.record.setCheckable(True)
+        self.record.setProperty('record', True)
+        header.addWidget(self.record)
+        self.log_folder = button('Logs', self.open_log_folder)
+        self.log_folder.setToolTip('Open the folder with the saved CSV logs')
+        header.addWidget(self.log_folder)
         self.settings_button = button('Settings', self.open_settings)
         header.addWidget(self.settings_button)
         toggle = button('Engineering', self.toggle_engineering)
@@ -1054,6 +1064,7 @@ class Window(QMainWindow):
         self.reconnect.setEnabled(bool(connected and ready and self.net.get('profiles')))
         self.profile.setEnabled(bool(ready))
         self.command.setEnabled(bool(connected))
+        self.refresh_record()
 
     def set_fan(self, value):
         with QSignalBlocker(self.slider):
@@ -1128,6 +1139,57 @@ class Window(QMainWindow):
     def mask_command(self, value):
         sensitive = WIFI_CREDENTIAL_COMMAND.match(value)
         self.command.setEchoMode(QLineEdit.EchoMode.Password if sensitive else QLineEdit.EchoMode.Normal)
+
+    def refresh_record(self):
+        recording = self.recording_since is not None
+        can = bool(self.connection.get('board') and self.connection.get('product') and not self.closing
+                   and not self.restarting)
+        self.record.setEnabled(recording or can)
+        with QSignalBlocker(self.record):
+            self.record.setChecked(recording)
+        if recording:
+            seconds = int(time.monotonic() - self.recording_since)
+            self.record.setText(f'● Stop · {seconds // 60}:{seconds % 60:02d}')
+            rows = self.worker.recorder.rows if self.worker else 0
+            self.record.setToolTip(f'Recording to a CSV file · {rows:,} rows. Click to stop and save.')
+        else:
+            self.record.setText('Record')
+            self.record.setToolTip('Save every dashboard value, 4 times a second, to a CSV file.' if can else
+                                   'Connect the board to record.')
+
+    def record_clicked(self, checked):
+        if not self.worker:
+            return
+        if checked:
+            try:
+                path = self.worker.start_recording()
+            except (Rejected, OSError) as error:
+                self.status.setText(str(error) or 'Could not start the log.')
+            else:
+                self.recording_since = time.monotonic()
+                self.last_log = None
+                self.status.setText(f'Recording to {path.name}')
+        else:
+            self.finish_recording()
+        self.refresh_record()
+
+    def finish_recording(self):
+        """Close the log and say where it went. Also called when the log stopped by itself."""
+        error = self.worker.recorder.take_error() if self.worker else ''
+        done = self.worker.stop_recording() if self.worker else None
+        self.recording_since = None
+        if done:
+            path, rows = done
+            self.last_log = path
+            self.status.setText(f'Saved {rows:,} rows to {path.name}. Click Record to start another, '
+                                f'or open the folder with the button next to it.')
+        elif error:
+            self.status.setText(f'Recording stopped: {error}')
+        self.refresh_record()
+
+    def open_log_folder(self):
+        folder = self.worker.recorder.log_dir if self.worker else file_path(self.settings.log_dir)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def toggle_engineering(self, visible):
         self.engineering.setVisible(visible)
@@ -1354,6 +1416,11 @@ class Window(QMainWindow):
         for metric in (self.fps, self.cpu, self.rpm, self.speed):
             metric.chart.refresh(now)
         self.show_uptime(now)
+        if self.recording_since is not None:
+            if self.worker and not self.worker.recorder.active:
+                self.finish_recording()
+            else:
+                self.refresh_record()
         if self.worker and not self.worker.is_alive():
             self.worker = None
             if self.closing:
@@ -1363,6 +1430,8 @@ class Window(QMainWindow):
                 self.start_worker()
 
     def closeEvent(self, event):
+        if self.recording_since is not None and self.worker:
+            self.finish_recording()
         if self.worker and self.worker.is_alive():
             self.worker.close()
             self.closing = True

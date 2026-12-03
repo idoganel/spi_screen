@@ -1,13 +1,23 @@
 {
-  // Use IntelliSense to learn about possible attributes.
-  // Hover to view descriptions of existing attributes.
-  "version": "0.2.0",
-  "configurations": [
-    {
-      "name": "Osprey_mx_xds110.ccxml",
-      "type": "ccs-debug",
-      "request": "launch",
-      "targetConfig": "/c:/Users/a0513644/ti/CCSTargetConfigurations/Osprey_mx_xds110.ccxml"
-    }
-  ]
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Osprey_mx_xds110.ccxml",
+            "type": "ccs-debug",
+            "request": "launch",
+            "targetConfig": "/c:/Users/a0513644/ti/CCSTargetConfigurations/Osprey_mx_xds110.ccxml"
+        },
+        {
+            "name": "CC35X1EINT_Silicon_4cores.ccxml",
+            "type": "ccs-debug",
+            "request": "launch",
+            "targetConfig": "${workspaceFolder}\\CC35X1EINT_Silicon_4cores.ccxml"
+        },
+        {
+            "name": "CC37XXRINT_FPGA_4cores.ccxml",
+            "type": "ccs-debug",
+            "request": "launch",
+            "targetConfig": "${workspaceFolder}\\CC37XXRINT_FPGA_4cores.ccxml"
+        }
+    ]
 }

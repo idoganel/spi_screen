@@ -44,6 +44,7 @@ from the repository root.
 | Update | **update 0.2** from `build/o1b2-2.siv` |
 | Tampered update | **tampered** from `build/o1b2-3-bad.siv`, flagged tampered |
 | Rate cap | 250 decimal KB/s. Use 0 for uncapped |
+| CSV log folder (`log_dir`) | `build/logs`. Where **Record** saves its files |
 
 The panel logs the responding rate and retries once at 115200 for legacy images.
 Put the files in place before connecting. Use the product image with
@@ -101,6 +102,51 @@ per 100%. The number and chart show the median of the last three readings,
 so one bad tach sample cannot spike them; the raw readings are in
 **Engineering**, tab **Fan raw**. Playback blocks console commands, so the
 fan reading pauses and queued commands run when the console returns.
+
+## CSV session log (Record)
+
+**Record** in the top bar saves every dashboard value to a CSV file, for analysis after the demo
+(GUI4). It needs the board connected; Wi-Fi is not required, so the Wi-Fi columns stay empty on a
+UART-only board. Click it again to stop. The status line says `Saved N rows to session_….csv`, and
+**Logs** opens the folder. Closing the window also saves.
+
+- **Rate:** one row per board stream sample, 4 per second. While recording the panel runs
+  `SYS LOG 250` (the firmware minimum) and reads `SYS CPU` 4 times a second. It returns to
+  `SYS LOG 500` when recording stops.
+- **Per interval, not running totals.** `dropped`, `underruns` and `fps` describe the 250 ms the
+  row covers, so an idle stretch is zeros and does not dilute a later play. The board's own
+  cumulative counters are in `dropped_total_board` and `underruns_total_board` for cross-checks.
+- **Empty cell means no reading.** Zero is a real value for drops and underruns, so a missing value
+  is never written as 0. Numbers use `.` as the decimal separator on any Windows locale.
+- **Held readings carry an age.** Fan, Wi-Fi and per-task CPU arrive on their own schedule. A row
+  repeats the last reading and `fan_age_ms`, `wifi_age_ms`, `cpu_age_ms` say how old it is.
+- **During a play the console is busy** (`ASSET PLAY` blocks it), so per-task CPU, fan and Wi-Fi
+  cannot be read: those cells are empty for the play rows. The first `SYS CPU` after the play is
+  the board's average over the whole play, and `cpu_window_ms` says how long that window was.
+  Per-task CPU at 4 Hz during playback needs a firmware change (per-task load on the stream line).
+- **Events** are in the `event` column of the next row, joined with `|`: `record_start`,
+  `record_stop`, `play_start`, `play_end`, `play_stopped`, `update_start`, `update_result:ok` or
+  `update_result:<reason>`, `reboot`, `wifi_lost`, `wifi_up`, `board_disconnected`,
+  `board_connected`, `counters_reset`, `new_task:<name>`.
+- A board that disconnects mid-recording does not close the file. It logs `board_disconnected`
+  and continues after the panel reconnects. A write error closes the file and says so.
+
+Columns, in file order: `wall_time`, `t_s`, `board_t_ms`, `interval_ms`; `playing`, `play_kind`
+(`video`, `highlight`, `highlight_noaudio`), `source`, `event`; `fps`, `frames`, `video_frames`,
+`dropped`, `underruns`, `audio_running`; `dropped_total_board`, `underruns_total_board`;
+`cpu_total_pct`, one `cpu_<group>_pct` per CPU group, one `cpu_task_<name>_pct` per board task,
+`cpu_window_ms`, `cpu_age_ms`; `fan_rpm_raw`, `fan_rpm`, `fan_duty_pct`, `fan_age_ms`;
+`wifi_state`, `wifi_ssid`, `wifi_rssi_dbm`, `wifi_channel`, `wifi_link_uptime_ms`, `wifi_age_ms`;
+`xfer_kind`, `xfer_sent_bytes`, `xfer_total_bytes`, `xfer_kb_s`, `xfer_last_kb_s`,
+`session_bytes`, `ota_mode`, `ota_running_slot`, `ota_trial`, `fw_version`, `ota_state`.
+The set of task columns is fixed from the first reading: a task that appears later is an event.
+
+**File format.** `session_<date>_<time>.csv`, UTF-8 with BOM, CRLF. A new file per recording; an
+existing file is never overwritten. The first lines are `# key=value` metadata (firmware, `BENCH INFO`
+line, clip, update file name, rate cap, sample rate, baud), then the header row.
+
+- pandas: `pd.read_csv(path, comment='#')`
+- Excel opens the file directly and shows the `#` lines as ordinary rows above the header.
 
 ## Network card
 

@@ -20,6 +20,10 @@
 #include <ctype.h>
 #include <stdlib.h>
 
+#ifndef CC35_SYS_TASKLOG
+#define CC35_SYS_TASKLOG 0
+#endif
+
 #define SYS_TASKS 32U
 #define SYS_RAM __attribute__((section(".internalRAM.bss.sys"), aligned(8)))
 typedef struct { void *handle; uint32_t size, number; uint64_t base; } sys_task_t;
@@ -423,6 +427,60 @@ static void sys_mem(void)
     cc35_console_write("SYS MEM END\r\n");
 }
 
+#if CC35_SYS_TASKLOG
+/* Two lines, for the PC panel's per-task CPU at the stream rate (also while ASSET PLAY blocks the console):
+ *   SYS TASKNAMES <id>=<name> ...     the task table; at stream start, when the set of tasks changes, and
+ *                                     every SYS_TASKNAMES_EVERY lines, so a PC that attaches late catches up
+ *   SYS TASKS t=<ms> <id>=<ticks> ... one per sample, printed just before its SYS t= line (same origin)
+ * <ticks> is each task's run-time counter, 32-bit, 8 us per tick, the same counter SYS CPU reports. The PC takes
+ * the difference of two lines for the load in between and unwraps the 32-bit counter (it wraps after 9.5 h).
+ * No 64-bit printf and no per-task base lookup; names are not repeated. It reuses sys_status, sys_names and
+ * sys_text, so it needs no RAM of its own. Only the sys_log task calls it, so none of those is shared with
+ * another caller. The snapshot is uxTaskGetSystemState, as in SYS CPU: it also scans every task's stack for
+ * its high-water mark, which the kernel does not let us skip (see docs/firmware.md, "SYS TASKS"). */
+#define SYS_TASKNAMES_EVERY 20U
+static uint32_t sys_tasknames_age = SYS_TASKNAMES_EVERY, sys_tasknames_sum;
+
+static void sys_tasks_line(void)
+{
+    uint64_t now;
+    UBaseType_t n = sys_snapshot(&now);
+    if (!n) { return; }
+    /* A change of the task set (a task created or deleted) is noticed from the ids. uxTaskGetSystemState lists
+     * tasks by scheduler state, so the order changes from call to call: the sum must not depend on it. */
+    uint32_t sum = (uint32_t)n << 24;
+    for (UBaseType_t i = 0; i < n; ++i) { sum += (uint32_t)sys_status[i].xTaskNumber * 2654435761u; }
+    if (sum != sys_tasknames_sum || ++sys_tasknames_age >= SYS_TASKNAMES_EVERY) {
+        size_t len = (size_t)snprintf(sys_text, sizeof(sys_text), "SYS TASKNAMES");
+        for (UBaseType_t i = 0; i < n; ++i) {
+            char name[configMAX_TASK_NAME_LEN];
+            for (unsigned k = 0; k < sizeof(name); ++k) {
+                char c = sys_names[i][k];
+                name[k] = (c && (c <= ' ' || c == '=')) ? '_' : c;
+            }
+            int w = snprintf(sys_text + len, sizeof(sys_text) - len, " %lu=%s",
+                (unsigned long)sys_status[i].xTaskNumber, name);
+            /* A truncated line is dropped whole, like sys_line_format: the PC must never see half a table. */
+            if (w < 0 || (size_t)w >= sizeof(sys_text) - len - 2) { return; }
+            len += (size_t)w;
+        }
+        sys_text[len++] = '\r'; sys_text[len++] = '\n'; sys_text[len] = 0;
+        cc35_console_write(sys_text);
+        sys_tasknames_sum = sum; sys_tasknames_age = 0;
+    }
+    size_t len = (size_t)snprintf(sys_text, sizeof(sys_text), "SYS TASKS t=%lu",
+        (unsigned long)((prof_runtime_ticks() - sys_origin) / 125));
+    for (UBaseType_t i = 0; i < n; ++i) {
+        int w = snprintf(sys_text + len, sizeof(sys_text) - len, " %lu=%lu",
+            (unsigned long)sys_status[i].xTaskNumber, (unsigned long)(uint32_t)sys_status[i].ulRunTimeCounter);
+        if (w < 0 || (size_t)w >= sizeof(sys_text) - len - 2) { return; }
+        len += (size_t)w;
+    }
+    sys_text[len++] = '\r'; sys_text[len++] = '\n'; sys_text[len] = 0;
+    cc35_console_write(sys_text);
+}
+#endif
+
 static void sys_stats_line(void)
 {
     sys_line_t s = {0};
@@ -534,7 +592,13 @@ static void sys_task(void *arg)
         }
 #endif
         if (sys_period && (uint32_t)(now - sys_log_at) >= pdMS_TO_TICKS(sys_period)) {
-            sys_log_at = now; sys_stats_line();
+            sys_log_at = now;
+#if CC35_SYS_TASKLOG
+            /* Before the SYS t= line, so the PC has the matching per-task reading when the sample arrives.
+             * Only the periodic stream: SYS STATS on demand stays exactly as it was. */
+            sys_tasks_line();
+#endif
+            sys_stats_line();
         }
         (void)prof_runtime_ticks();
     }

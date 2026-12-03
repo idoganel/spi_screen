@@ -46,6 +46,9 @@ class Replay:
         self.bench = ''
         # False behaves like firmware before PS1: POST /asset/stop is a 404.
         self.stop_supported = True
+        # True behaves like firmware built with CC35_SYS_TASKLOG=1: a SYS TASKS line before every idle stream row.
+        self.tasklog = False
+        self.names_every, self.stream_lines = 20, 0
         self.phase = 'initial'
         self.pending = ''
         self.duty = 0
@@ -114,6 +117,8 @@ class ReplayPort:
         self.output = deque()
         self.pending = b''
         self.next_stream = None
+        self.stream_lines = 0
+        self.period = 500
         self.elapsed = 0
         self.playing = False
         self.clip = ''
@@ -177,8 +182,11 @@ class ReplayPort:
             key = 'FAN SET'
         if command == 'SYS RESET':
             self.elapsed = 0
-        if command == 'SYS LOG 500':
-            self.next_stream = time.monotonic() + 0.5
+        if command.startswith('SYS LOG ') and command[8:].isdigit():
+            # The board takes any period from 250 ms; the transcript has one reply for all of them.
+            self.period = int(command[8:])
+            self.next_stream = time.monotonic() + self.period / 1000
+            key = 'SYS LOG 500'
         if command == 'SYS LOG off':
             self.next_stream = None
         play = command.startswith('ASSET PLAY ')
@@ -213,13 +221,26 @@ class ReplayPort:
                 self.pending = item.encode('ascii')
                 if play_end:
                     self.playing = False
-                    self.next_stream = now + 0.5 if self.next_stream else None
+                    self.next_stream = now + self.period / 1000 if self.next_stream else None
                     self.elapsed = 0
             elif not self.playing and self.next_stream is not None and now >= self.next_stream:
-                self.elapsed += 500
-                self.next_stream = now + 0.5
+                self.elapsed += self.period
+                self.next_stream = now + self.period / 1000
                 template = self.replay.script['SYS idle'][0][1]
                 row = template.format(t=self.elapsed, idle=self.elapsed * 4 // 5, frames=self.elapsed * 30 // 1000)
+                if self.replay.tasklog:
+                    # The CC35_SYS_TASKLOG=1 format: the name table every 20th line, then per-task run-time ticks
+                    # (8 us each, 32-bit) with the shares of the SYS CPU transcript.
+                    shares = (('lvgl', 1, 7), ('media', 2, 25), ('tcpip', 3, 4), ('ota', 4, 5), ('IDLE', 5, 59),
+                              # Full name here, cut short ("Tmr") by SYS CPU on the board.
+                              ('Tmr_Svc', 6, 0))
+                    ticks = ' '.join(f'{number}={(self.elapsed * 125 * share // 100) % 2 ** 32}'
+                                     for _, number, share in shares)
+                    row = f'SYS TASKS t={self.elapsed} {ticks}\r\n' + row
+                    if self.replay.names_every and self.stream_lines % self.replay.names_every == 0:
+                        names = ' '.join(f'{number}={name}' for name, number, _ in shares)
+                        row = f'SYS TASKNAMES {names}\r\n' + row
+                    self.stream_lines += 1
                 self.pending = (row + '\r\n').encode('ascii')
             else:
                 time.sleep(0.004)

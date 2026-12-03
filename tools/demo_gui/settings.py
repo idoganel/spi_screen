@@ -33,6 +33,8 @@ class Settings:
     baud: int = field(default_factory=console_baud)
     source: str = 'psram'
     flash_clip: str = 'v_new'
+    # CSV session logs (the Record button). Relative to the repository root, like the other paths.
+    log_dir: str = 'build/logs'
 
     @property
     def highlight_update(self):
@@ -62,7 +64,7 @@ def validate(data):
                               ('baud', MAX_BAUD, LEGACY_BAUD)):
         if type(values[key]) is not int or not start <= values[key] <= limit:
             raise ValueError(f'{key.capitalize()} must be between {start} and {limit}.')
-    for key in ('credentials', 'pack'):
+    for key in ('credentials', 'pack', 'log_dir'):
         file_path(values[key])
     updates = []
     if not isinstance(values['updates'], (list, tuple)):

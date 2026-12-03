@@ -202,6 +202,40 @@ class WindowTest(unittest.TestCase):
                 window.close()
                 self.wait_for(lambda: not window.isVisible())
 
+    def test_record_button_saves_a_csv_and_reports_it(self):
+        replay = Replay(ROOT / 'tests/fixtures/demo_gui/showcase.log')
+        build = ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=build) as directory:
+            path = Path(directory) / 'demo_gui.json'
+            settings = Settings(log_dir=str((Path(directory) / 'logs').relative_to(ROOT)))
+            window = Window(settings, path, replay)
+            window.resize(1366, 768)
+            window.show()
+            try:
+                self.assertFalse(window.record.isEnabled())
+                self.wait_for(window.record.isEnabled)
+                self.wait_for(lambda: window.worker.task_names)
+                window.record.click()
+                self.assertIsNotNone(window.recording_since)
+                self.assertTrue(window.record.text().startswith('● Stop'))
+                deadline = time.monotonic() + 1.6
+                while time.monotonic() < deadline:
+                    self.app.processEvents()
+                    time.sleep(0.01)
+                window.record.click()
+                self.assertIsNone(window.recording_since)
+                self.assertEqual(window.record.text(), 'Record')
+                self.assertTrue(window.status.text().startswith('Saved '), window.status.text())
+                files = list((Path(directory) / 'logs').glob('session_*.csv'))
+                self.assertEqual(len(files), 1)
+                self.assertGreater(len(files[0].read_text(encoding='utf-8-sig').splitlines()), 8)
+                parent = window.record.parentWidget()
+                self.assertTrue(parent.rect().contains(window.record.geometry()))
+            finally:
+                window.close()
+                self.wait_for(lambda: not window.isVisible())
+
     def wait_for(self, condition):
         deadline = time.monotonic() + 8
         while not condition() and time.monotonic() < deadline:
