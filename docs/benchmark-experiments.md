@@ -739,3 +739,29 @@ Result: no mode changed frames (900/900), drops, late/missed frames, audio under
 video p99 beyond noise. The GUI4b recording mode costs about 1 percentage point over a 1 s
 stream and 0.3 points over the plain 4 Hz stream; the cheap snapshot cut the scheduler
 suspension 47×. Kept as the recording mode.
+
+### GUI5: panel polling vs always-on task stream (board #2X, 0.5.0.2, 2026-12-03)
+
+Same method as above, `0.5.0.2` (`5a67a94`). Conditions differ from the GUI4b run: the board was on
+Wi-Fi (14 tasks instead of 7) and the fan screen kept animating, so "idle" is about 37 % busy.
+
+| Mode | CPU busy, idle board | CPU busy, A/V play | Snapshot suspend mean (max) | video p99 |
+|---|---:|---:|---:|---:|
+| `SYS LOG 1000` | 36.5 % | 32.0 % | | 25.84 ms |
+| `SYS LOG 250` | 36.9 % | 32.8 % | | 25.90 ms |
+| `SYS LOG 250 tasks` | 37.7 % | 33.3 % | 70 µs (80), play 81 µs (93) | 25.86 ms |
+| `SYS LOG 250 tasks=scan` | 39.1 % | 35.1 % | 3,776 µs (4,142), play 4,397 µs (4,570) | **28.67 ms** |
+| `SYS CPU` 4 Hz (GUI4) | 40.1 % | n/a | | |
+| **Old panel:** `SYS LOG 500` + `SYS CPU` 1 Hz + `FAN STATUS` 4 Hz | 37.6 % | n/a (console blocked) | | |
+| **GUI5 panel:** `SYS LOG 500 tasks` | **37.1 %** | 32.5 % | 71 µs (81), play 81 µs (99) | 25.96 ms |
+
+All play runs: 900/900 frames, `over50`, `late` and underruns 0.
+
+- The GUI5 panel costs the board less than the polling it replaced (−0.4 points idle). It replaces a
+  3.8 ms scheduler suspension every second (the `SYS CPU` stack scan) with 71 µs twice a second, and it
+  works during plays.
+- With Wi-Fi up, the stack-scanning snapshot takes 3.8–4.6 ms. At 4 Hz during video it raises video p99
+  by about 2.8 ms (28.67 vs 25.86 ms). This is the measurement changing the picture, which the cheap
+  snapshot avoids.
+- The snapshot cost scales with the task count: 28 → 70 µs (cheap) and 1.1 → 3.8 ms (scan) going from 7
+  to 14 tasks.
