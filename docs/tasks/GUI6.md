@@ -15,10 +15,17 @@ These are the remaining items from the 2026-12-03 panel review that the owner ac
    - Pack uploads (`POST /pack`) the same way.
    - Fallback when the stream has no `http_bytes` (old image): today's PC-side progress, with a tooltip saying the figure is the PC's.
    - Test with a replay board whose HTTP side accepts the whole upload at once, as on the owner's PC, while its stream `http_bytes` grows at the capped rate: progress must follow the stream.
-2. **Display card: smoothness.** Add a tile (or extend the Dropped frames tile, whichever fits 1366×768 better) with:
-   - **frame time p99** for the current play, from `video_p99_us`;
-   - **late frames**, from the `late` delta;
-   - **audio buffer** low-water mark, from `min_ring` as a share of the ring, next to Audio OK. Read `AUDIO_I2S_RING` and how the build reports it. If the ring size isn't on `BENCH INFO`, add it to `BENCH INFO` (`audio_ring=<n>`), which is a one-line firmware change.
+2. **Display card: smoothness, and an Audio tile that says something.** Owner, 2026-12-03, looking at GUI5 on the board: "I don't see the fps p99 etc, and the audio-OK box doesn't tell anything".
+   - **Frame timing tile** (replaces or extends Dropped frames, whichever fits 1280×720 better):
+     - **frame time p99** for the current play, from `video_p99_us`, in ms, with the 33.3 ms frame budget as context (for example `p99 25.7 ms of 33.3`);
+     - **late frames** from the `late` delta, and dropped as today.
+
+     Between plays, show the last play's values, marked as such ("last play").
+   - **Audio tile** (replaces "Audio OK / Idle"):
+     - **state:** `Playing 44.1 kHz stereo` while `i2s_running`, from the clip's audio entry in `ASSET LIST` (`44100x2`), or `Idle`;
+     - **underruns** this play (`underruns` delta), red when above 0;
+     - **buffer low-water mark:** `min_ring` as a share of the ring (for example `buffer min 3/4`, or a small bar), so the audience sees how close the audio came to running dry. Read `AUDIO_I2S_RING` and how the build reports it. If the ring size isn't on `BENCH INFO`, add it there (`audio_ring=<n>`), which is a one-line firmware change.
+   - Keep the Display card readable at 1280×720, 1366×768 and 1920×1080. Codex cannot render Qt. Describe the intended layout in your report, and the reviewer runs a visual pass.
 
    The percentiles on the stream count since the last `SYS RESET`, and today only highlights reset. **Send `SYS RESET` before every play** (the plain Video button too), with the `counters_reset` event in the CSV as for highlights, so "this play" is what the tile shows. Between plays the tile shows the last play's values, marked as such.
 3. **Firmware update card: result facts.** After a verify or install, in the card's empty space, one line built from the result, the transfer and the stream:
