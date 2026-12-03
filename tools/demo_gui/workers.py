@@ -18,8 +18,8 @@ import wifi
 from pathlib import Path
 
 from .protocol import (Console, CpuWindow, Rejected, TaskStream, Telemetry, ThreadRanks, clip_info,
-                       counter_delta, cpu_tasks, cpu_totals, demos, fan_status, has_spi_counters,
-                       running_slot, wifi_address, wifi_status)
+                       TransferProgress, U32_MASK, counter_delta, cpu_tasks, cpu_totals, demos,
+                       fan_status, has_spi_counters, http_counter, running_slot, wifi_address, wifi_status)
 from .recorder import BOARD_COUNTERS, Recorder, stream_values
 from .session import SessionLog
 from .settings import file_path
@@ -33,6 +33,31 @@ CPU_POLL_SECONDS = 1
 LOG_MS, RECORD_LOG_MS = 500, 250
 # POST /asset/stop is dropped if the board has not started the play yet, so ask again for a while.
 STOP_TRIES, STOP_RETRY_SECONDS = 12, 0.25
+
+
+def update_facts(result, size, elapsed, cpu, drops, install):
+    if not size and not result.get('bytes'):
+        return ''
+    parts = []
+    if size:
+        parts.append(f'{size / 1e6:.2f} MB' if size >= 1_000_000 else f'{size / 1000:.0f} KB')
+    total_ms = result.get('ms_total')
+    if type(total_ms) in (int, float) and total_ms > 0:
+        elapsed = total_ms / 1000
+    parts.append(f'{elapsed:.1f} s')
+    rate = result.get('kb_s')
+    if type(rate) in (int, float):
+        parts.append(f'{rate:.0f} KB/s avg')
+    if cpu is not None:
+        parts.append(f'{cpu:.0f}% CPU')
+    if drops is not None:
+        parts.append(f'{drops} dropped')
+    if install:
+        for key, scale, label in (('ms_start', 1, 'erase/start'), ('max_write_us', 1000, 'max write')):
+            value = result.get(key)
+            if type(value) in (int, float):
+                parts.append(f'{label} {value / scale:g} ms')
+    return ' · '.join(parts)
 
 
 class Cancel:
@@ -70,6 +95,7 @@ class Http:
         return siv_push.control(ip, action)
 
     def pack(self, ip, path, progress):
+        progress(0, path.stat().st_size)
         return packpush.push(ip, path, progress=progress)
 
     def stop(self, ip):
@@ -87,6 +113,7 @@ class Http:
     def update(self, ip, update, rate, progress, install, cancel):
         if cancel.event.is_set():
             raise InterruptedError
+        progress(0, self.bytes_for(update))
         return siv_push.push(ip, file_path(update.path), rate, progress, install=install,
                              socket_context=cancel.watching)
 
@@ -113,6 +140,29 @@ class NetworkWorker(Thread):
                 future.set_exception(error)
 
 
+class Upload:
+    """The HTTP thread publishes PC bytes. The board thread owns dashboard and CSV progress."""
+
+    def __init__(self, kind, board, baseline):
+        self.kind = kind
+        self.board, self.baseline = board, baseline
+        self.began = self.pc_at = time.monotonic()
+        self.pc = (0, 0, self.began)
+        self.lock = Lock()
+        self.received = self.shown = 0
+        self.cpu_sum = self.cpu_seconds = 0.0
+        self.drops = None
+        self.future = None
+
+    def from_pc(self, sent, total):
+        with self.lock:
+            self.pc = (sent, total, time.monotonic())
+
+    def pc_progress(self):
+        with self.lock:
+            return self.pc
+
+
 class BoardWorker(Thread):
     def __init__(self, settings, emit, replay=None):
         super().__init__(name='demo-board', daemon=True)
@@ -132,6 +182,8 @@ class BoardWorker(Thread):
         self.cancel = None
         self.console = None
         self.telemetry = Telemetry()
+        self.http_reported = None
+        self.upload = None
         self.ip = ''
         self.info = {}
         self.ota = {}
@@ -154,6 +206,7 @@ class BoardWorker(Thread):
         self.noaudio = True
         self.playing = False
         self.play_sample = None
+        self.play_stats = None
         self.resume_needed = False
         self.next_fan = self.next_cpu = self.next_wifi = 0
         self.cpu_window = CpuWindow()
@@ -272,6 +325,7 @@ class BoardWorker(Thread):
         self.quit.set()
 
     def tick(self):
+        self.poll_upload()
         if self.record_stop_requested.is_set():
             self.record_stop_requested.clear()
             self.stop_recording()
@@ -339,6 +393,11 @@ class BoardWorker(Thread):
             return
         previous = self.telemetry.previous
         sample = self.telemetry.feed(value)
+        count = http_counter(value)
+        self.http_reported = count is not None
+        if self.upload:
+            self.sample_upload(count, sample)
+        self.emit('receive_rate', (sample.http_kb_s if sample else None, self.http_reported))
         if self.tasklog or self.recorder.active:
             rpm, duty = value.get('fan_rpm'), value.get('fan_duty')
             if type(rpm) is int and type(duty) is int:
@@ -353,6 +412,16 @@ class BoardWorker(Thread):
         if sample is None:
             return
         self.emit('metrics', (sample, self.playing))
+        if self.playing:
+            stats = self.play_stats
+            stats['p99_us'] = value.get('video_p99_us') or stats['p99_us']
+            stats['late'] += counter_delta(previous, value, 'late') or 0
+            stats['dropped'] += sample.dropped
+            stats['underruns'] += sample.underruns
+            stats['audio'] = sample.audio
+            if sample.audio or stats['min_ring'] is not None:
+                stats['min_ring'] = value.get('min_ring', stats['min_ring'])
+            self.emit('play_stats', dict(stats))
         if self.play_sample:
             self.play_sample(sample)
 
@@ -398,12 +467,19 @@ class BoardWorker(Thread):
         while True:
             self.tick()
             if self.console is not None:
-                self.console.read()
+                try:
+                    self.console.read()
+                except OSError:
+                    if self.upload and self.upload.future is future and self.cancel:
+                        self.cancel.stop()
+                    raise
             try:
                 return future.result(timeout=0.04)
             except FutureTimeout:
                 if future.done():
                     return future.result()
+            finally:
+                self.poll_upload()
 
     def refresh_status(self):
         self.ota = {}
@@ -425,6 +501,7 @@ class BoardWorker(Thread):
         self.info, self.ota, self.version, self.ip = {}, {}, '', ''
         self.ota_mode, self.flash_mb = '', 0
         self.telemetry.reset()
+        self.http_reported = None
         self.task_stream.reset()
         self.tasklog = None
         self.task_sample = self.task_load = None
@@ -468,6 +545,10 @@ class BoardWorker(Thread):
             # Some product builds omit Wi-Fi.
             self.ip = ''
         self.refresh_status()
+        # Seed the counter before the first upload, even when the user acts as soon as Wi-Fi comes up.
+        until = time.monotonic() + 2 * LOG_MS / 1000
+        while self.product and self.http_reported is None and time.monotonic() < until and not self.quit.is_set():
+            self.console.read()
         self.next_wifi = time.monotonic() + WIFI_POLL_SECONDS
         if self.pending_reboot:
             self.finish_reboot()
@@ -613,6 +694,9 @@ class BoardWorker(Thread):
             self.set_log_period(recording=False)
 
     def dispatch(self, action, value, source):
+        # A failed UART connection can leave the previous HTTP request finishing during reconnect.
+        if self.upload and action in ('highlight', 'video', 'verify', 'install'):
+            raise Rejected('The previous upload is still finishing.')
         if action == 'record_start':
             try:
                 self.start_recording()
@@ -654,63 +738,100 @@ class BoardWorker(Thread):
     def ensure_clip(self, source, clip, audio):
         if source == 'flash':
             self.command('ASSET SRC flash', 'ASSET OK')
-            duration, has_audio = self.list_clip(clip)
+            duration, audio_format = self.list_clip(clip)
             if not duration:
                 raise Rejected(f'This firmware has no flash clip {clip}. Install 0.5.0.0 or later with that clip built in.')
-            if audio and not has_audio:
+            if audio and not audio_format:
                 raise Rejected(f'Flash clip {clip} has no audio track. Install firmware with {clip}_audio built in.')
-            return duration
+            return duration, audio_format
         try:
             self.command('ASSET SRC psram', 'ASSET OK')
         except Rejected:
             # Selecting flash leaves the uploaded pack intact. A rejected selection means it is unavailable.
             pass
         else:
-            duration, has_audio = self.list_clip(clip)
-            if duration and (not audio or has_audio):
-                return duration
+            duration, audio_format = self.list_clip(clip)
+            if duration and (not audio or audio_format):
+                return duration, audio_format
         if not self.ip:
             raise Rejected('Connect Wi-Fi to load the demo clip.')
         self.emit('status', 'Loading the demo clip…')
         try:
-            self.wait(self.network.submit(self.http.pack, self.ip, file_path(self.settings.pack),
-                                          self.meter('pack')))
+            self.wait(self.start_upload('pack', self.http.pack, self.ip, file_path(self.settings.pack)))
         except (OSError, ValueError, RuntimeError, HTTPException):
             raise Rejected('Could not load the demo clip. Check the configured pack and Wi-Fi.') from None
         self.command('ASSET SRC psram', 'ASSET OK')
-        duration, has_audio = self.list_clip(clip)
-        if not duration or (audio and not has_audio):
+        duration, audio_format = self.list_clip(clip)
+        if not duration or (audio and not audio_format):
             raise Rejected('The demo pack is missing the clip or its audio track.')
-        return duration
+        return duration, audio_format
 
     def start_update(self, update, install=False):
-        return self.network.submit(self.transfer, self.ip, update, install, self.cancel)
-
-    def meter(self, event):
-        """Progress callback for one transfer: emits `event` with (sent, total, KB/s) about every 0.25 s and
-        adds the bytes to the session total shown on the Network card."""
-        began = last = time.monotonic()
-        last_sent = counted = 0
-
-        def progress(sent, total):
-            nonlocal last, last_sent, counted
-            self.net['session_bytes'] += sent - counted
-            counted = sent
-            now = time.monotonic()
-            elapsed = now - last
-            if elapsed >= 0.25 or sent == total:
-                rate = (sent - last_sent) / max(elapsed, 0.001) / 1000
-                if elapsed < 0.25:
-                    rate = sent / max(now - began, 0.001) / 1000
-                self.emit(event, (sent, total, rate))
-                self.emit_net()
-                last, last_sent = now, sent
-
-        return progress
-
-    def transfer(self, ip, update, install, cancel):
         self.emit('update_start', install)
-        progress = self.meter('progress')
+        return self.start_upload('install' if install else 'verify', self.transfer,
+                                 self.ip, update, install, self.cancel)
+
+    def start_upload(self, kind, call, *args):
+        board = bool(self.http_reported)
+        upload = self.upload = Upload(kind, board, http_counter(self.telemetry.previous))
+        upload.future = self.network.submit(call, *args, upload.from_pc)
+        return upload.future
+
+    def publish_upload(self, sent, total, rate, pc_sent):
+        upload = self.upload
+        sent = min(sent, total)
+        event = 'pack' if upload.kind == 'pack' else 'progress'
+        self.emit(event, TransferProgress(sent, total, rate, pc_sent, bool(upload.board)))
+        if sent != upload.shown:
+            self.emit_net(session_bytes=self.net['session_bytes'] + sent - upload.shown)
+            upload.shown = sent
+
+    def sample_upload(self, count, sample):
+        upload = self.upload
+        if upload.board and count is not None:
+            if sample and upload.baseline is not None:
+                upload.received += (count - upload.baseline) & U32_MASK
+            upload.baseline = count
+            pc_sent, total, _ = upload.pc_progress()
+            if total and sample and sample.http_kb_s is not None:
+                self.publish_upload(upload.received, total, sample.http_kb_s, pc_sent)
+        if self.task_load:
+            groups, _, ms = self.task_load
+            upload.cpu_sum += (groups['Wi-Fi'] + groups['Update']) * (ms / 1000)
+            upload.cpu_seconds += ms / 1000
+        if self.playing and sample:
+            upload.drops = (upload.drops or 0) + sample.dropped
+
+    def poll_upload(self):
+        upload = self.upload
+        if upload is None:
+            return
+        pc_sent, total, at = upload.pc_progress()
+        if upload.board is False and total and pc_sent != upload.shown:
+            if at - upload.pc_at >= 0.25 or pc_sent == total or upload.future.done():
+                rate = (pc_sent - upload.shown) / (max(at - upload.pc_at, 0.001) * 1000)
+                self.publish_upload(pc_sent, total, rate, pc_sent)
+                upload.pc_at = at
+        if not upload.future.done():
+            return
+        kind = upload.kind
+        if upload.future.exception() is None:
+            reply = upload.future.result()
+            result = reply[0] if kind == 'pack' else reply
+        else:
+            result = {}
+        if result.get('ok') and total and upload.shown < total:
+            # A successful reply acknowledges the full body between stream samples.
+            self.emit_net(session_bytes=self.net['session_bytes'] + total - upload.shown)
+        self.emit('transfer_done', (result.get('kb_s'), kind == 'pack' and bool(result.get('ok'))))
+        if kind != 'pack':
+            cpu = upload.cpu_sum / upload.cpu_seconds if upload.cpu_seconds else None
+            self.emit('update_facts', update_facts(result, total, time.monotonic() - upload.began,
+                                                cpu, upload.drops, kind == 'install'))
+            self.emit('result', result)
+        self.upload = None
+
+    def transfer(self, ip, update, install, cancel, progress):
         self.ota_notice = None
         self.ota_notice_seen.clear()
         try:
@@ -725,7 +846,6 @@ class BoardWorker(Thread):
                 result = {'ok': False, 'reason': 'transfer_failed'}
         if cancel.event.is_set() and not result.get('ok'):
             result = {'ok': False, 'reason': 'cancelled'}
-        self.emit('result', result)
         return result
 
     def play(self, highlight, source):
@@ -759,7 +879,8 @@ class BoardWorker(Thread):
 
         try:
             self.tick()
-            seconds_per_loop = self.ensure_clip(source, clip, highlight is True if from_flash else is_highlight)
+            needs_audio = highlight is True if from_flash else is_highlight
+            seconds_per_loop, audio_format = self.ensure_clip(source, clip, needs_audio)
             loops = self.settings.loops if is_highlight else 1
             if is_highlight and not self.replay:
                 try:
@@ -774,15 +895,18 @@ class BoardWorker(Thread):
             if self.stop_requested.is_set():
                 self.emit('status', 'Highlight stopped.' if is_highlight else 'Video stopped.')
                 return
-            if is_highlight:
-                self.command('SYS RESET', 'SYS RESET OK')
-                self.telemetry.reset(zero=True, extra_counters=BOARD_COUNTERS)
-                self.recorder.event('counters_reset')
-                self.set_log_period()
+            self.command('SYS RESET', 'SYS RESET OK')
+            self.telemetry.reset(zero=True, extra_counters=BOARD_COUNTERS)
+            self.recorder.event('counters_reset')
+            self.set_log_period()
             paused = True
             self.resume_needed = True
             self.command('LV PAUSE')
             self.playing, self.play_sample = True, advance
+            self.play_stats = dict(playing=True, audio=False, p99_us=None, late=0, dropped=0, underruns=0,
+                                   min_ring=None, ring=self.info.get('audio_ring'),
+                                   audio_format=audio_format if highlight is not False else None)
+            self.emit('play_stats', dict(self.play_stats))
             self.session.source = source
             self.emit('play', (True, highlight))
             self.emit('status', 'Playing video from flash…' if from_flash else 'Playing video…')
@@ -801,6 +925,7 @@ class BoardWorker(Thread):
             waiting_for_play = False
             self.play_sample = None
             self.playing = False
+            self.finish_play_stats()
             self.command('LV RESUME')
             paused = self.resume_needed = False
             self.emit('play', (False, highlight))
@@ -850,6 +975,7 @@ class BoardWorker(Thread):
         finally:
             self.play_sample = None
             self.playing = False
+            self.finish_play_stats()
             try:
                 if paused and not waiting_for_play:
                     self.command('LV RESUME')
@@ -860,6 +986,11 @@ class BoardWorker(Thread):
                 if pending and not pending.done():
                     cancel.stop()
                     self.wait(pending)
+
+    def finish_play_stats(self):
+        if self.play_stats and self.play_stats['playing']:
+            self.play_stats.update(playing=False, audio=False)
+            self.emit('play_stats', dict(self.play_stats))
 
     def reboot(self, action):
         first_slot = running_slot(self.ota).get('slot')

@@ -26,7 +26,8 @@ TELEMETRY = ('telemetry_susp_us', 'telemetry_susp_max_us')
 SPI_INTERVAL = ('spi_kb_s', 'spi_busy_pct')
 FAN = ('fan_rpm_raw', 'fan_rpm', 'fan_duty_pct', 'fan_age_ms')
 WIFI = ('wifi_state', 'wifi_ssid', 'wifi_rssi_dbm', 'wifi_channel', 'wifi_link_uptime_ms', 'wifi_age_ms')
-XFER = ('xfer_kind', 'xfer_sent_bytes', 'xfer_total_bytes', 'xfer_kb_s', 'xfer_last_kb_s', 'session_bytes',
+XFER = ('xfer_kind', 'xfer_sent_bytes', 'xfer_pc_sent_bytes', 'xfer_total_bytes', 'xfer_kb_s',
+        'xfer_last_kb_s', 'session_bytes',
         'ota_mode', 'ota_running_slot', 'ota_trial', 'fw_version', 'ota_state')
 TASK_PREFIX, TASK_SUFFIX = 'cpu_task_', '_pct'
 METADATA = ('panel', 'started', 'firmware', 'bench_info', 'clip', 'update_file',
@@ -63,8 +64,7 @@ def stream_values(row, previous, sample):
     if sample is not None:
         for key in BOARD_COUNTERS:
             values['board_' + key] = counter_delta(previous, row, key)
-        if values['board_http_bytes'] is not None:
-            values['http_kb_s'] = values['board_http_bytes'] / (sample.seconds * 1000)
+        values.update(board_http_bytes=sample.http_bytes, http_kb_s=sample.http_kb_s)
         values.update((key, getattr(sample, key)) for key in SPI_INTERVAL)
     return values
 

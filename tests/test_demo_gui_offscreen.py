@@ -26,7 +26,7 @@ except ModuleNotFoundError as error:
 from tempfile import TemporaryDirectory
 
 import siv_pack
-from demo_gui.protocol import Sample
+from demo_gui.protocol import Sample, TransferProgress
 from demo_gui.replay import Replay
 from demo_gui.settings import DEFAULT_PATH, ROOT, Settings, Update, load
 from demo_gui.window import Window
@@ -68,6 +68,14 @@ class WindowTest(unittest.TestCase):
                     window.receive('summary', 'Flash · 150 KB/s · 30.0 fps · 0 dropped · audio OK')
                     window.receive('fan', (2450, 50))
                     window.show_result({'ok': True, 'kb_s': 150})
+                    window.receive('play_stats', dict(playing=True, audio=True, p99_us=25700, late=1, dropped=0,
+                                                      underruns=1, min_ring=3, ring=4, audio_format=(44100, 2)))
+                    window.receive('receive_rate', (230, True))
+                    window.receive('transfer_done', (227, False))
+                    facts = '4.77 MB · 21.0 s · 227 KB/s avg · 18% CPU · 0 dropped'
+                    if installs:
+                        facts += ' · erase/start 220 ms · max write 4.6 ms'
+                    window.receive('update_facts', facts)
                     window.refresh()
                     self.app.processEvents()
                     self.app.processEvents()
@@ -109,6 +117,12 @@ class WindowTest(unittest.TestCase):
                                      'Install enabled' if installs else 'Verify only')
                     self.assertTrue(window.profile.isVisible())
                     self.assertTrue(window.link.isVisible() and window.reconnect.isEnabled())
+                    self.assertEqual(window.p99.text(), 'p99 25.7 ms of 33.3')
+                    self.assertEqual(window.frame_counts.text(), 'late 1 · dropped 0')
+                    self.assertEqual(window.audio_state.text(), 'Playing 44.1 kHz stereo')
+                    self.assertIn('color:', window.underruns.styleSheet())
+                    self.assertEqual(window.buffer_min.text(), 'buffer min 3/4')
+                    self.assertEqual(window.update_facts.text(), facts)
                     for widget in window.findChildren(QWidget):
                         if widget.isVisible() and isinstance(widget, (QLabel, QPushButton, QComboBox)):
                             parent = widget.parentWidget()
@@ -160,16 +174,44 @@ class WindowTest(unittest.TestCase):
         self.assertEqual((window.link.text.text(), window.wifi.text.text()), ('Connecting…', 'Wi-Fi connecting…'))
         window.receive('net', net)
         self.assertTrue(window.av.isEnabled() and window.verify.isEnabled())
-        # Throughput: live while sending, labelled once the transfer is done.
-        window.receive('progress', (45000, 150000, 148.0))
-        self.assertEqual((window.speed.value.text(), window.speed.detail.text()), ('148 KB/s', 'live'))
-        window.receive('progress', (150000, 150000, 150.0))
-        self.assertEqual(window.speed.detail.text(), 'last transfer')
+        window.receive('progress', TransferProgress(45000, 150000, 148.0, 150000, True))
+        self.assertEqual(window.progress.value(), 300)
+        self.assertEqual(window.update_message.text(), '30% · 148 KB/s · ETA 1 s')
+        window.receive('receive_rate', (148.0, True))
+        self.assertEqual(window.speed.value.text(), '148 KB/s')
+        window.receive('progress', TransferProgress(150000, 150000, 150.0, 150000, True))
+        self.assertEqual(window.update_message.text(), 'Waiting for board verdict…')
+        window.receive('transfer_done', (150, False))
+        window.receive('receive_rate', (0, True))
+        self.assertEqual((window.speed.value.text(), window.speed.detail.text()), ('0 KB/s', 'last transfer 150 KB/s'))
+        self.assertEqual([values[0] for _, values in window.speed.chart.samples], [148, 0])
+        window.receive('receive_rate', (None, False))
+        window.receive('progress', TransferProgress(45000, 150000, 148.0, 45000, False))
+        self.assertIn('PC', window.update_message.toolTip())
+        window.receive('receive_rate', (None, False))
+        self.assertEqual(window.speed.value.text(), '148 KB/s')
         # The board disappears: the card goes offline but keeps the session total.
         window.receive('connection', dict(board=False, ip='', product=False, version='', ota={}, noaudio=True,
                                           demos=(), ota_mode='', flash_mb=0))
         self.assertEqual((window.link.text.text(), window.sent.text(), window.reconnect.isEnabled()),
                          ('Offline', '4.3 MB', False))
+        window.close()
+
+    def test_console_stream_is_opt_in_rate_limited_and_copy_matches_view(self):
+        window = Window(Settings(), DEFAULT_PATH, start=False)
+        window.receive('log', 'SYS LOG OK')
+        window.receive('stream_line', 'SYS t=500')
+        self.assertEqual(window.raw.toPlainText(), 'SYS LOG OK')
+        window.show_stream.setChecked(True)
+        with patch('demo_gui.window.time.monotonic', side_effect=[10, 10.5, 11]):
+            for t in (1000, 1500, 2000):
+                window.receive('stream_line', f'SYS t={t}')
+        self.assertEqual(window.raw.toPlainText(), 'SYS LOG OK\nSYS t=1000\nSYS t=2000')
+        copy = next(button for button in window.engineering.findChildren(QPushButton) if button.text() == 'Copy log')
+        copy.click()
+        self.assertEqual(self.app.clipboard().text(), window.raw.toPlainText())
+        window.show_stream.setChecked(False)
+        self.assertEqual(window.raw.toPlainText(), 'SYS LOG OK')
         window.close()
 
     def test_fan_chart_plots_the_median_of_three(self):

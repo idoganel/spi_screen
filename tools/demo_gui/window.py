@@ -12,7 +12,7 @@ import time
 from PySide6.QtCore import (QEvent, QPointF, QRectF, QObject, QSignalBlocker, Qt, QTimer, QUrl, Signal, Slot)
 from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontMetricsF, QKeySequence, QLinearGradient, QPainter,
                            QPainterPath, QPen, QShortcut)
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QDialogButtonBox,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
     QSizePolicy, QSlider, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -75,6 +75,7 @@ QFrame[badge="true"] { background: transparent; border: 1px solid #7a6540; borde
 QLabel[muted="true"] { color: $muted; }
 QLabel[caption="true"] { color: $muted; font-size: $p14; }
 QLabel[hint="true"] { color: #8ea3b3; font-size: $p13; }
+QLabel[tilesub="true"] { color: #b4c6d3; font-size: $p14; }
 QLabel[title="true"] { font-size: $p30; font-weight: 700; }
 QLabel[section="true"] { color: $muted; font-size: $p13; font-weight: 700; }
 QLabel[subtitle="true"] { color: #6f8497; font-size: $p13; }
@@ -97,8 +98,8 @@ QPushButton[primary="true"]:enabled { background: $teal; color: #0b1620; border:
 QPushButton[primary="true"]:enabled:hover { background: #72eadc; border-color: #72eadc; }
 QPushButton[primary="true"]:enabled:pressed { background: #3fc3b2; }
 QPushButton[primary="true"]:disabled { background: #17333a; color: #6fa59f; border: 1px solid #25494f; }
-QPushButton[hero="true"] { font-size: $p20; padding: $p6 $p26; min-height: $p40; border-radius: $p10; }
-QPushButton[stop="true"] { font-size: $p16; padding: $p6 $p22; min-height: $p40; border-radius: $p10; }
+QPushButton[hero="true"] { font-size: $p20; padding: $p5 $p22; min-height: $p32; border-radius: $p10; }
+QPushButton[stop="true"] { font-size: $p16; padding: $p5 $p20; min-height: $p32; border-radius: $p10; }
 QPushButton[stop="true"]:enabled { color: #ffb3b7; border: 1px solid #b45860; }
 QPushButton[record="true"]:checked { color: #ffb3b7; border: 1px solid #b45860; }
 QPushButton:focus, QComboBox:focus, QLineEdit:focus { border: 2px solid $teal; }
@@ -168,8 +169,8 @@ def panel(title, subtitle=None):
     frame = QFrame()
     frame.setProperty('panel', True)
     layout = QVBoxLayout(frame)
-    layout.setContentsMargins(16, 10, 16, 12)
-    layout.setSpacing(6)
+    layout.setContentsMargins(16, 8, 16, 10)
+    layout.setSpacing(5)
     head = QHBoxLayout()
     head.setSpacing(10)
     head.addWidget(label(title.upper(), 'section'))
@@ -189,12 +190,30 @@ def meter():
     return bar
 
 
+def play_tile(title):
+    """A small card on the Display card: caption, one big reading (a RichLabel), then detail lines the caller adds."""
+    frame = QFrame()
+    frame.setProperty('tile', True)
+    layout = QVBoxLayout(frame)
+    layout.setContentsMargins(10, 4, 10, 5)
+    layout.setSpacing(0)
+    caption, reading = label(title, 'hint'), RichLabel()
+    # Letters with descenders ('Playing') need more line height than the digits-only big numbers.
+    reading.tight, reading.line = True, 1.3
+    layout.addWidget(caption)
+    layout.addWidget(reading)
+    return frame, caption, reading
+
+
 # kind: (pixels at 1280x720, weight, colour)
 RICH = {
     'big': (46, 600, TEXT), 'unit': (20, 500, '#8ea3b3'),
     'med': (28, 600, TEXT), 'medunit': (15, 500, '#8ea3b3'),
-    'num': (30, 700, TEXT), 'numunit': (17, 500, MUTED), 'sep': (17, 400, '#6f8497'),
+    'num': (28, 700, TEXT), 'numunit': (16, 500, MUTED), 'sep': (16, 400, '#6f8497'),
     'hint': (16, 400, '#7f93a3'),
+    # The Display card's smoothness and audio readings: the number is what a viewer reads from across the room.
+    'tnum': (26, 700, TEXT), 'tunit': (16, 500, MUTED),
+    'facts': (13, 400, MUTED), 'factsep': (13, 400, '#6f8497'),
 }
 
 
@@ -204,7 +223,7 @@ class RichLabel(QLabel):
     def __init__(self):
         super().__init__()
         self.setTextFormat(Qt.TextFormat.RichText)
-        self.parts, self.plain, self.scale, self.tight = [], '', 1.0, False
+        self.parts, self.plain, self.scale, self.tight, self.line = [], '', 1.0, False, 1.12
 
     def set_parts(self, parts, plain=None):
         self.parts = [part if len(part) == 3 else (*part, None) for part in parts]
@@ -220,7 +239,7 @@ class RichLabel(QLabel):
         super().setText(''.join(spans))
         if self.tight and self.parts:
             # Digits need less line height than the font reserves; the saved pixels go to the chart.
-            self.setFixedHeight(round(max(RICH[kind][0] for _, kind, _ in self.parts) * self.scale * 1.12))
+            self.setFixedHeight(round(max(RICH[kind][0] for _, kind, _ in self.parts) * self.scale * self.line))
 
     def text(self):
         return self.plain
@@ -240,7 +259,7 @@ class Summary(RichLabel):
         parts = []
         for index, item in enumerate(filter(None, (piece.strip() for piece in text.split(' · ')))):
             if index:
-                parts.append(('  ·  ', 'sep'))
+                parts.append((' · ', 'sep'))
             first, _, rest = item.partition(' ')
             if re.fullmatch(r'[\d.,]+', first):
                 parts += [(first, 'num'), (' ' + rest if rest else '', 'numunit')]
@@ -375,12 +394,12 @@ class Stepper(QWidget):
         self.names = names
         self.states = ['pending'] * len(names)
         self.unit = 1.0
-        self.setMinimumHeight(50)
+        self.setMinimumHeight(42)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def set_scale(self, scale):
         self.unit = scale
-        self.setFixedHeight(round(50 * scale))
+        self.setFixedHeight(round(42 * scale))
         self.update()
 
     def set_states(self, states):
@@ -398,7 +417,7 @@ class Stepper(QWidget):
         unit, count = self.unit, len(self.names)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        radius, cy = 10 * unit, 12 * unit
+        radius, cy = 10 * unit, 10.5 * unit
         # A short strip would stretch its steps across the card, so cap the cell and centre the group.
         width = min(self.width() / count, 190 * unit)
         left = (self.width() - width * count) / 2
@@ -440,7 +459,7 @@ class Stepper(QWidget):
             font.setBold(state in ('current', 'error'))
             p.setFont(font)
             p.setPen(QColor({'done': TEXT, 'current': TEAL, 'error': RED}.get(state, '#7f93a3')))
-            p.drawText(QRectF(cx - width / 2, cy + radius + 6 * unit, width, 22 * unit),
+            p.drawText(QRectF(cx - width / 2, cy + radius + 3 * unit, width, 20 * unit),
                        Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, name)
 
 
@@ -526,11 +545,13 @@ class Pill(QFrame):
 
     COLORS = {'ok': TEAL, 'warn': AMBER, 'bad': RED, 'idle': DIM}
 
-    def __init__(self, text, state='idle'):
+    def __init__(self, text, state='idle', compact=False):
         super().__init__()
         self.setProperty('pill', True)
+        self.compact = compact
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 5, 14, 5)
+        # A compact pill sits in a card title row without making that row taller than the title.
+        layout.setContentsMargins(*((10, 2, 12, 2) if compact else (12, 5, 14, 5)))
         layout.setSpacing(8)
         self.dot, self.text = QLabel(), label(text, 'pilltext')
         layout.addWidget(self.dot)
@@ -546,9 +567,12 @@ class Pill(QFrame):
     def restyle(self):
         size = max(6, round(10 * self.scale))
         # The stylesheet radius is 16 px: a pill shorter than that would not round properly.
-        self.setMinimumHeight(round(34 * self.scale))
+        self.setMinimumHeight(round((26 if self.compact else 34) * self.scale))
         self.dot.setFixedSize(size, size)
         self.dot.setStyleSheet(f'background: {self.COLORS[self.state]}; border-radius: {size // 2}px;')
+        if self.compact:
+            # The theme's 16 px corner is more than half of a short pill and would square it off.
+            self.setStyleSheet(f'QFrame[pill="true"] {{ border-radius: {int(13 * self.scale)}px; }}')
 
 
 class Metric(QFrame):
@@ -700,8 +724,10 @@ class Window(QMainWindow):
         self.connection = {}
         self.busy = self.closing = self.restarting = False
         self.playing = False
-        self.drops = self.gaps = 0
         self.spi_errors = self.play_spi_errors = 0
+        self.console_lines = deque(maxlen=2000)
+        self.last_stream_line = -float('inf')
+        self.receives_http_stats = False
         self.last_drag = -float('inf')
         self.stop_requested = False
         self.record_blocked = False
@@ -739,8 +765,8 @@ class Window(QMainWindow):
         main = QWidget()
         main.setMinimumSize(*self.MINIMUM)
         outer = QVBoxLayout(main)
-        outer.setContentsMargins(20, 10, 20, 8)
-        outer.setSpacing(10)
+        outer.setContentsMargins(20, 6, 20, 6)
+        outer.setSpacing(8)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -807,9 +833,9 @@ class Window(QMainWindow):
         cards = QHBoxLayout()
         cards.setSpacing(10)
         # Row 1 is what the board does (picture, display link, CPU); row 2 is what the presenter operates.
-        cards.addWidget(self.display_card(), 38)
-        cards.addWidget(self.link_card(), 26)
-        cards.addWidget(self.chip_card(), 36)
+        cards.addWidget(self.display_card(), 42)
+        cards.addWidget(self.link_card(), 24)
+        cards.addWidget(self.chip_card(), 34)
         outer.addLayout(cards, 10)
         lower = QHBoxLayout()
         lower.setSpacing(10)
@@ -833,16 +859,37 @@ class Window(QMainWindow):
 
     def display_card(self):
         card, layout = panel('Display')
+        # Two columns: the frame-rate number over its chart, and the two reading tiles stacked beside them.
+        # The tiles are the smoothness and audio answers, so they get real type size instead of a strip of fine print.
         top = QHBoxLayout()
         top.setSpacing(10)
-        self.fps = Metric('Frames per second', 36, embed_chart=False, step=15)
-        self.dropped = Metric('Dropped frames', big=False, tile=True)
-        self.audio = Metric('Audio', big=False, tile=True)
-        top.addWidget(self.fps, 1)
-        for metric in (self.dropped, self.audio):
-            top.addWidget(metric, 0, Qt.AlignmentFlag.AlignTop)
-        layout.addLayout(top)
-        layout.addWidget(self.fps.chart, 1)
+        self.fps = Metric('Frame rate', 36, embed_chart=False, step=15)
+        timing, self.timing_caption, self.p99 = play_tile('Frame timing')
+        self.frame_counts = label('—', 'tilesub')
+        timing.layout().addWidget(self.frame_counts)
+        audio, self.audio_caption, self.audio_state = play_tile('Audio')
+        audio_row = QHBoxLayout()
+        audio_row.setSpacing(10)
+        self.underruns = label('—', 'tilesub')
+        self.buffer_min = label('', 'tilesub')
+        self.buffer_min.setToolTip('Fewest audio blocks left in the buffer during playback, out of its size')
+        audio_row.addWidget(self.underruns)
+        audio_row.addStretch(1)
+        audio_row.addWidget(self.buffer_min)
+        audio.layout().addLayout(audio_row)
+        self.show_audio('Idle')
+        self.show_p99(None)
+        left = QVBoxLayout()
+        left.setSpacing(6)
+        left.addWidget(self.fps)
+        left.addWidget(self.fps.chart, 1)
+        right = QVBoxLayout()
+        right.setSpacing(6)
+        for tile in (timing, audio):
+            right.addWidget(tile, 1)
+        top.addLayout(left, 10)
+        top.addLayout(right, 11)
+        layout.addLayout(top, 1)
         actions = QHBoxLayout()
         self.fan_screen = button('Fan screen', lambda: self.request('fan_screen'))
         self.video = button('Video', lambda: self.request('video'))
@@ -968,7 +1015,7 @@ class Window(QMainWindow):
         # hidden: this card is a third of the screen wide and has no room for both.
         self.running = label('', 'muted')
         self.running.hide()
-        self.capability = Pill('', 'idle')
+        self.capability = Pill('', 'idle', compact=True)
         self.capability.hide()
         card.head.addWidget(self.running)
         card.head.addWidget(self.capability)
@@ -1005,6 +1052,11 @@ class Window(QMainWindow):
         self.update_message = label('Ready to verify', 'result')
         self.update_message.setWordWrap(True)
         layout.addWidget(self.update_message)
+        self.update_facts = RichLabel()
+        self.update_facts.setWordWrap(True)
+        self.update_facts.setToolTip('Average board receive rate and Wi-Fi + Update CPU during the transfer')
+        self.update_facts.hide()
+        layout.addWidget(self.update_facts)
         layout.addStretch(1)
         return card
 
@@ -1035,7 +1087,7 @@ class Window(QMainWindow):
         signal.addWidget(self.rssi, 1)
         rows = ((('Network', self.ssid), ('Signal', signal)),
                 (('IP address', self.ip), ('Channel', self.channel)),
-                (('Link up', self.link_up), ('Sent', self.sent)))
+                (('Link up', self.link_up), ('Received', self.sent)))
         for row, pair in enumerate(rows):
             for column, (caption, value) in enumerate(pair):
                 facts.addWidget(label(caption, 'caption'), row, 3 * column)
@@ -1047,7 +1099,7 @@ class Window(QMainWindow):
         facts.setColumnStretch(4, 4)
         facts.setColumnMinimumWidth(2, 14)
         layout.addLayout(facts)
-        self.speed = Metric('Upload speed', max(300, self.settings.rate * 1.2), big=False, inline=True)
+        self.speed = Metric('Board receive rate', max(300, self.settings.rate * 1.2), big=False, inline=True)
         self.speed.show_text('—', 'KB/s')
         # The card is at its minimum height on a 1280x720 screen; keep the chart readable there.
         self.speed.chart.setMinimumHeight(64)
@@ -1087,6 +1139,9 @@ class Window(QMainWindow):
         self.command.textChanged.connect(self.mask_command)
         commands.addWidget(self.command, 1)
         commands.addWidget(button('Send', self.send_raw))
+        self.show_stream = QCheckBox('Show stream')
+        self.show_stream.toggled.connect(self.toggle_stream)
+        commands.addWidget(self.show_stream)
         commands.addWidget(button('Copy log', lambda: QApplication.clipboard().setText(self.raw.toPlainText())))
         layout.addLayout(commands)
         return frame
@@ -1108,7 +1163,7 @@ class Window(QMainWindow):
         self.bars.set_scale(scale)
         self.steps.set_scale(scale)
         self.slider.setMinimumHeight(round(26 * scale))
-        self.progress.setFixedHeight(max(8, round(14 * scale)))
+        self.progress.setFixedHeight(max(8, round(12 * scale)))
         for bar, _ in (*self.groups.values(), *(row[1:] for row in self.thread_rows), self.other_threads):
             bar.setFixedHeight(max(6, round(8 * scale)))
         self.link_bar.setFixedHeight(max(8, round(14 * scale)))
@@ -1270,9 +1325,9 @@ class Window(QMainWindow):
         if not value:
             return
         if WIFI_CREDENTIAL_COMMAND.match(value):
-            self.raw.appendPlainText('Use the Wi-Fi credentials file to join a network.')
+            self.append_console('Use the Wi-Fi credentials file to join a network.')
         elif not value.isascii() or not value.isprintable():
-            self.raw.appendPlainText('Enter a single ASCII command.')
+            self.append_console('Enter a single ASCII command.')
         elif self.worker:
             self.worker.submit('raw', value)
 
@@ -1348,6 +1403,20 @@ class Window(QMainWindow):
         color = RED if failed else TEAL if ok else TEXT
         self.update_message.setStyleSheet(f'color: {color};')
 
+    def append_console(self, text, stream=False):
+        if stream:
+            now = time.monotonic()
+            if not self.show_stream.isChecked() or now - self.last_stream_line < 1:
+                return
+            self.last_stream_line = now
+        self.console_lines.append((text, stream))
+        self.raw.appendPlainText(text)
+
+    def toggle_stream(self, show):
+        if not show:
+            self.console_lines = deque((row for row in self.console_lines if not row[1]), maxlen=2000)
+            self.raw.setPlainText('\n'.join(text for text, _ in self.console_lines))
+
     @Slot(str, object)
     def receive(self, event, value):
         if event in ('connection', 'summary', 'net', 'result'):
@@ -1375,6 +1444,9 @@ class Window(QMainWindow):
                 self.spi_errors = self.play_spi_errors = 0
                 self.display_link.chart.samples.clear()
                 self.show_display_link(None)
+                self.speed.chart.samples.clear()
+                self.show_receive_rate(None, False)
+                self.speed.show_text('—', 'KB/s')
                 self.cpu_report.clear()
                 self.cpu_report.hide()
             spi_hz = value.get('spi_hz')
@@ -1385,6 +1457,10 @@ class Window(QMainWindow):
             self.show_net(value)
         elif event == 'metrics':
             self.show_metrics(*value)
+        elif event == 'play_stats':
+            self.show_play_stats(value)
+        elif event == 'receive_rate':
+            self.show_receive_rate(*value)
         elif event == 'display_link':
             self.show_display_link(value)
         elif event in ('fan', 'fan_stream'):
@@ -1405,7 +1481,7 @@ class Window(QMainWindow):
                 self.refresh_controls()
                 self.rpm_filter.clear()
                 if playing:
-                    self.drops = self.gaps = self.play_spi_errors = 0
+                    self.play_spi_errors = 0
                 self.show_fan_target(self.slider.value())
                 self.show_spi_errors()
         elif event == 'cpu':
@@ -1444,29 +1520,38 @@ class Window(QMainWindow):
         elif event == 'summary':
             self.summary.setText(value)
         elif event == 'log':
-            self.raw.appendPlainText(value)
+            self.append_console(value)
+        elif event == 'stream_line':
+            self.append_console(value, stream=True)
         elif event == 'bench':
             self.bench.setPlainText(value)
         elif event == 'pack':
-            sent, total, rate = value
             self.light(-1)
-            self.progress.setValue(round(1000 * sent / total))
-            self.set_message(f'Loading demo clip · {100 * sent / total:.0f}%')
-            self.show_speed(rate, sent == total)
+            self.show_upload(value, pack=True)
         elif event == 'update_start':
             self.light(0)
             self.progress.setValue(0)
-            self.speed.set('—', 0, unit='KB/s')
-            self.speed.detail.setText('')
+            self.update_message.setToolTip('')
+            self.progress.setToolTip('')
+            self.update_facts.hide()
             self.set_message('Starting installation…' if value else 'Starting verification…')
         elif event == 'progress':
-            sent, total, rate = value
-            self.light(1 if sent == total else 0)
-            self.progress.setValue(round(1000 * sent / total))
-            self.show_speed(rate, sent == total)
-            eta = round((total - sent) / (rate * 1000)) if rate else None
-            self.set_message('Waiting for board verdict…' if sent == total else
-                             f'{100 * sent / total:.0f}%' + (f' · ETA {eta} s' if eta is not None else ''))
+            self.light(1 if value.sent == value.total else 0)
+            self.show_upload(value)
+        elif event == 'transfer_done':
+            rate, pack_ok = value
+            self.update_message.setToolTip('')
+            self.progress.setToolTip('')
+            if rate is not None:
+                self.speed.detail.setText(f'last transfer {rate:,.0f} KB/s')
+            if not self.receives_http_stats:
+                self.speed.show_text('—', 'KB/s')
+            if pack_ok:
+                self.progress.setValue(1000)
+                self.set_message('Demo clip received', ok=True)
+        elif event == 'update_facts':
+            self.show_update_facts(value)
+            self.thread_fit.start()
         elif event == 'result':
             self.show_result(value)
         elif event == 'reboot':
@@ -1474,10 +1559,43 @@ class Window(QMainWindow):
                        complete=value == 'Accepted')
             self.set_message(value, ok=value == 'Accepted')
 
-    def show_speed(self, rate, done):
-        """Upload speed on the Network card: live during a transfer, then kept and labelled as the last one."""
-        self.speed.set(f'{rate:,.0f}', rate, unit='KB/s')
-        self.speed.detail.setText('last transfer' if done else 'live')
+    def show_update_facts(self, facts):
+        """The result line under the verdict. A fact never splits across lines: spaces inside one are
+        non-breaking and a slash gets a word joiner (Qt would break after it), so a long install line
+        wraps only at the dots between facts. text() stays the plain line."""
+        parts = []
+        for index, fact in enumerate(filter(None, (piece.strip() for piece in facts.split(' · ')))):
+            if index:
+                parts.append((' · ', 'factsep'))
+            parts.append((fact.replace(' ', '\u00a0').replace('/', '/\u2060'), 'facts'))
+        self.update_facts.set_parts(parts, facts)
+        self.update_facts.setVisible(bool(parts))
+
+    def show_receive_rate(self, rate, supported):
+        lost_counter = self.receives_http_stats and not supported
+        self.receives_http_stats = supported
+        self.speed.setToolTip('Board HTTP bytes per stream interval' if supported else
+                              'This image lacks the board count. Transfer progress comes from the PC send queue.')
+        if rate is not None:
+            self.speed.set(f'{rate:,.0f}', rate, unit='KB/s')
+        elif lost_counter:
+            self.speed.show_text('—', 'KB/s')
+
+    def show_upload(self, reading, pack=False):
+        sent, total, rate = reading.sent, reading.total, reading.kb_s
+        self.progress.setValue(min(999, round(1000 * sent / total)) if sent < total else 1000)
+        tip = '' if reading.board else 'Progress, rate and ETA use bytes queued by the PC.'
+        self.update_message.setToolTip(tip)
+        self.progress.setToolTip(tip)
+        if not reading.board:
+            self.speed.set(f'{rate:,.0f}', rate, unit='KB/s')
+        if sent == total:
+            self.set_message('Waiting for board verdict…')
+            return
+        eta = round((total - sent) / (rate * 1000)) if rate else None
+        percent = min(99, int(100 * sent / total))
+        prefix = 'Loading demo clip · ' if pack else ''
+        self.set_message(f'{prefix}{percent}% · {rate:,.0f} KB/s' + (f' · ETA {eta} s' if eta is not None else ''))
 
     def show_capability(self, flash_mb):
         """The chip next to the title: what the running image can do with an update."""
@@ -1535,17 +1653,52 @@ class Window(QMainWindow):
         fps = sample.fps(playing)
         self.fps.set(f'{fps:.1f}', fps, unit='fps')
         self.cpu.set(f'{sample.cpu:.0f}', sample.cpu, unit='%')
-        if playing:
-            self.drops += sample.dropped
-            self.gaps += sample.underruns
-        self.dropped.set(str(self.drops), 0, color=AMBER if self.drops else None)
-        if playing:
-            if self.gaps:
-                self.audio.set(f'{self.gaps} gaps', 0, color=AMBER)
-            else:
-                self.audio.set('OK' if sample.audio else 'Off', 0, color=TEAL if sample.audio else DIM)
+
+    def show_play_stats(self, stats):
+        suffix = '' if stats['playing'] else ' · last play'
+        self.timing_caption.setText('Frame timing' + suffix)
+        self.audio_caption.setText('Audio' + suffix)
+        p99 = stats['p99_us']
+        self.show_p99(p99)
+        late, dropped = stats['late'], stats['dropped']
+        self.frame_counts.setText(f'late {late} · dropped {dropped}')
+        self.frame_counts.setStyleSheet(f'color: {AMBER};' if late or dropped else '')
+        fmt = stats['audio_format']
+        if fmt:
+            hz, channels = fmt
+            channel_text = {1: 'mono', 2: 'stereo'}.get(channels, f'{channels} ch')
+            fmt = f'{hz / 1000:g} kHz {channel_text}'
+        if stats['audio']:
+            audio = f'Playing {fmt}' if fmt else 'Playing'
+        elif stats['playing']:
+            audio = 'Starting…' if fmt else 'No audio'
         else:
-            self.audio.set('Idle', 0, color=DIM)
+            # Between plays the tile keeps the last play's figures, so the state names that play too.
+            audio = f'Played {fmt}' if fmt else 'No audio'
+        self.show_audio(audio)
+        underruns = stats['underruns']
+        self.underruns.setText(f'{underruns} underrun' + ('s' if underruns != 1 else ''))
+        self.underruns.setStyleSheet(f'color: {RED}; font-weight: 700;' if underruns else '')
+        low, ring = stats['min_ring'], stats['ring']
+        self.buffer_min.setText(f'buffer min {low}/{ring}' if low is not None and ring else '')
+
+    def show_p99(self, p99):
+        """The frame-time reading: the number big, the 33.3 ms budget (30 fps) as context. Amber past the budget."""
+        if p99 is None:
+            self.p99.set_parts([('p99 ', 'tunit'), ('—', 'tnum', DIM)])
+        else:
+            ms = p99 / 1000
+            self.p99.set_parts([('p99 ', 'tunit'), (f'{ms:.1f}', 'tnum', AMBER if ms > 33.3 else None),
+                                (' ms of 33.3', 'tunit')])
+
+    def show_audio(self, text):
+        """The audio state word big (teal while playing), its format in the smaller type."""
+        word, _, detail = text.partition(' ')
+        if word in ('Playing', 'Played'):
+            self.audio_state.set_parts([(word, 'tnum', TEAL if word == 'Playing' else MUTED),
+                                        (' ' + detail if detail else '', 'tunit')], text)
+        else:
+            self.audio_state.set_parts([(text, 'tnum', DIM)])
 
     def show_display_link(self, reading):
         """Display link card. Without counters (older image, or no board) it stays in place but greyed."""
@@ -1563,11 +1716,17 @@ class Window(QMainWindow):
             self.display_link.detail.setText(hint)
         else:
             self.display_link.detail.setText(f'of {maximum:.1f} MB/s' if maximum else '')
+        if sample is not None and sample.spi_kb_s is None and getattr(self, 'link_has_reading', False):
+            # The interval right after a SYS RESET (every play now starts with one) has no delta. Keep the
+            # last reading rather than flashing a dash at the start of each play.
+            return
         if sample is None or sample.spi_kb_s is None:
             self.display_link.show_text('—', 'MB/s')
             self.link_bar.setValue(0)
             self.link_busy.setText('—' if supported else '')
+            self.link_has_reading = False
             return
+        self.link_has_reading = True
         rate = sample.spi_kb_s / 1000
         self.display_link.set(f'{rate:.2f}', rate, unit='MB/s')
         self.link_bar.setValue(round(1000 * min(1.0, rate / maximum)) if maximum else 0)
@@ -1616,6 +1775,11 @@ class Window(QMainWindow):
             needed = max(main.minimumSize().height(), main.minimumHeightForWidth(scroll.viewport().width()))
             if needed <= scroll.viewport().height():
                 break
+        else:
+            # Nothing fits (Engineering open on a small screen): the page scrolls anyway, so keep a useful list.
+            self.thread_limit = 4
+            if self.last_threads:
+                self.show_threads(*self.last_threads)
 
     def show_threads(self, rows, other, free):
         """The busiest threads; rows past `thread_limit` are folded into Other so the bars still add up."""
@@ -1646,8 +1810,6 @@ class Window(QMainWindow):
             self.light(2 if staged else 1, complete=True)
             self.progress.setValue(1000)
             self.set_message('Written · ready to reboot' if staged else 'Authentication passed', ok=True)
-            if 'kb_s' in result:
-                self.speed.set(f'{result["kb_s"]:,}', result['kb_s'], unit='KB/s')
         elif reason == 'tag':
             self.light(1, True)
             self.set_message('Rejected: authentication failed (tag)', True)

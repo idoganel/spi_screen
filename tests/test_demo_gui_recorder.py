@@ -14,7 +14,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 
-from demo_gui.protocol import Console, Rejected, TaskSample, TaskStream, Telemetry, line_kind, task_line, task_names_line
+from demo_gui.protocol import (Console, Rejected, TaskSample, TaskStream, Telemetry, TransferProgress,
+                               line_kind, task_line, task_names_line)
 from demo_gui.recorder import Recorder, cell, columns, task_column
 from demo_gui.replay import Replay
 from demo_gui.session import SessionLog
@@ -274,15 +275,17 @@ class SessionTests(unittest.TestCase):
 
     def test_update_progress_result_and_transfer_columns(self):
         self.session.observe('update_start', False)
-        self.session.observe('progress', (1000, 4000, 148.5))
+        self.session.observe('progress', TransferProgress(1000, 4000, 148.5, 4000, True))
         self.recorder.sample(dict(fps=30.0))
-        self.session.observe('progress', (4000, 4000, 150.0))
+        self.session.observe('progress', TransferProgress(4000, 4000, 150.0, 4000, True))
         self.recorder.sample(dict(fps=30.0))
+        self.session.observe('transfer_done', (150, False))
         self.session.observe('result', dict(ok=True, kb_s=150))
         self.recorder.sample(dict(fps=30.0))
         rows = self.rows()
         self.assertEqual((rows[1]['xfer_kind'], rows[1]['xfer_sent_bytes'], rows[1]['ota_state']),
                          ('verify', '1000', 'downloading'))
+        self.assertEqual(rows[1]['xfer_pc_sent_bytes'], '4000')
         self.assertEqual((rows[2]['ota_state'], rows[2]['xfer_kb_s']), ('authenticating', '150.0'))
         self.assertEqual((rows[3]['event'], rows[3]['ota_state'], rows[3]['xfer_kind'], rows[3]['xfer_last_kb_s']),
                          ('update_result:ok', 'verified', '', '150'))
@@ -476,6 +479,15 @@ class WorkerRecordingTests(unittest.TestCase):
                         'telemetry_susp_us', 'telemetry_susp_max_us'):
                 self.assertNotEqual(row[key], '', key)
         self.assertEqual(self.replay.commands.count('SYS LOG 250 tasks'), 2)
+        downloading = [row for row in rows if row['ota_state'] == 'downloading' and row['xfer_kb_s']]
+        self.assertTrue(downloading)
+        for row in downloading:
+            self.assertEqual(row['xfer_pc_sent_bytes'], row['xfer_total_bytes'])
+            self.assertLess(int(row['xfer_sent_bytes']), int(row['xfer_pc_sent_bytes']))
+            self.assertEqual(row['xfer_kb_s'], row['http_kb_s'])
+        authenticating = [row for row in rows if row['ota_state'] == 'authenticating']
+        self.assertTrue(authenticating)
+        self.assertTrue(all(row['xfer_sent_bytes'] == row['xfer_total_bytes'] for row in authenticating))
 
     def test_a_deleted_task_leaves_empty_cells_and_a_new_task_is_an_event(self):
         self.start()

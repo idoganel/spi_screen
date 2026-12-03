@@ -45,7 +45,7 @@ ASSET OK
 > ASSET LIST psram
 ASSET LIST src=psram restored=0 seq=1 bytes=4110000 entries=2 valid=1
 v_real type=VIDEO 240x240 frames=150 fps=30/1 packed=4000000 raw=17280000
-v_real_audio type=AUDIO 1x1 frames=235 fps=1/1 packed=110000 raw=220000
+v_real_audio type=AUDIO 44100x2 frames=150 fps=30/1 packed=110000 raw=882000
 ASSET OK
 > ASSET SRC psram
 ASSET OK
@@ -95,15 +95,16 @@ LV OK
 0.3|ASSET PLAY {clip} src={source} frames=21 achieved_fps=30.000 errors=0 over50=0 interrupted=1 reason=stop
 0.3|ASSET OK
 > HTTP pack
-0.1|2000000/4110000
-0.3|4110000/4110000
-0.3|{"ok":true,"bytes":4110000,"crc32":"8cfe2e14","entries":2,"kb_s":450}
+0.5|1370000/4110000
+1.0|2740000/4110000
+1.5|4110000/4110000
+1.75|{"ok":true,"bytes":4110000,"crc32":"8cfe2e14","entries":2,"kb_s":2740}
 > HTTP verify
 0.3|45000/150000
 0.6|90000/150000
 0.9|135000/150000
 1.0|150000/150000
-1.05|{"ok":true,"reason":"none","chunks":37,"bytes":149344,"kb_s":150,"rate_cap":250}
+1.55|{"ok":true,"reason":"none","chunks":37,"bytes":149344,"ms_total":1000,"kb_s":150,"rate_cap":250}
 > HTTP tampered
 0.3|45000/150000
 0.45|{"ok":false,"reason":"tag","chunks":5,"bytes":20480,"kb_s":41,"rate_cap":250}
@@ -111,7 +112,7 @@ LV OK
 0.3|45000/150000
 0.6|90000/150000
 0.9|150000/150000
-1.0|{"ok":true,"reason":"none","chunks":37,"bytes":149344,"kb_s":150,"rate_cap":250,"staged":true}
+1.45|{"ok":true,"reason":"none","chunks":37,"bytes":149344,"ms_total":1250,"kb_s":119,"rate_cap":250,"staged":true,"ms_start":220,"max_write_us":4600}
 > HTTP status initial
 {"ok":true,"running_slot":1,"trial":false,"accept":false,"reboot_pending":false,"state":"idle","slots":[{"slot":1,"version":"0.1.0.0","primary":true,"running":true},{"slot":2,"version":"0.0.0.0","primary":false,"running":false}]}
 > HTTP status staged
