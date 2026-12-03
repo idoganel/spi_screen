@@ -152,3 +152,21 @@ The reviewer runs it on board #2X right after this task, so make it complete and
 4. Commands run, with results (check.ps1, build, tests with counts)
 5. Exact board steps for the reviewer: the build command, the flash command, the `telemetry_cost.py` command, and what each mode should show if the design is right
 6. Risks, and anything found that needs a separate task
+
+## Review round 1 (2026-12-03)
+
+The first run is in this worktree, uncommitted. The firmware, recorder and panel logic are accepted. Fix only the points below, keep everything else as it is, and run the same checks.
+
+1. **`scripts/check.ps1` fails on the reviewer's machine.** The ctest suites `demo_gui_replay` and `demo_gui_offscreen` run the GUI tests, and PySide6 is installed there. In your sandbox they were the two skipped tests, so "check passed" did not cover them. Two tests fail, 2 runs out of 3, and both pass when run alone (on master all 3 runs pass):
+   - `test_demo_gui.ReplayTests.test_flash_highlight_and_play_then_ram_and_back_without_reupload`: the summary is `Played from flash` instead of `Flash · 150 KB/s · 30.0 fps · 0 dropped · audio OK`.
+   - `test_demo_gui_offscreen.WindowTest.test_replay_buttons_and_signal_delivery`: the silent flash highlight ends with `Played from flash. Video ended before the update started.`
+
+   Cause: the old transcript put the `SYS t=` rows at fixed offsets into each `ASSET PLAY`. The new `ReplayPort` streams on a wall-clock phase set by the last `SYS LOG`, so a 1–2 s replay clip can get too few video samples (`advance()` needs a first video sample, then one more after `overlap_delay`, before the update starts). Make the replay deterministic again: on `ASSET PLAY`, restart the stream phase from the play's start (first row one period after it), as the transcript did. Don't change the panel's play or update logic, and don't loosen the tests. `test_demo_gui` runs in your sandbox: run it 5 times in a row and report 5 passes. The reviewer runs the Qt suite.
+   - In your final message, list every test that was **skipped** in each check, not only the pass count.
+2. **Record pressed during a play waits for the whole play.** `record_start` is queued behind the running `ASSET PLAY` (the console is blocked, so `SYS LOG` cannot be sent), and the button shows `Starting…` for up to a minute. Disable Record while a play or update job is running, with the tooltip `Recording can start when the video ends.` Stopping during a play stays as it is (it works).
+3. **`tools/telemetry_cost.py`: interleave the runs.** Today each mode's runs follow each other (A A A B B B …), so drift (temperature, fan, flash state) lands on one mode. Order them round by round: for run 1, every mode; then run 2, every mode; and so on, per scenario. Keep the report grouped by mode.
+4. **Start failure wording.** A failed start shows `Recording stopped: <reason>`. Use `Could not start recording: <reason>`.
+5. **The saved notice.** `window.py` protects the `Saved N rows…` status by ignoring three hard-coded status strings. Replace that with a flag: after `record_saved`, worker status messages don't overwrite the notice until the next user action (any button, Record, Settings) or 15 s, whichever comes first.
+6. `docs/demo-gui.md`: say that `counters_reset` now also marks a highlight start (the board's `SYS RESET`), not only a dropped interval.
+
+Final message: the same 6 sections, short. Say what changed since the first run.

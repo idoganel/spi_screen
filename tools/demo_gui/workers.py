@@ -17,9 +17,9 @@ import wifi
 
 from pathlib import Path
 
-from .protocol import (Console, CpuWindow, Rejected, TaskStream, Telemetry, clip_info, cpu_groups, cpu_task_names, cpu_tasks,
+from .protocol import (Console, CpuWindow, Rejected, TaskStream, Telemetry, clip_info, cpu_groups,
                        demos, fan_status, running_slot, wifi_address, wifi_status)
-from .recorder import Recorder
+from .recorder import BOARD_COUNTERS, Recorder, stream_values
 from .session import SessionLog
 from .settings import file_path
 
@@ -28,10 +28,8 @@ WIFI_POLL_SECONDS = 2
 # SYS CPU group bars: one reading per second. The load is the difference between readings, so a short
 # burst (an install) shows up instead of being averaged into minutes of uptime.
 CPU_POLL_SECONDS = 1
-# Board stream period (SYS LOG, ms). While a CSV log is open it runs at the firmware minimum, 4 Hz, and the
-# per-task CPU is read as often.
+# Board stream period (SYS LOG, ms). The recording mode includes per-task intervals.
 LOG_MS, RECORD_LOG_MS = 500, 250
-RECORD_CPU_POLL_SECONDS = RECORD_LOG_MS / 1000
 # POST /asset/stop is dropped if the board has not started the play yet, so ask again for a while.
 STOP_TRIES, STOP_RETRY_SECONDS = 12, 0.25
 
@@ -118,18 +116,17 @@ class BoardWorker(Thread):
     def __init__(self, settings, emit, replay=None):
         super().__init__(name='demo-board', daemon=True)
         self.settings, self.ui_emit, self.replay = settings, emit, replay
-        self.log_ms_set = None
-        self.next_log = 0
         self.http = replay.http if replay else Http()
         # CSV session log. `emit` feeds every event to it before the window sees it.
         self.recorder = Recorder(file_path(settings.log_dir))
         self.session = SessionLog(self.recorder, self.stop_requested_now)
         self.restore_log = False
-        self.task_names = ()
+        self.tasklog = False
         self.bench_line = ''
         self.network = NetworkWorker()
         self.jobs = Queue()
         self.quit = Event()
+        self.record_stop_requested = Event()
         self.stop_requested = Event()
         self.cancel = None
         self.console = None
@@ -159,10 +156,8 @@ class BoardWorker(Thread):
         self.resume_needed = False
         self.next_fan = self.next_cpu = self.next_wifi = 0
         self.cpu_window = CpuWindow()
-        # Per-task load from the stream's own SYS TASKS lines (firmware built with CC35_SYS_TASKLOG=1).
-        self.stream_cpu = CpuWindow()
         self.task_stream = TaskStream()
-        self.tasklog_at = None
+        self.task_sample = self.task_load = None
         self.pending_reboot = ''
         self.expected_slot = None
         self.fan_lock = Lock()
@@ -176,48 +171,89 @@ class BoardWorker(Thread):
     def stop_requested_now(self):
         return self.stop_requested.is_set()
 
-    def log_ms(self):
-        return RECORD_LOG_MS if self.recorder.active else LOG_MS
-
     def start_recording(self):
-        """Open a new CSV log (called from the window). Raises Rejected or OSError with a message to show."""
+        """Negotiate the stream and fix the file's task columns on the board thread."""
         if not (self.product and self.console is not None):
             raise Rejected('Connect the board to record.')
-        if not self.task_names:
-            raise Rejected('Waiting for the first CPU reading. Try again in a second.')
+        self.restore_log = True
+        self.set_log_period(recording=True)
+        if self.tasklog:
+            until = time.monotonic() + 1.5
+            while not self.task_stream.names and time.monotonic() < until and not self.quit.is_set():
+                self.console.read()
+        if self.quit.is_set():
+            return
         settings = self.settings
         clip = settings.flash_clip if settings.source == 'flash' else settings.clip
-        meta = {'panel': 'CC35xx demo', 'firmware': self.version, 'bench_info': self.bench_line,
+        meta = {'firmware': self.version, 'bench_info': self.bench_line,
                 'clip': clip, 'update_file': Path(settings.highlight_update.path).name,
                 'rate_cap_kb_s': settings.rate, 'sample_rate_hz': 1000 // RECORD_LOG_MS, 'baud': settings.baud}
         with self.session.lock:
-            path = self.recorder.start(meta, self.task_names)
+            self.session.rpm_filter.clear()
+            path = self.recorder.start(meta, self.task_stream.names.values() if self.tasklog else ())
             self.session.begin()
-        return path
+        if not self.report_record_error():
+            note = ('This firmware has no per-task stream' if not self.tasklog else
+                    'Task names did not arrive in time' if not self.task_stream.names else '')
+            self.emit('record_started', (path, self.recorder.started, note))
 
     def stop_recording(self):
-        """Close the log. Returns (path, rows), or None if none was open or it already stopped on an error."""
+        """Save even if the console disconnected before its stream could be restored."""
         with self.session.lock:
-            return self.recorder.stop()
+            done = self.recorder.stop()
+        if done:
+            self.emit('record_saved', done)
+            self.cpu_window.reset()
+        self.report_record_error()
 
-    def log_sample(self, row, sample):
-        totals = dict(board_t_ms=row.get('t'), playing=self.playing, dropped_total_board=row.get('over50'),
-                      underruns_total_board=row.get('underruns'))
+    def report_record_error(self):
+        error = self.recorder.take_error()
+        if error:
+            self.emit('record_error', error)
+        return bool(error)
+
+    def log_sample(self, row, previous, sample):
+        values = stream_values(row, previous, sample)
+        values['playing'] = self.playing
         if sample is not None:
-            self.recorder.sample(dict(
-                totals, interval_ms=round(sample.seconds * 1000), fps=sample.fps(self.playing),
+            values.update(interval_ms=round(sample.seconds * 1000), fps=sample.fps(self.playing),
                 frames=sample.frames, video_frames=sample.video, dropped=sample.dropped,
-                underruns=sample.underruns, audio_running=sample.audio, cpu_total_pct=sample.cpu))
-        elif self.telemetry.discarded:
-            # The counters went backwards: the deltas of this interval are unknown, not zero.
-            self.recorder.gap(totals)
+                underruns=sample.underruns, audio_running=sample.audio, cpu_total_pct=sample.cpu)
+        if self.task_sample is not None:
+            self.session.observe('cpu_load', self.task_load)
+            values.update(telemetry_susp_us=self.task_sample.susp_us,
+                          telemetry_susp_max_us=self.task_sample.susp_max_us)
+        if self.telemetry.discarded:
+            self.recorder.gap(values)
+        else:
+            self.recorder.sample(values)
+        self.recorder.clear('cpu')
+        self.recorder.clear('fan')
+        self.report_record_error()
 
-    def set_log_period(self):
-        ms = self.log_ms()
-        self.command(f'SYS LOG {ms}', 'SYS LOG OK')
-        self.log_ms_set = ms
+    def set_log_period(self, recording=None):
+        if recording is None:
+            recording = self.recorder.active
+        self.task_stream.reset()
+        self.task_sample = self.task_load = None
+        self.tasklog = False
+        if recording:
+            try:
+                self.command(f'SYS LOG {RECORD_LOG_MS} tasks', 'SYS LOG OK')
+            except Rejected:
+                self.command(f'SYS LOG {RECORD_LOG_MS}', 'SYS LOG OK')
+                if self.recorder.active:
+                    self.emit('status', 'This firmware has no per-task stream')
+            else:
+                self.tasklog = True
+        else:
+            self.command(f'SYS LOG {LOG_MS}', 'SYS LOG OK')
+        self.restore_log = recording
 
     def submit(self, action, value=None, *, source=None):
+        if action == 'record_stop':
+            self.record_stop_requested.set()
+            return
         if action in ('highlight', 'video', 'verify', 'install'):
             self.stop_requested.clear()
         self.jobs.put((action, value, self.settings.source if source is None else source))
@@ -234,6 +270,9 @@ class BoardWorker(Thread):
         self.quit.set()
 
     def tick(self):
+        if self.record_stop_requested.is_set():
+            self.record_stop_requested.clear()
+            self.stop_recording()
         if not self.stop_requested.is_set():
             return
         if self.cancel and not self.cancel.event.is_set():
@@ -261,28 +300,23 @@ class BoardWorker(Thread):
         if self.play_active:
             self.emit('status', 'Stopping after this loop…')
 
-    def tasklog_live(self):
-        """True while the board sends SYS TASKS lines (a CC35_SYS_TASKLOG=1 image): the log then has per-task CPU
-        at the stream rate, also during a play, and SYS CPU is not polled faster than the dashboard needs."""
-        return self.tasklog_at is not None and time.monotonic() - self.tasklog_at < 1.5
+    def show_task_load(self, load):
+        groups, tasks, _ = load
+        self.emit('cpu', (groups, '\n'.join(f'{name}  {pct:.2f}%' for name, pct in tasks.items())))
 
     def receive(self, kind, value):
         if kind == 'tasknames':
-            self.task_stream.feed_names(value)
-            self.tasklog_at = time.monotonic()
-            if not self.recorder.active:
-                self.task_names = tuple(dict.fromkeys(value.values()))
+            if self.tasklog:
+                load = self.task_stream.feed_names(value)
+                if load and self.recorder.active:
+                    self.show_task_load(load)
             return
         if kind == 'tasks':
-            self.tasklog_at = time.monotonic()
-            reading = self.task_stream.feed(value)
-            if reading is None:
-                # Names not received yet: the table is repeated every 20 lines, so this ends on its own.
-                return
-            groups = self.stream_cpu.feed_runtime(*reading)
-            if self.recorder.active:
-                self.session.observe('cpu_load', None if groups is None else
-                                     (groups, self.stream_cpu.tasks, self.stream_cpu.length_ms))
+            if self.tasklog and self.recorder.active:
+                self.task_sample = value
+                self.task_load = self.task_stream.feed(value)
+                if self.task_load:
+                    self.show_task_load(self.task_load)
             return
         if kind == 'log' and isinstance(value, str):
             if value.startswith('OTA DATA ') and '{' in value:
@@ -297,9 +331,14 @@ class BoardWorker(Thread):
         if kind != 'sys':
             self.emit(kind, value)
             return
+        previous = self.telemetry.previous
         sample = self.telemetry.feed(value)
         if self.recorder.active:
-            self.log_sample(value, sample)
+            rpm, duty = value.get('fan_rpm'), value.get('fan_duty')
+            if type(rpm) is int and type(duty) is int:
+                self.emit('fan_stream', self.session.stream_fan((rpm, duty)))
+            self.log_sample(value, previous, sample)
+            self.task_sample = self.task_load = None
         if sample is None:
             return
         self.emit('metrics', (sample, self.playing))
@@ -374,10 +413,10 @@ class BoardWorker(Thread):
         self.info, self.ota, self.version, self.ip = {}, {}, '', ''
         self.ota_mode, self.flash_mb = '', 0
         self.telemetry.reset()
-        self.stream_cpu.reset()
         self.task_stream.reset()
-        self.tasklog_at = None
-        self.log_ms_set = None
+        self.tasklog = False
+        self.task_sample = self.task_load = None
+        self.session.rpm_filter.clear()
         self.noaudio = True
         self.link_was_up = False
         profiles = tuple(item.ssid for item in (self.replay.networks if self.replay else networks))
@@ -450,6 +489,7 @@ class BoardWorker(Thread):
 
     def connect_forever(self):
         while not self.quit.is_set():
+            self.tick()
             networks = ()
             try:
                 if not self.replay:
@@ -467,6 +507,8 @@ class BoardWorker(Thread):
                     self.snapshot(False)
                     self.quit.wait(self.replay.reboot_delay if self.replay else 2)
             except (OSError, ValueError, Rejected):
+                if self.quit.is_set():
+                    break
                 self.snapshot(False)
                 self.emit('status', 'Reconnecting…' if self.pending_reboot else 'Waiting for the board…')
                 self.quit.wait(2)
@@ -492,16 +534,15 @@ class BoardWorker(Thread):
             self.network.join()
 
     def poll(self, now):
-        if self.product and now >= self.next_fan:
+        if self.product and self.restore_log and not self.recorder.active:
+            self.set_log_period()
+        polling = self.product and not self.recorder.active
+        if polling and now >= self.next_fan:
             self.next_fan = now + 0.25
             line, _ = self.command('FAN STATUS', 'FAN duty=')
             self.emit('fan', fan_status(line))
-        if self.product and now >= self.next_cpu:
+        if polling and now >= self.next_cpu:
             self.read_cpu()
-        if self.product and self.log_ms_set != self.log_ms() and now >= self.next_log:
-            # Record was pressed or released: the board stream changes between 2 Hz and 4 Hz.
-            self.next_log = now + 3
-            self.set_log_period()
         if now >= self.next_wifi:
             self.next_wifi = now + WIFI_POLL_SECONDS
             try:
@@ -517,26 +558,16 @@ class BoardWorker(Thread):
                     self.finish_reboot()
 
     def read_cpu(self):
-        fast = self.recorder.active and not self.tasklog_live()
-        self.next_cpu = time.monotonic() + (RECORD_CPU_POLL_SECONDS if fast else CPU_POLL_SECONDS)
+        self.next_cpu = time.monotonic() + CPU_POLL_SECONDS
         _, lines = self.command('SYS CPU', 'SYS CPU window_ms=')
         # Per-interval load; the cumulative average only until the second reading, or after a board reset.
         interval = self.cpu_window.feed(lines)
         totals = interval or cpu_groups(lines)
-        if not self.tasklog_live():
-            # With SYS TASKS lines the names come from them instead: the board cuts a name short in SYS CPU
-            # ("Tmr") but not in the stream line ("Tmr_Svc"), and one spelling must feed both.
-            self.task_names = cpu_task_names(lines)
-        if fast:
-            # With no interval yet the board's own average since its last SYS RESET is logged, and
-            # `cpu_window_ms` says how long that average is (after a highlight: the whole play).
-            tasks, board_window = cpu_tasks(lines)
-            self.session.observe('cpu_load', (totals, self.cpu_window.tasks if interval else tasks,
-                                              self.cpu_window.length_ms if interval else board_window))
         self.emit('cpu', (totals, '\n'.join(line for line in lines if line.startswith('SYS CPU '))))
 
     def idle(self):
         while not self.quit.is_set():
+            self.tick()
             try:
                 action, value, source = self.jobs.get_nowait()
             except Empty:
@@ -559,11 +590,19 @@ class BoardWorker(Thread):
                 self.emit('status', 'Console connection interrupted.')
                 raise
             finally:
-                if action != 'raw' and not self.pending_reboot:
+                if action not in ('raw', 'record_start') and not self.pending_reboot:
                     self.emit('busy', False)
+        self.stop_recording()
+        if self.product and self.restore_log:
+            self.set_log_period(recording=False)
 
     def dispatch(self, action, value, source):
-        if action in ('highlight', 'video'):
+        if action == 'record_start':
+            try:
+                self.start_recording()
+            except (OSError, Rejected) as error:
+                self.emit('record_error', str(error) or 'Could not start the log.')
+        elif action in ('highlight', 'video'):
             self.play(value if action == 'highlight' else None, source)
         elif action == 'fan_screen':
             for command in ('LV RESUME', 'LV SCENE fan', 'LV DEMO live'):
@@ -718,7 +757,8 @@ class BoardWorker(Thread):
                 return
             if is_highlight:
                 self.command('SYS RESET', 'SYS RESET OK')
-                self.telemetry.reset(zero=True)
+                self.telemetry.reset(zero=True, extra_counters=BOARD_COUNTERS)
+                self.recorder.event('counters_reset')
                 self.set_log_period()
             paused = True
             self.resume_needed = True

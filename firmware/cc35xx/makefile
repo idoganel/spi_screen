@@ -345,7 +345,7 @@ CFLAGS += -DCC35_BENCH_TRACE=$(CC35_BENCH_TRACE)
 # panel's CSV log gets per-thread load at the stream rate, also during ASSET PLAY. Off by default: each line
 # takes one task snapshot (scheduler suspended) and about 0.5 KB of UART time. Costs no RAM (reuses the
 # SYS CPU snapshot arrays and line buffer). See docs/firmware.md, "SYS TASKS".
-CC35_SYS_TASKLOG ?= 0
+CC35_SYS_TASKLOG ?= $(if $(filter 16,$(CC35_FLASH_MB)),1,0)
 ifneq ($(words $(CC35_SYS_TASKLOG)),1)
 $(error CC35_SYS_TASKLOG must be 0 or 1)
 endif

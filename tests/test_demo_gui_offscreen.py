@@ -1,10 +1,12 @@
 """Exercise the main window at the supported screen sizes without a display."""
 
+import csv
 import os
 from pathlib import Path
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 # The offscreen platform has no font database of its own; without the Windows fonts every glyph
@@ -202,7 +204,7 @@ class WindowTest(unittest.TestCase):
                 window.close()
                 self.wait_for(lambda: not window.isVisible())
 
-    def test_record_button_saves_a_csv_and_reports_it(self):
+    def test_record_button_saves_a_whole_highlight_and_reports_it(self):
         replay = Replay(ROOT / 'tests/fixtures/demo_gui/showcase.log')
         build = ROOT / 'build'
         build.mkdir(exist_ok=True)
@@ -215,23 +217,54 @@ class WindowTest(unittest.TestCase):
             try:
                 self.assertFalse(window.record.isEnabled())
                 self.wait_for(window.record.isEnabled)
-                self.wait_for(lambda: window.worker.task_names)
                 window.record.click()
-                self.assertIsNotNone(window.recording_since)
-                self.assertTrue(window.record.text().startswith('● Stop'))
-                deadline = time.monotonic() + 1.6
-                while time.monotonic() < deadline:
-                    self.app.processEvents()
-                    time.sleep(0.01)
+                self.assertEqual(window.record.text(), 'Starting…')
+                self.wait_for(lambda: window.recording_since is not None and window.av.isEnabled())
+                self.assertRegex(window.record.text(), r'^● Stop · \d\d:\d\d$')
+                window.av.click()
+                self.wait_for(lambda: not window.busy and 'Highlight complete' in window.status.text())
                 window.record.click()
-                self.assertIsNone(window.recording_since)
+                self.wait_for(lambda: window.recording_since is None)
                 self.assertEqual(window.record.text(), 'Record')
                 self.assertTrue(window.status.text().startswith('Saved '), window.status.text())
                 files = list((Path(directory) / 'logs').glob('session_*.csv'))
                 self.assertEqual(len(files), 1)
-                self.assertGreater(len(files[0].read_text(encoding='utf-8-sig').splitlines()), 8)
+                with files[0].open(encoding='utf-8-sig', newline='') as file:
+                    rows = list(csv.DictReader(line for line in file if not line.startswith('# ')))
+                events = set('|'.join(row['event'] for row in rows).split('|'))
+                self.assertTrue({'record_start', 'play_start', 'update_start', 'update_result:ok',
+                                 'play_end', 'record_stop'} <= events)
+                play = [row for row in rows if row['playing'] == '1']
+                self.assertGreater(len(play), 5)
+                self.assertTrue(all(row['cpu_task_media_pct'] and row['cpu_video_pct'] and
+                                    row['fan_rpm_raw'] and row['fan_duty_pct'] for row in play))
                 parent = window.record.parentWidget()
                 self.assertTrue(parent.rect().contains(window.record.geometry()))
+            finally:
+                window.close()
+                self.wait_for(lambda: not window.isVisible())
+
+    def test_saving_settings_reports_the_recording_saved_after_restart(self):
+        replay = Replay(ROOT / 'tests/fixtures/demo_gui/showcase.log')
+        build = ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=build) as directory:
+            path = Path(directory) / 'demo_gui.json'
+            settings = Settings(log_dir=str((Path(directory) / 'logs').relative_to(ROOT)))
+            window = Window(settings, path, replay)
+            window.show()
+            try:
+                self.wait_for(window.record.isEnabled)
+                window.record.click()
+                self.wait_for(lambda: window.recording_since is not None)
+                worker = window.worker
+                with patch('demo_gui.window.SettingsDialog') as dialog:
+                    dialog.return_value.exec.return_value = True
+                    dialog.return_value.settings = settings
+                    window.open_settings()
+                self.wait_for(lambda: window.worker is not worker and window.record.isEnabled())
+                self.assertTrue(window.status.text().startswith('Saved '), window.status.text())
+                self.assertIn('record_stop', window.last_log.read_text(encoding='utf-8-sig'))
             finally:
                 window.close()
                 self.wait_for(lambda: not window.isVisible())

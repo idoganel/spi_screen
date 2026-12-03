@@ -42,6 +42,7 @@ enum {
 };
 /* Captures the exact allocated stack span from the kernel creation hook. */
 void sys_stats_task_create(void *task, uint32_t bytes);
+void sys_stats_task_delete(void *task);
 #ifndef LV_TRACE
 #define LV_TRACE 0
 #endif

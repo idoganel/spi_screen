@@ -36,9 +36,26 @@ static void test_gaps(void)
     CHECK(sys_gaps_percentile(&g, 99) == UINT32_MAX && sys_gaps_sd(&g) == 0);
 }
 
+static void test_tasks(void)
+{
+    sys_task_counter_t previous[] = {{1, 100}, {2, UINT32_MAX - 3U}, {3, 500}};
+    sys_task_counter_t current[] = {{2, 2}, {4, 15}, {1, 130}};
+    const uint32_t ticks[] = {6, 15, 30};
+    const int exists[] = {1, 0, 1};
+    for (size_t i = 0; i < sizeof(current) / sizeof(current[0]); ++i) {
+        int known;
+        CHECK(sys_task_delta(previous, 3, current[i], &known) == ticks[i]);
+        CHECK(known == exists[i]);
+    }
+    char name[] = "Tmr Svc\t:=\nX";
+    sys_task_name(name);
+    CHECK(strcmp(name, "Tmr_Svc____X") == 0);
+}
+
 int main(void)
 {
     test_gaps();
+    test_tasks();
     sys_counter_t c = {UINT32_MAX - 3U, 123};
     CHECK(sys_counter_extend(&c, 2) == 129);
     CHECK(sys_counter_extend(&c, 2) == 129);
@@ -68,11 +85,11 @@ int main(void)
     sys_line_t s = {0}; char text[1024], tiny[4] = "xxx";
     s.t = 2000; s.frames = 125; s.p95_us = 12345; s.cpu_idle = 77;
     s.heap_min = UINT32_MAX; s.http_bytes = 123; s.over33 = 1; s.periods = 3; s.idle_ticks = 1540;
-    s.over50 = 2;
+    s.over50 = 2; s.fan_rpm = 2450; s.fan_duty = 50;
     size_t n = sys_line_format(text, sizeof(text), &s);
     CHECK(n == strlen(text) && strstr(text, "SYS t=2000 cpu_idle=77 fps=62.500 p95_ms=12.345 ") == text);
     CHECK(strstr(text, "heap_min=4294967295") &&
-          strstr(text, "http_bytes=123 video_fps=0.000 over33=1 periods=3 idle_ticks=1540 over50=2\r\n"));
+          strstr(text, "http_bytes=123 video_fps=0.000 over33=1 periods=3 idle_ticks=1540 over50=2 fan_rpm=2450 fan_duty=50\r\n"));
     CHECK(!sys_line_format(tiny, sizeof(tiny), &s) && tiny[0] == 0);
     CHECK(!sys_line_format(NULL, 0, &s));
     memset(&s, 0xff, sizeof(s));

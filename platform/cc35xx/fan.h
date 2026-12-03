@@ -31,6 +31,8 @@ void fan_status(fan_status_t *out);
 void fan_stats_sample(void);
 void fan_stats_reset(void);
 void fan_stats_snapshot(fan_metrics_t *out);
+/* Latest 100 ms tach sample and current commanded duty, without reading the tach. */
+void fan_stream_status(uint32_t *rpm, uint32_t *duty);
 typedef struct {
     uint32_t ms, edges, pad_rpm, capture_rpm, pwm_hz, gpt_hz;
 } fan_check_t;

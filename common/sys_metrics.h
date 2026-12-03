@@ -8,6 +8,11 @@ typedef struct {
 } sys_hist_t;
 typedef struct { uint32_t previous; uint64_t total; } sys_counter_t;
 uint64_t sys_counter_extend(sys_counter_t *counter, uint32_t now);
+typedef struct { uint32_t id, ticks; } sys_task_counter_t;
+/* Match by task ID since the kernel can reorder its task list. */
+uint32_t sys_task_delta(const sys_task_counter_t *previous, size_t count,
+                        sys_task_counter_t current, int *known);
+void sys_task_name(char *name);
 void sys_hist_add(sys_hist_t *hist, uint32_t us);
 uint32_t sys_hist_percentile(const sys_hist_t *hist, unsigned percent);
 #define SYS_FRAME_PERIOD_US 33333u
@@ -42,7 +47,7 @@ typedef struct {
     uint32_t video_frames, video_p50_us, video_p95_us, video_p99_us, video_max_us;
     uint32_t decode_p50_us, decode_p95_us, decode_p99_us, decode_max_us;
     uint32_t late, dropped, underruns, min_ring, i2s_running, http_bytes;
-    uint32_t over33, periods, idle_ticks, over50;
+    uint32_t over33, periods, idle_ticks, over50, fan_rpm, fan_duty;
 } sys_line_t;
 /* Returns zero on truncation; the caller must never emit a partial line. */
 size_t sys_line_format(char *out, size_t capacity, const sys_line_t *s);

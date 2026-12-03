@@ -14,12 +14,13 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 
-from demo_gui.protocol import CpuWindow, TaskStream, Telemetry, line_kind, task_line, task_names_line
+from demo_gui.protocol import Console, Rejected, TaskSample, TaskStream, Telemetry, line_kind, task_line, task_names_line
 from demo_gui.recorder import Recorder, cell, columns, task_column
 from demo_gui.replay import Replay
 from demo_gui.session import SessionLog
 from demo_gui.settings import Settings
 from demo_gui.workers import BoardWorker
+from telemetry_cost import CostBoard, check_image
 
 FIXTURE = ROOT / 'tests/fixtures/demo_gui/showcase.log'
 TASKS = ('lvgl', 'media', 'IDLE')
@@ -67,7 +68,10 @@ class RecorderTests(unittest.TestCase):
         self.assertNotIn(b'\n', raw.replace(b'\r\n', b''))
         self.assertEqual(path.name, 'session_2026-12-03_093005.csv')
         header, rows = read(path)
-        self.assertEqual(header[0], '# started=2026-12-03T09:30:05')
+        self.assertEqual([line.split('=', 1)[0] for line in header],
+                         ['# panel', '# started', '# firmware', '# bench_info', '# clip',
+                          '# update_file', '# rate_cap_kb_s', '# sample_rate_hz', '# baud'])
+        self.assertEqual(header[1], '# started=2026-12-03T09:30:05')
         self.assertIn('# firmware=0.3.0.0', header)
         self.assertIn('# update_file=o1b2-2.siv', header)
         self.assertEqual(list(rows[0]), list(columns(TASKS)))
@@ -239,6 +243,11 @@ class SessionTests(unittest.TestCase):
         self.assertEqual((row['fw_version'], row['ota_mode'], row['ota_running_slot'], row['ota_trial'],
                           row['ota_state']), ('0.3.0.0', 'install', '2', '1', 'idle'))
 
+    def test_task_column_collisions_sum_the_shares(self):
+        self.session.observe('cpu_load', ({'UI': 17}, {'lvgl': 7, 'LVGL': 10}, 250))
+        self.recorder.sample({})
+        self.assertEqual(self.rows()[1]['cpu_task_lvgl_pct'], '17.0')
+
     def test_idle_then_play_does_not_skew_the_idle_rows(self):
         telemetry = Telemetry()
         stream = [(1000, 0, 0, 0, 0, 800), (1250, 7, 0, 0, 0, 1000), (1500, 14, 0, 0, 0, 1200),
@@ -286,7 +295,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual((row['event'], row['ota_state']), ('update_start|update_result:tag', 'failed'))
 
     def test_disconnect_keeps_the_file_open_and_blanks_held_readings(self):
-        self.session.observe('fan', (2450, 50))
+        self.session.stream_fan((2450, 50))
         self.session.observe('connection', dict(board=False, ota={}))
         self.assertTrue(self.recorder.active)
         self.session.observe('connection', dict(board=True, version='0.3.0.0', ota={}))
@@ -323,17 +332,18 @@ class SessionTests(unittest.TestCase):
 
 class TaskLineTests(unittest.TestCase):
     NAMES = 'SYS TASKNAMES 1=lvgl 2=media 5=IDLE'
-    LINE = 'SYS TASKS t=1500 1=13125 2=46812 5=110375'
+    HEAD = 'SYS TASKS t=1500 dt=31250 susp_us=12 susp_max_us=20'
+    LINE = HEAD + ' 1=6250 2=12500 5=12500'
 
     def test_parse_the_name_table_and_a_sample(self):
         self.assertEqual(task_names_line(self.NAMES), {1: 'lvgl', 2: 'media', 5: 'IDLE'})
-        self.assertEqual(task_line(self.LINE), (1500, {1: 13125, 2: 46812, 5: 110375}))
+        self.assertEqual(task_line(self.LINE), TaskSample(1500, 31250, 12, 20, {1: 6250, 2: 12500, 5: 12500}))
         self.assertEqual((line_kind(self.NAMES), line_kind(self.LINE)), ('stream', 'stream'))
 
     def test_a_cut_or_damaged_line_is_ignored_whole(self):
-        for line in ('SYS TASKS t=1500 1=13125 2=4681x', 'SYS TASKS t=1500', 'SYS TASKS t=x 1=5',
-                     'SYS TASKS t=1500 1=5 1=6', 'SYS TASKS t=1500 a=5', 'SYS TASKS t=1500 1=',
-                     'SYS TASKS t=1500 1=4294967296', 'SYS TASKS 1=5', 'SYS CPU task=lvgl'):
+        for line in (self.HEAD + ' 1=12x', self.HEAD, self.HEAD + ' 1=5 1=6', self.HEAD + ' a=5',
+                     self.HEAD + ' 1=', self.HEAD + ' 1=4294967296', self.LINE.replace('31250', '0'),
+                     'SYS TASKS t=x 1=5', 'SYS TASKS t=1500 1=5', self.LINE + ' 7'):
             with self.subTest(line=line):
                 self.assertIsNone(task_line(line))
         for line in ('SYS TASKNAMES', 'SYS TASKNAMES 1=', 'SYS TASKNAMES x=lvgl', 'SYS TASKNAMES 1=a 1=b',
@@ -341,148 +351,49 @@ class TaskLineTests(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertIsNone(task_names_line(line))
 
-    def test_the_console_routes_both_lines_to_data_not_to_the_log_pane(self):
-        from demo_gui.protocol import Console
-
+    def test_echo_prefixed_task_lines_stay_out_of_command_replies(self):
         class Port:
             def __init__(self, data):
-                self.data, self.baudrate = bytearray(data), 4000000
+                self.data = data
 
             def read(self, size):
-                block, self.data = bytes(self.data[:size]), self.data[size:]
+                block, self.data = self.data[:size], self.data[size:]
                 return block
 
             def write(self, data):
                 return len(data)
 
-        eol = chr(13) + chr(10)
-        wire = (self.NAMES + eol + self.LINE + eol + 'WIFI STATUS ok' + eol).encode('ascii')
+        wire = ('x' + self.NAMES + '\r\ny' + self.LINE + '\r\nWIFI STATUS ok\r\n').encode('ascii')
         seen = []
         console = Console(Port(wire), lambda kind, value: seen.append((kind, value)), lambda: None)
-        for _ in range(12):
-            console.read()
-        kinds = [kind for kind, _ in seen]
-        self.assertEqual(kinds.count('tasknames'), 1)
-        self.assertEqual(kinds.count('tasks'), 1)
-        self.assertEqual([value for kind, value in seen if kind == 'log'], ['WIFI STATUS ok'])
+        _, replies = console.command('WIFI STATUS', 'WIFI STATUS ok')
+        self.assertEqual(replies, ['WIFI STATUS ok'])
+        self.assertEqual([kind for kind, _ in seen], ['log', 'tasknames', 'tasks', 'log'])
 
-    def stream(self, *lines):
-        stream, window, loads = TaskStream(), CpuWindow(), []
-        for line in lines:
-            if line.startswith('SYS TASKNAMES'):
-                stream.feed_names(task_names_line(line))
-                continue
-            reading = stream.feed(task_line(line))
-            loads.append(None if reading is None else window.feed_runtime(*reading))
-        return window, loads
-
-    def test_load_between_two_samples_matches_the_sys_cpu_method(self):
-        # 125 ticks per ms. lvgl 7 %, media 25 %, IDLE 68 % of 250 ms = 31250 ticks.
-        window, loads = self.stream(
-            self.NAMES, 'SYS TASKS t=1000 1=8750 2=31250 5=85000',
-            'SYS TASKS t=1250 1=10937 2=39062 5=106250')
-        self.assertIsNone(loads[0])
-        self.assertEqual(window.length_ms, 250)
-        self.assertAlmostEqual(window.tasks['media'], 25.0, places=1)
-        self.assertAlmostEqual(window.tasks['lvgl'], 7.0, places=1)
-        # The window is the sum of the tasks' run time, so the shares add up to 100 % to the tick.
-        self.assertAlmostEqual(sum(window.tasks.values()), 100.0, places=6)
-
-    def test_a_sample_before_its_names_is_held_back_and_the_table_catches_up(self):
-        window, loads = self.stream('SYS TASKS t=1000 1=8750 2=31250 5=85000', self.NAMES,
-                                    'SYS TASKS t=1250 1=10937 2=39062 5=106250',
-                                    'SYS TASKS t=1500 1=13125 2=46875 5=127500')
-        self.assertEqual(loads[0], None)
-        self.assertIsNone(loads[1])      # first sample with names: nothing to subtract yet
-        self.assertIsNotNone(loads[2])
-
-    def test_the_32_bit_counter_wraps_without_a_glitch(self):
-        top = 2 ** 32
-        # lvgl ran 2500 of 31250 ticks and IDLE 28750; both counters pass 2**32 between the samples, so the
-        # second line carries the wrapped values (1500 and 23750).
-        window, loads = self.stream(
-            'SYS TASKNAMES 1=lvgl 5=IDLE', f'SYS TASKS t=1000 1={top - 1000} 5={top - 5000}',
-            'SYS TASKS t=1250 1=1500 5=23750')
-        self.assertAlmostEqual(window.tasks['lvgl'], 8.0, places=6)
-        self.assertAlmostEqual(window.tasks['IDLE'], 92.0, places=6)
-        self.assertEqual(window.length_ms, 250)
-
-    def test_a_reboot_drops_one_sample_not_the_whole_log(self):
-        window, loads = self.stream(
-            self.NAMES, 'SYS TASKS t=900000 1=800000 2=2000000 5=9000000',
-            'SYS TASKS t=900250 1=802187 2=2007812 5=9021250',
-            'SYS TASKS t=250 1=2187 2=7812 5=21250',          # the board restarted: its clock went backwards
-            'SYS TASKS t=500 1=4375 2=15625 5=42500')
-        self.assertIsNotNone(loads[1])
-        self.assertIsNone(loads[2])
-        self.assertIsNotNone(loads[3])
-        self.assertAlmostEqual(sum(window.tasks.values()), 100.0, places=6)
-
-    def test_an_id_that_gets_a_new_name_is_followed(self):
+    def test_waits_for_names_and_uses_the_board_window(self):
         stream = TaskStream()
-        stream.feed_names({1: 'web'})
-        self.assertEqual(list(stream.feed((1000, {1: 125}))[0]), [('web', 1)])
-        stream.feed_names({1: 'siv'})
-        self.assertEqual(list(stream.feed((1250, {1: 250}))[0]), [('siv', 1)])
+        self.assertIsNone(stream.feed(task_line(self.LINE)))
+        groups, tasks, window = stream.feed_names(task_names_line(self.NAMES))
+        self.assertEqual(window, 250)
+        self.assertEqual(tasks, {'lvgl': 20, 'media': 40, 'IDLE': 40})
+        self.assertEqual(groups['UI'], 20)
+        self.assertEqual(groups['Video'], 40)
+        self.assertIsNone(stream.feed_names(task_names_line(self.NAMES)))
 
-
-class TaskLogWorkerTests(unittest.TestCase):
-    """A CC35_SYS_TASKLOG=1 board: per-task CPU at the stream rate, and no 4 Hz SYS CPU polling."""
-
-    def setUp(self):
-        build = ROOT / 'build'
-        build.mkdir(exist_ok=True)
-        self.directory = TemporaryDirectory(dir=build)
-        self.settings = Settings(log_dir=str(Path(self.directory.name).relative_to(ROOT)))
-        self.replay = Replay(FIXTURE)
-        self.replay.tasklog = True
-        self.events = Queue()
-        self.worker = BoardWorker(self.settings, lambda *event: self.events.put(event), self.replay)
-
-    def tearDown(self):
-        self.worker.close()
-        if self.worker.ident is not None:
-            self.worker.join(6)
-        self.directory.cleanup()
-
-    def test_rows_carry_the_stream_rate_cpu_reading_and_the_console_pane_stays_clean(self):
-        self.worker.start()
-        end = time.monotonic() + 9
-        while not (self.worker.task_names and self.worker.tasklog_live()) and time.monotonic() < end:
-            time.sleep(0.05)
-        self.assertTrue(self.worker.tasklog_live())
-        path = self.worker.start_recording()
-        before = self.replay.commands.count('SYS CPU')
-        time.sleep(2.4)
-        self.worker.stop_recording()
-        rows = [row for row in read(path)[1] if row['interval_ms']]
-        self.assertGreaterEqual(len(rows), 6)
-        fresh = [row for row in rows if row['cpu_task_media_pct']]
-        self.assertGreaterEqual(len(fresh), 5)
-        self.assertAlmostEqual(float(fresh[-1]['cpu_task_media_pct']), 25.0, places=1)
-        # The stream line spells a task out in full where SYS CPU cuts it short: one spelling, one column,
-        # and no new_task event for a name the board has always had.
-        self.assertIn('cpu_task_tmr_svc_pct', rows[0])
-        self.assertEqual(fresh[-1]['cpu_task_tmr_svc_pct'], '0.0')
-        self.assertNotIn('new_task', '|'.join(row['event'] for row in read(path)[1]))
-        self.assertLessEqual(abs(int(fresh[-1]['cpu_window_ms']) - 250), 20)
-        # The age is the time since the line arrived, so well under one stream period.
-        self.assertTrue(all(int(row['cpu_age_ms']) < 400 for row in fresh))
-        # SYS CPU was not polled at 4 Hz: 2.4 s at the 1 Hz dashboard rate is at most a few reads.
-        self.assertLessEqual(self.replay.commands.count('SYS CPU') - before, 4)
-        logged = []
-        while True:
-            try:
-                kind, value = self.events.get_nowait()
-            except Empty:
-                break
-            if kind == 'log':
-                logged.append(value)
-        self.assertFalse([line for line in logged if 'SYS TASKS' in line])
+    def test_new_and_deleted_tasks_use_the_full_interval(self):
+        stream = TaskStream()
+        stream.feed_names(task_names_line(self.NAMES))
+        stream.feed(task_line(self.LINE))
+        stream.feed_names({1: 'lvgl', 5: 'IDLE', 7: 'Tmr_Svc'})
+        groups, tasks, window = stream.feed(task_line(self.HEAD + ' 5=18750 7=3125 1=3125'))
+        self.assertEqual(window, 250)
+        self.assertEqual(tasks, {'IDLE': 60, 'Tmr_Svc': 10, 'lvgl': 10})
+        self.assertEqual(groups['Other'], 10)
+        self.assertEqual(sum(groups.values()), 80)
 
 
 class WorkerRecordingTests(unittest.TestCase):
-    """The worker against the replay board: 4 Hz stream, per-task CPU, a highlight, and a clean file."""
+    """The worker against the replay board, including a blocking highlight."""
 
     def setUp(self):
         build = ROOT / 'build'
@@ -513,50 +424,151 @@ class WorkerRecordingTests(unittest.TestCase):
     def start(self):
         self.worker.start()
         self.until('status', lambda status: status == 'Ready')
-        end = time.monotonic() + 5
-        while not self.worker.task_names and time.monotonic() < end:
-            time.sleep(0.05)
 
-    def test_idle_recording_runs_at_4_hz_with_per_task_cpu(self):
+    def start_log(self):
+        self.worker.submit('record_start')
+        path, _, note = self.until('record_started')
+        return path, note
+
+    def stop_log(self, path):
+        self.worker.submit('record_stop')
+        self.assertEqual(self.until('record_saved')[0], path)
+        return read(path)[1]
+
+    def test_late_attach_records_full_columns_without_console_polling(self):
+        self.replay.initial_tasklog = True
         self.start()
-        path = self.worker.start_recording()
-        time.sleep(3.2)
-        done = self.worker.stop_recording()
-        self.assertEqual(done[0], path)
-        self.assertIn('SYS LOG 250', self.replay.commands)
-        rows = read(path)[1]
-        stream = [row for row in rows if row['interval_ms']]
+        path, note = self.start_log()
+        self.assertEqual(note, '')
+        for _ in range(9):
+            log = self.until('cpu')
+        self.assertIn('Tmr_Svc', log[1])
+        rows = self.stop_log(path)
+        stream = [row for row in rows if row['cpu_task_media_pct'] and row['interval_ms']]
         self.assertGreaterEqual(len(stream), 8)
-        self.assertTrue(all(abs(int(row['interval_ms']) - 250) <= 20 for row in stream), [r['interval_ms'] for r in stream])
+        self.assertTrue(all(abs(int(row['interval_ms']) - 250) <= 20 for row in stream))
         self.assertTrue(all(row['playing'] == '0' for row in stream))
-        self.assertEqual(stream[-1]['cpu_task_media_pct'], '25.0')
+        self.assertAlmostEqual(float(stream[-1]['cpu_task_media_pct']), 25.0, places=1)
+        self.assertEqual(stream[-1]['cpu_task_tmr_svc_pct'], '0.0')
+        self.assertEqual(float(stream[-1]['cpu_window_ms']), 250)
         self.assertEqual(rows[0]['event'], 'record_start')
         self.assertEqual(rows[-1]['event'], 'record_stop')
-        # Back to the 2 Hz stream once the log is closed.
-        end = time.monotonic() + 6
-        while self.replay.commands[-1] != 'SYS LOG 500' and time.monotonic() < end:
-            time.sleep(0.1)
-        self.assertEqual(self.replay.commands[self.replay.commands.index('SYS LOG 250'):].count('SYS LOG 500'), 1)
+        end = time.monotonic() + 3
+        while self.replay.commands.count('SYS LOG 500') < 2 and time.monotonic() < end:
+            time.sleep(0.01)
+        start = self.replay.commands.index('SYS LOG 250 tasks')
+        stop = self.replay.commands.index('SYS LOG 500', start)
+        self.assertFalse({'SYS CPU', 'FAN STATUS'} & set(self.replay.commands[start:stop]))
 
     def test_a_highlight_is_logged_with_its_events(self):
         self.start()
-        path = self.worker.start_recording()
+        path, _ = self.start_log()
         self.worker.submit('highlight', True)
         self.until('summary')
-        self.until('play', lambda value: value == (False, True))
-        done = self.worker.stop_recording()
-        self.assertEqual(done[0], path)
-        rows = read(path)[1]
+        rows = self.stop_log(path)
         events = '|'.join(row['event'] for row in rows)
         for name in ('record_start', 'play_start', 'update_start', 'update_result:ok', 'play_end', 'record_stop'):
             self.assertIn(name, events)
         playing = [row for row in rows if row['playing'] == '1' and row['interval_ms']]
         self.assertTrue(playing)
-        self.assertTrue(all(row['dropped'] != '' and row['cpu_task_media_pct'] == '' for row in playing))
+        for row in playing:
+            for key in ('dropped', 'cpu_task_media_pct', 'cpu_video_pct', 'fan_rpm', 'fan_duty_pct',
+                        'telemetry_susp_us', 'telemetry_susp_max_us'):
+                self.assertNotEqual(row[key], '', key)
+        self.assertEqual(self.replay.commands.count('SYS LOG 250 tasks'), 2)
+
+    def test_a_deleted_task_leaves_empty_cells_and_a_new_task_is_an_event(self):
+        self.start()
+        path, _ = self.start_log()
+        self.until('cpu', lambda value: 'media' in value[1])
+        self.replay.tasks = {1: ('lvgl', 7), 5: ('IDLE', 65), 8: ('audio', 28)}
+        self.until('cpu', lambda value: 'audio' in value[1])
+        row = next(row for row in self.stop_log(path) if 'new_task:audio' in row['event'])
+        self.assertEqual(row['cpu_task_media_pct'], '')
+        self.assertNotIn('cpu_task_audio_pct', row)
+        self.assertAlmostEqual(float(row['cpu_video_pct']), 28, places=1)
+
+    def test_rejected_tasks_still_records_streams(self):
+        self.replay.tasklog = False
+        self.start()
+        path, note = self.start_log()
+        self.assertEqual(note, 'This firmware has no per-task stream')
+        self.until('fan_stream')
+        rows = self.stop_log(path)
+        self.assertTrue(any(row['board_t_ms'] and row['fan_rpm'] for row in rows))
+        self.assertTrue(all(row['cpu_video_pct'] == '' for row in rows))
+        self.assertIn('SYS LOG 250', self.replay.commands)
+
+    def test_closing_worker_saves_the_open_file(self):
+        self.start()
+        path, _ = self.start_log()
+        self.worker.close()
+        self.assertEqual(self.until('record_saved')[0], path)
+        self.assertEqual(read(path)[1][-1]['event'], 'record_stop')
+
+    def test_every_stream_value_reaches_the_csv(self):
+        recorder = self.worker.recorder
+        path = recorder.start({}, ('lvgl',))
+        self.worker.tasklog = True
+        self.worker.receive('tasknames', {1: 'lvgl'})
+        counters = dict(zip(('late', 'dropped', 'missed', 'spi_errors', 'over33', 'periods', 'http_bytes'),
+                            (2, 3, 4, 5, 6, 7, 1250)))
+        gauges = dict(spi_pct=18, spi_bps=53000, p50_us=263, p95_ms=12.5, p99_us=2578, max_us=23000,
+                      video_p50_us=155, video_p95_us=577, video_p99_us=1343, video_max_us=3200,
+                      decode_p50_us=135, decode_p95_us=215, decode_p99_us=354, decode_max_us=745,
+                      min_ring=4, gap_us=29000)
+        base = dict(t=1000, idle_ticks=800, frames=30, video_frames=5, over50=2, underruns=1)
+        self.worker.receive('sys', dict(base, **dict.fromkeys(counters, 2)))
+        self.worker.receive('tasks', TaskSample(1499, 62500, 17, 35, {1: 15625}))
+        self.worker.receive('sys', dict(t=1500, idle_ticks=1100, frames=40, video_frames=12,
+                            over50=3, underruns=3, heap_min=97456, fan_rpm=2499, fan_duty=51, i2s_running=1,
+                            **gauges, **{key: value + 2 for key, value in counters.items()}))
+        self.worker.receive('sys', dict(base, **dict.fromkeys(counters, 1)))
+        recorder.stop()
+        _, row, reset, _ = read(path)[1]
+        expected = dict(board_t_ms=1500, interval_ms=500, fps=20, frames=10, video_frames=7, dropped=1,
+                        underruns=2, audio_running=1, dropped_total_board=3, underruns_total_board=3,
+                        http_kb_s=2.5, cpu_total_pct=40, cpu_ui_pct=25, cpu_window_ms=500, cpu_task_lvgl_pct=25,
+                        fan_rpm_raw=2499, fan_rpm=2499, fan_duty_pct=51, heap_min=97456,
+                        telemetry_susp_us=17, telemetry_susp_max_us=35,
+                        **{'board_' + key: value for key, value in counters.items()},
+                        **{key + '_since_reset': value for key, value in gauges.items()})
+        for key, value in expected.items():
+            self.assertEqual(float(row[key]), value, key)
+        self.assertLessEqual(int(row['fan_age_ms']), 20)
+        self.assertEqual(reset['event'], 'counters_reset')
+        for key in ('board_http_bytes', 'cpu_task_lvgl_pct', 'fan_rpm', 'telemetry_susp_us'):
+            self.assertEqual(reset[key], '', key)
 
     def test_recording_needs_a_connected_product_board(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises(Rejected):
             self.worker.start_recording()
+
+
+class ReplayTaskLogTests(unittest.TestCase):
+    def test_name_table_cadence_and_task_changes(self):
+        replay = Replay(FIXTURE)
+        port = replay.port()
+        self.assertIsNone(port.next_stream)
+        board = CostBoard(port)
+        board.clear_samples()
+        board.command('SYS LOG 250 tasks', 'SYS LOG OK')
+        self.assertTrue(board.read().startswith('SYS TASKNAMES '))
+        for _ in range(19):
+            self.assertTrue(port.stream().startswith('SYS TASKS '))
+        self.assertTrue(port.stream().startswith('SYS TASKNAMES '))
+        replay.tasks = {6: ('Tmr_Svc', 1), 5: ('IDLE', 99)}
+        self.assertTrue(port.stream().startswith('SYS TASKNAMES 6=Tmr_Svc 5=IDLE\r\n'))
+
+    def test_benchmark_refuses_lite_and_4_mb_images(self):
+        for lite in (False, True):
+            replay = Replay(FIXTURE)
+            replay.lite, replay.bench = lite, 'verify'
+            board = CostBoard(replay.port())
+            board.clear_samples()
+            with self.subTest(lite=lite), self.assertRaisesRegex(ValueError, 'Requires a 16 MB product'):
+                check_image(board)
+            self.assertEqual(replay.commands, ['BENCH INFO'])
 
 
 if __name__ == '__main__':

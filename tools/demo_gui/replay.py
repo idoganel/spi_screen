@@ -46,9 +46,10 @@ class Replay:
         self.bench = ''
         # False behaves like firmware before PS1: POST /asset/stop is a 404.
         self.stop_supported = True
-        # True behaves like firmware built with CC35_SYS_TASKLOG=1: a SYS TASKS line before every idle stream row.
-        self.tasklog = False
-        self.names_every, self.stream_lines = 20, 0
+        self.tasklog = True
+        self.initial_tasklog = False
+        self.tasks = {1: ('lvgl', 7), 2: ('media', 25), 3: ('tcpip', 4), 4: ('ota', 5),
+                      5: ('IDLE', 58), 6: ('Tmr_Svc', 0), 7: ('sys_log', 1)}
         self.phase = 'initial'
         self.pending = ''
         self.duty = 0
@@ -116,15 +117,62 @@ class ReplayPort:
         self.replay = replay
         self.output = deque()
         self.pending = b''
-        self.next_stream = None
+        self.task_mode = 'tasks' if replay.tasklog and replay.initial_tasklog else ''
+        self.next_stream = time.monotonic() if self.task_mode else None
+        # A late connection starts between name-table refreshes.
+        self.task_table = self.task_names() if self.task_mode else {}
         self.stream_lines = 0
-        self.period = 500
-        self.elapsed = 0
+        self.period = 250 if self.task_mode else 500
+        self.reset_counters()
         self.playing = False
+        self.play_video_base = 0
         self.clip = ''
         self.silent = False
         # The HTTP thread interrupts a play while the board thread reads, so both touch `output` under this.
         self.lock = Lock()
+
+    def reset_counters(self):
+        self.elapsed = self.idle = self.frame_ms = self.video_ms = 0
+
+    def task_names(self):
+        return {number: name for number, (name, _) in self.replay.tasks.items()}
+
+    def names_line(self):
+        return 'SYS TASKNAMES ' + ' '.join(f'{number}={name}' for number, name in self.task_table.items())
+
+    def stats_line(self):
+        row = dict(t=self.elapsed, cpu_idle=self.idle * 100 // max(1, self.elapsed),
+                   fps=30.0, p95_ms=33.5, spi_pct=18, heap_min=140000,
+                   frames=self.frame_ms * 30 // 1000, video_frames=self.video_ms * 30 // 1000,
+                   underruns=0, i2s_running=int(self.playing and not self.silent), idle_ticks=self.idle,
+                   over50=0, late=0, dropped=0, missed=0, spi_errors=0, over33=self.video_ms * 15 // 1000,
+                   periods=self.elapsed * 30 // 1000, http_bytes=44 * self.video_ms, spi_bps=100000,
+                   p50_us=10000, p99_us=34000, max_us=35000, gap_us=35000, min_ring=4,
+                   video_p50_us=22000, video_p95_us=28000, video_p99_us=29000, video_max_us=30000,
+                   decode_p50_us=7000, decode_p95_us=10000, decode_p99_us=11000, decode_max_us=12000,
+                   fan_rpm=49 * self.replay.duty, fan_duty=self.replay.duty)
+        return 'SYS ' + ' '.join(f'{key}={value}' for key, value in row.items())
+
+    def stream(self):
+        self.elapsed += self.period
+        self.idle += self.period * (60 if self.playing else 80) // 100
+        if self.playing:
+            self.video_ms += self.period
+        else:
+            self.frame_ms += self.period
+        lines = []
+        if self.task_mode:
+            self.stream_lines += 1
+            names = self.task_names()
+            if names != self.task_table or self.stream_lines % 20 == 0:
+                self.task_table = names
+                lines.append(self.names_line())
+            dt = self.period * 125
+            susp_us = 120 if self.task_mode == 'tasks=scan' else 12
+            ticks = ' '.join(f'{number}={dt * share // 100}' for number, (_, share) in self.replay.tasks.items())
+            lines.append(f'SYS TASKS t={self.elapsed} dt={dt} susp_us={susp_us} susp_max_us={susp_us} {ticks}')
+        lines.append(self.stats_line())
+        return '\r\n'.join(lines) + '\r\n'
 
     def __enter__(self):
         return self
@@ -181,31 +229,50 @@ class ReplayPort:
             replay.duty = int(command[4:])
             key = 'FAN SET'
         if command == 'SYS RESET':
-            self.elapsed = 0
-        if command.startswith('SYS LOG ') and command[8:].isdigit():
-            # The board takes any period from 250 ms; the transcript has one reply for all of them.
-            self.period = int(command[8:])
-            self.next_stream = time.monotonic() + self.period / 1000
-            key = 'SYS LOG 500'
+            self.reset_counters()
+        log = re.fullmatch(r'SYS LOG (\d+)(?: (tasks(?:=scan)?))?', command)
+        mode = log[2] if log else None
         if command == 'SYS LOG off':
             self.next_stream = None
+            self.task_mode = ''
         play = command.startswith('ASSET PLAY ')
         if play:
-            self.playing = True
             self.clip = command.split()[2]
             mode = ' noaudio' if command.endswith(' noaudio') else ''
             self.silent = bool(mode)
-            count = '1' if command.split()[3] == '1' and not mode else '6'
+            count = '1' if command.split()[3:4] in ([], ['1']) and not mode else '6'
             key = f'ASSET PLAY {self.clip} {count}{mode}'
         fallback = 'ASSET ERROR PSRAM pack unavailable' if key == 'ASSET SRC psram empty' else 'ERROR unknown command; HELP'
         replies = replay.script.get(key, [(0, fallback)])
         now = time.monotonic()
         with self.lock:
+            if play:
+                self.playing = True
+                self.play_video_base = self.video_ms
+                if self.next_stream is not None:
+                    self.next_stream = now + self.period / 1000
+            if log:
+                if mode and not replay.tasklog:
+                    replies = [(0, 'ERROR SYS per-task stream unavailable')]
+                else:
+                    self.period = int(log[1])
+                    self.next_stream = now + self.period / 1000
+                    self.task_mode = mode or ''
+                    self.stream_lines = 0
+                    replies = [(0, 'SYS LOG OK')]
+                    if self.task_mode:
+                        self.task_table = self.task_names()
+                        replies.append((0, self.names_line()))
+            if command == 'SYS STATS':
+                replies = [(0, self.stats_line())]
             self.output.append((now, command + '\r\n', False))
             # Replay replies use the same line endings and unterminated prompts as UART.
             for offset, record in replies:
                 record = record.replace('{duty}', str(replay.duty)).replace('{rpm}', str(49 * replay.duty))
-                self.output.append((now + offset, record + '\r\n', False))
+                if record.startswith('BENCH build='):
+                    record += f' tasklog={int(replay.tasklog)}'
+                end = play and record.startswith(('ASSET OK', 'ASSET ERROR'))
+                self.output.append((now + offset, record + '\r\n', end))
             self.output.append((now + replies[-1][0], '> ', play))
         return len(data)
 
@@ -215,33 +282,28 @@ class ReplayPort:
             now = time.monotonic()
             with self.lock:
                 due = self.output and now >= self.output[0][0]
-                item_row = self.output.popleft() if due else None
+                stream_due = self.next_stream is not None and now >= self.next_stream
+                # Keep play samples ahead of replies scheduled at the same time, including the final frame.
+                stream_first = (stream_due and self.playing and due and self.next_stream <= self.output[0][0])
+                if stream_first:
+                    # Let the receiver handle the sample before delivering the queued reply.
+                    _, reply, play_end = self.output[0]
+                    self.output[0] = (now + 0.05, reply, play_end)
+                item_row = self.output.popleft() if due and not stream_first else None
             if item_row:
                 _, item, play_end = item_row
+                if self.playing and item.startswith(('ASSET AV ', 'ASSET PLAY ')):
+                    result = re.search(r'\bframes=(\d+)', item)
+                    if result:
+                        frames = int(result[1])
+                        # Include the end of the play even if it fell between stream samples.
+                        self.video_ms = max(self.video_ms, self.play_video_base + (frames * 1000 + 29) // 30)
                 self.pending = item.encode('ascii')
                 if play_end:
                     self.playing = False
-                    self.next_stream = now + self.period / 1000 if self.next_stream else None
-                    self.elapsed = 0
-            elif not self.playing and self.next_stream is not None and now >= self.next_stream:
-                self.elapsed += self.period
-                self.next_stream = now + self.period / 1000
-                template = self.replay.script['SYS idle'][0][1]
-                row = template.format(t=self.elapsed, idle=self.elapsed * 4 // 5, frames=self.elapsed * 30 // 1000)
-                if self.replay.tasklog:
-                    # The CC35_SYS_TASKLOG=1 format: the name table every 20th line, then per-task run-time ticks
-                    # (8 us each, 32-bit) with the shares of the SYS CPU transcript.
-                    shares = (('lvgl', 1, 7), ('media', 2, 25), ('tcpip', 3, 4), ('ota', 4, 5), ('IDLE', 5, 59),
-                              # Full name here, cut short ("Tmr") by SYS CPU on the board.
-                              ('Tmr_Svc', 6, 0))
-                    ticks = ' '.join(f'{number}={(self.elapsed * 125 * share // 100) % 2 ** 32}'
-                                     for _, number, share in shares)
-                    row = f'SYS TASKS t={self.elapsed} {ticks}\r\n' + row
-                    if self.replay.names_every and self.stream_lines % self.replay.names_every == 0:
-                        names = ' '.join(f'{number}={name}' for name, number, _ in shares)
-                        row = f'SYS TASKNAMES {names}\r\n' + row
-                    self.stream_lines += 1
-                self.pending = (row + '\r\n').encode('ascii')
+            elif stream_due:
+                self.next_stream += self.period / 1000
+                self.pending = self.stream().encode('ascii')
             else:
                 time.sleep(0.004)
         block, self.pending = self.pending[:size], self.pending[size:]

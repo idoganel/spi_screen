@@ -10,10 +10,15 @@
 #include <task.h>
 #include <queue.h>
 #include <ti/drivers/dpl/HwiP.h>
-#if CC35_BENCH_TRACE
+#if CC35_BENCH_TRACE || CC35_SYS_TASKLOG
 #include <ti/devices/cc35xx/inc/hw_memmap.h>
-#include <ti/devices/cc35xx/inc/hw_rtc.h>
 #include <ti/devices/cc35xx/inc/hw_types.h>
+#endif
+#if CC35_BENCH_TRACE
+#include <ti/devices/cc35xx/inc/hw_rtc.h>
+#endif
+#if CC35_SYS_TASKLOG
+#include <ti/devices/cc35xx/inc/hw_systim.h>
 #endif
 #include <stdio.h>
 #include <string.h>
@@ -31,6 +36,15 @@ static sys_task_t sys_tasks[SYS_TASKS] SYS_RAM;
 static TaskStatus_t sys_status[SYS_TASKS] SYS_RAM;
 static char sys_names[SYS_TASKS][configMAX_TASK_NAME_LEN] SYS_RAM;
 static uint32_t sys_registry_overflow;
+enum { SYS_LOG_OFF, SYS_LOG_TASKS, SYS_LOG_SCAN };
+#define SYS_LOG_MODE_SHIFT 16U
+#if CC35_SYS_TASKLOG
+#if configUSE_TRACE_FACILITY != 1
+#error CC35_SYS_TASKLOG requires the FreeRTOS trace facility
+#endif
+static unsigned sys_log_mode;
+static uint32_t sys_tasklog_fallbacks;
+#endif
 static StackType_t sys_stack[4096 / sizeof(StackType_t)] SYS_RAM;
 static StaticTask_t sys_task_state SYS_RAM;
 static StaticQueue_t sys_request_state, sys_reply_state;
@@ -223,6 +237,17 @@ void sys_stats_task_create(void *task, uint32_t bytes)
     HwiP_restore(key);
 }
 
+void sys_stats_task_delete(void *task)
+{
+    /* FreeRTOS calls this inside its critical section, before freeing the TCB. */
+    for (unsigned i = 0; i < SYS_TASKS; ++i) {
+        if (sys_tasks[i].handle == task) {
+            sys_tasks[i].handle = NULL;
+            break;
+        }
+    }
+}
+
 void sys_stats_refresh(uint32_t us, uint32_t now_us)
 {
     uintptr_t key = HwiP_disable();
@@ -307,16 +332,20 @@ void sys_stats_audio(uint32_t underruns, uint32_t fill)
     HwiP_restore(key);
 }
 
+static void sys_copy_names(UBaseType_t n)
+{
+    /* TCBs can be freed as soon as the scheduler resumes. */
+    for (UBaseType_t i = 0; i < n; ++i) {
+        memcpy(sys_names[i], sys_status[i].pcTaskName, configMAX_TASK_NAME_LEN);
+    }
+}
+
 static UBaseType_t sys_snapshot(uint64_t *now)
 {
-    /* Stack scans are only requested explicitly by CPU/MEM/RESET, never LOG. */
-    *now = prof_runtime_ticks();
+    /* The command snapshot scans stack high-water marks, like LOG tasks=scan. */
     vTaskSuspendAll();
     UBaseType_t n = uxTaskGetSystemState(sys_status, SYS_TASKS, now);
-    for (UBaseType_t i = 0; i < n; ++i) {
-        strncpy(sys_names[i], sys_status[i].pcTaskName, configMAX_TASK_NAME_LEN - 1);
-        sys_names[i][configMAX_TASK_NAME_LEN - 1] = 0;
-    }
+    sys_copy_names(n);
     (void)xTaskResumeAll();
     return n;
 }
@@ -356,8 +385,8 @@ static void sys_cpu(void)
 {
     uint64_t now;
     UBaseType_t n = sys_snapshot(&now);
-    uint64_t wall = now - sys_cpu_origin, accounted = 0;
     if (!n) { cc35_console_write("ERROR SYS task snapshot capacity\r\n"); return; }
+    uint64_t wall = now - sys_cpu_origin, accounted = 0;
     for (UBaseType_t i = 0; i < n; ++i) {
         uint64_t base = 0;
         for (unsigned j = 0; j < SYS_TASKS; ++j) {
@@ -368,6 +397,7 @@ static void sys_cpu(void)
         uint64_t used = sys_status[i].ulRunTimeCounter - base;
         uint32_t pct = wall ? (uint32_t)(used * 10000 / wall) : 0;
         accounted += used;
+        sys_task_name(sys_names[i]);
         snprintf(sys_text, sizeof(sys_text), "SYS CPU task=%s id=%lu pct=%lu.%02lu runtime_us=%llu\r\n",
             sys_names[i], (unsigned long)sys_status[i].xTaskNumber,
             (unsigned long)(pct / 100), (unsigned long)(pct % 100), (unsigned long long)(used * 8));
@@ -375,9 +405,17 @@ static void sys_cpu(void)
     }
     uint32_t ms = sys_stats_elapsed_ms();
     uint32_t idle = ms ? (uint32_t)((uint64_t)(cc35_idle_ticks() - sys_idle_origin) * 100 / ms) : 0;
-    snprintf(sys_text, sizeof(sys_text), "SYS CPU window_ms=%llu other_pct=unavailable unaccounted_us=%llu registry_overflow=%lu idle_pct=%lu\r\n",
+    snprintf(sys_text, sizeof(sys_text), "SYS CPU window_ms=%llu other_pct=unavailable unaccounted_us=%llu registry_overflow=%lu idle_pct=%lu"
+#if CC35_SYS_TASKLOG
+        " tasklog_fallbacks=%lu"
+#endif
+        "\r\n",
         (unsigned long long)(wall * 8 / 1000), (unsigned long long)(wall > accounted ? (wall - accounted) * 8 : 0),
-        (unsigned long)sys_registry_overflow, (unsigned long)(idle > 100 ? 100 : idle));
+        (unsigned long)sys_registry_overflow, (unsigned long)(idle > 100 ? 100 : idle)
+#if CC35_SYS_TASKLOG
+        , (unsigned long)sys_tasklog_fallbacks
+#endif
+        );
     cc35_console_write(sys_text);
 }
 
@@ -420,6 +458,7 @@ static void sys_mem(void)
         for (unsigned j = 0; j < SYS_TASKS; ++j) {
             if (sys_tasks[j].handle == sys_status[i].xHandle) { size = sys_tasks[j].size; break; }
         }
+        sys_task_name(sys_names[i]);
         snprintf(sys_text, sizeof(sys_text), "SYS MEM task=%s stack_free_min=%lu/%lu\r\n", sys_names[i],
             (unsigned long)(sys_status[i].usStackHighWaterMark * sizeof(StackType_t)), (unsigned long)size);
         cc35_console_write(sys_text);
@@ -428,55 +467,102 @@ static void sys_mem(void)
 }
 
 #if CC35_SYS_TASKLOG
-/* Two lines, for the PC panel's per-task CPU at the stream rate (also while ASSET PLAY blocks the console):
- *   SYS TASKNAMES <id>=<name> ...     the task table; at stream start, when the set of tasks changes, and
- *                                     every SYS_TASKNAMES_EVERY lines, so a PC that attaches late catches up
- *   SYS TASKS t=<ms> <id>=<ticks> ... one per sample, printed just before its SYS t= line (same origin)
- * <ticks> is each task's run-time counter, 32-bit, 8 us per tick, the same counter SYS CPU reports. The PC takes
- * the difference of two lines for the load in between and unwraps the 32-bit counter (it wraps after 9.5 h).
- * No 64-bit printf and no per-task base lookup; names are not repeated. It reuses sys_status, sys_names and
- * sys_text, so it needs no RAM of its own. Only the sys_log task calls it, so none of those is shared with
- * another caller. The snapshot is uxTaskGetSystemState, as in SYS CPU: it also scans every task's stack for
- * its high-water mark, which the kernel does not let us skip (see docs/firmware.md, "SYS TASKS"). */
 #define SYS_TASKNAMES_EVERY 20U
-static uint32_t sys_tasknames_age = SYS_TASKNAMES_EVERY, sys_tasknames_sum;
+static sys_task_counter_t sys_task_previous[SYS_TASKS] SYS_RAM;
+static UBaseType_t sys_task_count;
+static uint32_t sys_tasknames_age, sys_susp_max_us;
+static uint64_t sys_task_at;
+
+static UBaseType_t sys_tasklog_snapshot(uint64_t *now, uint32_t *susp_us)
+{
+    UBaseType_t n = 0;
+    int scan = sys_log_mode == SYS_LOG_SCAN;
+    /* SysTick's software tick count freezes here. The hardware timers keep running. */
+    int dwt = prof_source() == 1 && prof_hz() != 0;
+    vTaskSuspendAll();
+    uint32_t start = dwt ? prof_cycles() : HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U);
+    if (!scan) {
+        /* This single-core kernel only creates/deletes tasks in task context. */
+        for (unsigned i = 0; i < SYS_TASKS; ++i) {
+            if (sys_tasks[i].handle) {
+                vTaskGetInfo(sys_tasks[i].handle, &sys_status[n++], pdFALSE, eInvalid);
+            }
+        }
+        scan = n != uxTaskGetNumberOfTasks();
+        if (scan) { ++sys_tasklog_fallbacks; }
+        else { *now = prof_runtime_ticks(); }
+    }
+    if (scan) {
+        UBaseType_t count = uxTaskGetSystemState(sys_status, SYS_TASKS, now);
+        n = 0;
+        /* The SDK still enumerates self-deleted tasks until Idle frees them. */
+        for (UBaseType_t i = 0; i < count; ++i) {
+            if (sys_status[i].eCurrentState == eDeleted) { continue; }
+            if (n != i) { sys_status[n] = sys_status[i]; }
+            ++n;
+        }
+    }
+    sys_copy_names(n);
+    uint32_t end = dwt ? prof_cycles() : HWREG(SYSTIM_BASE + SYSTIM_O_TIME1U);
+    (void)xTaskResumeAll();
+    *susp_us = dwt ? prof_cycles_to_us(end - start) : end - start;
+    return n;
+}
+
+static int sys_tasknames_line(UBaseType_t n)
+{
+    size_t len = sizeof("SYS TASKNAMES") - 1;
+    memcpy(sys_text, "SYS TASKNAMES", len);
+    for (UBaseType_t i = 0; i < n; ++i) {
+        sys_task_name(sys_names[i]);
+        int w = snprintf(sys_text + len, sizeof(sys_text) - len, " %lu=%s",
+            (unsigned long)sys_status[i].xTaskNumber, sys_names[i]);
+        if (w < 0 || (size_t)w >= sizeof(sys_text) - len - 2) { return 0; }
+        len += (size_t)w;
+    }
+    memcpy(sys_text + len, "\r\n", 3);
+    cc35_console_write(sys_text);
+    return 1;
+}
 
 static void sys_tasks_line(void)
 {
-    uint64_t now;
-    UBaseType_t n = sys_snapshot(&now);
+    uint64_t now = 0;
+    uint32_t susp_us;
+    UBaseType_t n = sys_tasklog_snapshot(&now, &susp_us);
+    if (susp_us > sys_susp_max_us) { sys_susp_max_us = susp_us; }
     if (!n) { return; }
-    /* A change of the task set (a task created or deleted) is noticed from the ids. uxTaskGetSystemState lists
-     * tasks by scheduler state, so the order changes from call to call: the sum must not depend on it. */
-    uint32_t sum = (uint32_t)n << 24;
-    for (UBaseType_t i = 0; i < n; ++i) { sum += (uint32_t)sys_status[i].xTaskNumber * 2654435761u; }
-    if (sum != sys_tasknames_sum || ++sys_tasknames_age >= SYS_TASKNAMES_EVERY) {
-        size_t len = (size_t)snprintf(sys_text, sizeof(sys_text), "SYS TASKNAMES");
-        for (UBaseType_t i = 0; i < n; ++i) {
-            char name[configMAX_TASK_NAME_LEN];
-            for (unsigned k = 0; k < sizeof(name); ++k) {
-                char c = sys_names[i][k];
-                name[k] = (c && (c <= ' ' || c == '=')) ? '_' : c;
-            }
-            int w = snprintf(sys_text + len, sizeof(sys_text) - len, " %lu=%s",
-                (unsigned long)sys_status[i].xTaskNumber, name);
-            /* A truncated line is dropped whole, like sys_line_format: the PC must never see half a table. */
-            if (w < 0 || (size_t)w >= sizeof(sys_text) - len - 2) { return; }
-            len += (size_t)w;
-        }
-        sys_text[len++] = '\r'; sys_text[len++] = '\n'; sys_text[len] = 0;
-        cc35_console_write(sys_text);
-        sys_tasknames_sum = sum; sys_tasknames_age = 0;
+
+    sys_task_counter_t next[SYS_TASKS];
+    int changed = n != sys_task_count;
+    for (UBaseType_t i = 0; i < n; ++i) {
+        next[i] = (sys_task_counter_t){sys_status[i].xTaskNumber, (uint32_t)sys_status[i].ulRunTimeCounter};
+        int known;
+        sys_status[i].ulRunTimeCounter = sys_task_delta(sys_task_previous, sys_task_count, next[i], &known);
+        changed |= !known;
     }
-    size_t len = (size_t)snprintf(sys_text, sizeof(sys_text), "SYS TASKS t=%lu",
-        (unsigned long)((prof_runtime_ticks() - sys_origin) / 125));
+    if (changed || ++sys_tasknames_age >= SYS_TASKNAMES_EVERY) {
+        sys_tasknames_age = SYS_TASKNAMES_EVERY;
+        if (!sys_tasknames_line(n)) { return; }
+        sys_tasknames_age = 0;
+    }
+    uint64_t dt = sys_task_count ? now - sys_task_at : 0;
+    sys_task_count = n;
+    sys_task_at = now;
+    memcpy(sys_task_previous, next, n * sizeof(next[0]));
+    if (!dt || dt > UINT32_MAX) { return; }
+
+    size_t len = (size_t)snprintf(sys_text, sizeof(sys_text),
+        "SYS TASKS t=%lu dt=%lu susp_us=%lu susp_max_us=%lu",
+        (unsigned long)((now - sys_origin) / 125), (unsigned long)dt,
+        (unsigned long)susp_us, (unsigned long)sys_susp_max_us);
     for (UBaseType_t i = 0; i < n; ++i) {
         int w = snprintf(sys_text + len, sizeof(sys_text) - len, " %lu=%lu",
             (unsigned long)sys_status[i].xTaskNumber, (unsigned long)(uint32_t)sys_status[i].ulRunTimeCounter);
         if (w < 0 || (size_t)w >= sizeof(sys_text) - len - 2) { return; }
         len += (size_t)w;
     }
-    sys_text[len++] = '\r'; sys_text[len++] = '\n'; sys_text[len] = 0;
+    memcpy(sys_text + len, "\r\n", 3);
     cc35_console_write(sys_text);
 }
 #endif
@@ -513,6 +599,7 @@ static void sys_stats_line(void)
     taskEXIT_CRITICAL();
     audio_i2s_stats_t audio; audio_i2s_stats(&audio);
     s.i2s_running = audio.running; s.heap_min = (uint32_t)xPortGetMinimumEverFreeHeapSize();
+    fan_stream_status(&s.fan_rpm, &s.fan_duty);
     if (sys_line_format(sys_text, sizeof(sys_text), &s)) { cc35_console_write(sys_text); }
 }
 
@@ -572,9 +659,14 @@ static void sys_task(void *arg)
             else if (request >= 4 && request <= 6) { sys_trace_control(request - 4); }
 #endif
             else {
-                sys_period = request - 7u;
+                sys_period = (request & UINT16_MAX) - 7u;
                 sys_log_at = (uint32_t)xTaskGetTickCount();
                 cc35_console_write("SYS LOG OK\r\n");
+#if CC35_SYS_TASKLOG
+                sys_log_mode = request >> SYS_LOG_MODE_SHIFT;
+                sys_task_count = sys_tasknames_age = sys_susp_max_us = 0;
+                if (sys_log_mode != SYS_LOG_OFF) { sys_tasks_line(); }
+#endif
             }
             xQueueSend(sys_replies, &done, portMAX_DELAY);
         }
@@ -596,7 +688,7 @@ static void sys_task(void *arg)
 #if CC35_SYS_TASKLOG
             /* Before the SYS t= line, so the PC has the matching per-task reading when the sample arrives.
              * Only the periodic stream: SYS STATS on demand stays exactly as it was. */
-            sys_tasks_line();
+            if (sys_log_mode != SYS_LOG_OFF) { sys_tasks_line(); }
 #endif
             sys_stats_line();
         }
@@ -630,17 +722,28 @@ int sys_stats_command(const char *line)
         }
         ++count;
     }
-    unsigned request = 99;
+    while (isspace((unsigned char)*line)) { ++line; }
+    bad |= *line != '\0';
+    unsigned request = UINT32_MAX;
     if (!bad && count == 2) {
         const char *names[] = {"RESET", "CPU", "MEM", "STATS"};
         for (unsigned i = 0; i < 4; ++i) { if (!strcmp(word[1], names[i])) { request = i; } }
     }
-    if (!bad && count == 3 && !strcmp(word[1], "LOG")) {
+    if (!bad && (count == 3 || count == 4) && !strcmp(word[1], "LOG")) {
         char *end; unsigned long period = strtoul(word[2], &end, 10);
-        if (!strcmp(word[2], "OFF")) { period = 0; end = word[2] + strlen(word[2]); }
-        if (!*end && (!strcmp(word[2], "OFF") || (period >= 250 && period <= 60000)) &&
-            (!strcmp(word[2], "OFF") || isdigit((unsigned char)word[2][0]))) {
-            request = (unsigned)period + 7u;
+        if (count == 3 && !strcmp(word[2], "OFF")) {
+            request = 7u;
+        } else if (!*end && isdigit((unsigned char)word[2][0]) && period >= 250 && period <= 60000) {
+            unsigned mode = SYS_LOG_OFF;
+            if (!strcmp(word[3], "TASKS")) { mode = SYS_LOG_TASKS; }
+            else if (!strcmp(word[3], "TASKS=SCAN")) { mode = SYS_LOG_SCAN; }
+            if (mode != SYS_LOG_OFF && !CC35_SYS_TASKLOG) {
+                cc35_console_write("ERROR SYS per-task stream unavailable\r\n");
+                return 1;
+            }
+            if (count == 3 || mode != SYS_LOG_OFF) {
+                request = ((unsigned)period + 7u) | (mode << SYS_LOG_MODE_SHIFT);
+            }
         }
     }
 #if LV_TRACE
@@ -650,8 +753,8 @@ int sys_stats_command(const char *line)
         if (!strcmp(word[2], "DUMP")) { request = 6; }
     }
 #endif
-    if (request == 99 || !sys_requests) {
-        cc35_console_write("ERROR SYS RESET|CPU|MEM|STATS|LOG <250..60000|off>; TRACE on|off|dump requires LV_PROF=1 LV_TRACE=1\r\n");
+    if (request == UINT32_MAX || !sys_requests) {
+        cc35_console_write("ERROR SYS RESET|CPU|MEM|STATS|LOG off|<250..60000> [tasks|tasks=scan]; TRACE on|off|dump requires LV_PROF=1 LV_TRACE=1\r\n");
     } else {
         uint8_t done;
         xQueueSend(sys_requests, &request, portMAX_DELAY); xQueueReceive(sys_replies, &done, portMAX_DELAY);

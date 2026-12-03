@@ -45,6 +45,7 @@ class SessionLog:
         self.apply_connection()
         if self.net:
             self.hold_wifi(self.net)
+            self.recorder.set_state(session_bytes=self.net.get('session_bytes'))
         # The first row: record_start with everything known at this moment, before any stream sample.
         self.recorder.snapshot()
 
@@ -96,18 +97,22 @@ class SessionLog:
                            wifi_link_uptime_ms=net.get('uptime_ms'))
 
     def on_cpu_load(self, value):
-        """(groups, tasks, window_ms) of one per-interval SYS CPU reading, or None when there is no interval yet."""
+        """Supply the task interval for the current stream row."""
         if value is None:
             self.recorder.clear('cpu')
             return
         groups, tasks, window_ms = value
         values = {group_column(group): share for group, share in groups.items()}
-        values.update({task_column(name): share for name, share in tasks.items()})
+        for name, share in tasks.items():
+            column = task_column(name)
+            values[column] = values.get(column, 0.0) + share
         self.recorder.hold('cpu', cpu_window_ms=window_ms, **values)
 
-    def on_fan(self, value):
+    def stream_fan(self, value):
         raw, duty = value
-        self.recorder.hold('fan', fan_rpm_raw=raw, fan_rpm=self.rpm_filter.push(raw), fan_duty_pct=duty)
+        rpm = self.rpm_filter.push(raw)
+        self.recorder.hold('fan', fan_rpm_raw=raw, fan_rpm=rpm, fan_duty_pct=duty)
+        return raw, duty, rpm
 
     def on_play(self, value):
         active, highlight = value
@@ -118,10 +123,6 @@ class SessionLog:
         if active:
             self.recorder.event('play_start')
             self.recorder.set_state(play_kind=PLAY_KINDS[highlight], source=self.source)
-            # The console is busy for the whole play, so per-task load cannot be read until it ends.
-            # A reading from before the play would be wrong for every row of it.
-            self.recorder.clear('cpu')
-            self.recorder.clear('fan')
         else:
             self.recorder.event('play_stopped' if self.stopped() else 'play_end')
             self.recorder.set_state(play_kind=None, source=None)

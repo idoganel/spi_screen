@@ -184,6 +184,7 @@ static void cc35_app(void *arg)
                              " lz4_fast=" BENCH_VALUE_TEXT(CC35_LZ4_FAST)
                              " video_prefetch=" BENCH_VALUE_TEXT(CC35_VIDEO_PREFETCH_NAME)
                              " video_xfer=" BENCH_VALUE_TEXT(CC35_VIDEO_XFER_NAME)
+                             " tasklog=" BENCH_VALUE_TEXT(CC35_SYS_TASKLOG)
 #if CC35_LVGL_DEMOS
                              " lvgl_demos=" UI_LVDEMOS_NAMES "\r\n",
 #else

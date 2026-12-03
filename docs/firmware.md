@@ -717,7 +717,7 @@ They use only `lvgl.h`, so the simulator renders the same code.
 | `CC35_LVGL_DEMOS=1` | 0 | Builds `ui/lvdemos/*.c`, enables flex/bar/button/tabview in `config/lv_conf.h` (only under `SPI_TARGET_CC35 && CC35_LVGL_DEMOS`, or on the host), adds the console commands below and `lvgl_demos=widgets,benchmark,music,stress` to `BENCH INFO` (`lvgl_demos=0` when off). Never in the lite image (forced to 0). |
 | `CC35_DEMO=1` | 0 | **Demo preset**: `CC35_SIV_OTA=1` + `CC35_LVGL_DEMOS=1` (each still overridable on the command line); every other default is kept (`CC35_MEDIA_PRIO=2`, `CC35_LZ4_FAST=2`, xflash, trace, audio, video). |
 | `CC35_FLASH_MB=16` | 4 | O1c: the 16 MB W25Q12PW build with a Toolbox OTA map and the Wi-Fi install path in the full product (`CC35_SIV_OTA=1` is forced, `VERSION=0.m.r.b` selects the vendor version, builds into `build/mb16/<VERSION>`; `CC35_DEMO=1` gives the demo preset on it). The audit keeps the 64 KiB headroom floor for every 16 MB image, demos included. Flash and update files: `scripts/build-16mb-demo.ps1`, `scripts/flash-16mb.ps1`. Details in [siv-ota.md](siv-ota.md#16-mb-product-install-o1c). |
-| `CC35_SYS_TASKLOG=1` | 0 | Per-task CPU time on the `SYS LOG` stream, for the demo panel's CSV log: two extra lines, `SYS TASKNAMES <id>=<name> ...` (the task table: at stream start, when the set of tasks changes, and every 20th sample) and `SYS TASKS t=<ms> <id>=<ticks> ...` (one per sample, printed just before its `SYS t=` line; 32-bit run-time ticks of 8 us, the counter `SYS CPU` reports). Gives per-thread CPU at the stream rate, also during `ASSET PLAY` when `SYS CPU` cannot be read. Only the periodic stream prints them: `SYS STATS` is unchanged. Reuses the `SYS CPU` snapshot arrays and line buffer, so no RAM. Size and cost: see "SYS TASKS" below. |
+| `CC35_SYS_TASKLOG=1` | 1 on 16 MB, 0 elsewhere | Compiles in the per-task stream for `SYS LOG <ms> tasks` and the stack-scan comparison mode `tasks=scan`. `BENCH INFO` reports the compiled flag as `tasklog=`. The task stream is off until requested. See [SYS TASKS](#sys-tasks-cc35_sys_tasklog1). |
 
 Build the demo image with one command (signed, ready for `scripts/flash.ps1`):
 
@@ -1570,6 +1570,58 @@ was performed during implementation.
 
 ## SYS TASKS (`CC35_SYS_TASKLOG=1`)
 
+The low-priority `sys_log` task handles stream output, including during
+blocking `ASSET PLAY` commands. `SYS LOG <250..60000> tasks` enables per-task
+telemetry, `SYS LOG <ms> tasks=scan` selects the comparison snapshot, and
+`SYS LOG <ms>` restores the regular stream without any task snapshots.
+`SYS LOG off` stops the stream. Successful commands reply `SYS LOG OK`. A build
+without the feature rejects either task mode with an error.
+
+```text
+SYS TASKNAMES 1=lvgl 2=IDLE 3=Tmr_Svc 4=sys_log
+SYS TASKS t=1250 dt=31250 susp_us=12 susp_max_us=19 1=2500 2=28437 3=0 4=313
+```
+
+Each task-mode request starts a fresh baseline and sends the name table
+immediately. Later snapshots print the table if the set of IDs changes or
+after 20 samples. Samples appear just before the corresponding `SYS t=` row.
+`t` is the snapshot's milliseconds since the last `SYS RESET`. `dt` and each
+task's interval runtime use 8 µs ticks. Both snapshot time fields come from the
+same time read. An added task contributes its full counter and a deleted task
+is absent. All task names printed by `SYS CPU`, `SYS MEM` and `SYS TASKNAMES`
+replace whitespace, `=` and `:` with `_`. The regular `SYS t=` row includes
+`fan_rpm` (cached 100 ms tach reading) and `fan_duty` (commanded percent).
+
+The cheap snapshot calls `vTaskGetInfo(handle, ..., pdFALSE, eInvalid)` for
+registered live tasks with the scheduler suspended. This skips stack scans.
+The create and delete hooks keep the registry current. A count mismatch
+uses `uxTaskGetSystemState` for that snapshot and increments the lifetime
+`tasklog_fallbacks` counter on the final `SYS CPU` row. `tasks=scan` uses
+`uxTaskGetSystemState` every time. A snapshot that exceeds the 32-task buffer
+is omitted. Formatting and UART writes run after the scheduler resumes.
+
+`susp_us` measures from just after suspend to just before resume. It uses the
+existing DWT cycle profiler when calibrated and available (one cycle, about
+6.25 ns at 160 MHz, reported in whole microseconds). Otherwise it uses the
+existing SYSTIM `TIME1U` register (1 µs). The snapshot timestamps and task
+counters still use the 8 µs run-time counter. `susp_max_us` tracks the highest
+snapshot time since the last task-mode request. The `sys_log` entry measures
+the logger's CPU share as accounted by FreeRTOS at context switches.
+
+The unsigned 16 MB demo link at `VERSION=0.5.0.1` adds 1,184 B of main FLASH,
+256 B of DMEM for the 32-entry counter history, and 24 B of DTCM versus
+`5088212` with the same build options. The snapshot uses another 256 B of
+temporary storage within the existing 4 KiB logger stack.
+[Linker map comparison](memory-map.md#gui4b-per-task-telemetry)
+
+Run `py -3.14 tools/telemetry_cost.py --port COM17 --runs 3 --clip v_real` after
+selecting the pack that contains `v_real` and `v_real_audio`. The script runs
+each mode for 10 s idle and one full clip with audio. The GUI4 `syscpu4hz`
+polling mode is idle-only because playback holds the console. The reviewer’s
+run supplies the new board timing and playback results.
+
+### Previous format (aa7701c)
+
 Measured on board #2X, 16 MB demo preset, 2026-12-03. The two images differ only in the flag (0.7.0.0 off, 0.8.0.0 on).
 Each run: `v_real` with audio, 30 s, `SYS LOG 250`, three runs per image (`build/ab_tasklog.py`).
 
@@ -1585,6 +1637,3 @@ Cost of the flag: about 1 percentage point of CPU (per-run means 29.9 versus 30.
 0.2) and no change in drops or audio. Some runs show 895 or 896 of 900 frames in the `SYS` counters while the board's own
 `ASSET AV` line says `frames=900 late=0 dropped=0`. That happens in both images, so it is not the flag, and its cause is not
 investigated. Not measured: Wi-Fi traffic during the stream, and runs longer than 30 s.
-
-Line format and limits: `SYS CPU` cuts a task name short (`Tmr`) but the stream line keeps it (`Tmr_Svc`), so the panel takes its CSV
-columns from the stream line while the flag is live. Spaces, `=` and `:` in a name become `_`, a line that would not fit the 1,024 B buffer is dropped whole, and the panel ignores a line that does not parse.

@@ -724,3 +724,24 @@ no code depends on it.
 - **Upgrade check.** Re-run `python -B tools/mb16_layout.py` and the 16 MB build: the audit fails if a Toolbox
   update changes the slot rule, the 8 MB cap or the GPE sizes. Check whether `FLASH_SIZE` tracks the slot yet, and
   whether `programming` erases the undeclared slot-2 regions after a layout change (#19).
+
+## 28. FreeRTOS task registry and POSIX cleanup (GUI4b)
+
+- **SDK behaviour.** In SDK 10.20.00.39, SysConfig defines the TI build's
+  `traceTASK_DELETE` as `PTLS_taskDeleteHook`. FreeRTOS 10.5.1 invokes it
+  inside the delete critical section, before freeing the TCB. A self-deleted
+  task stays in the kernel's count and termination list until Idle reclaims it.
+  `uxTaskGetSystemState` always scans stack high-water marks.
+- **What we do.** The existing `traceTASK_CREATE` fills the registry.
+  For task-log builds, `platform/cc35xx/idle.h` loads the generated config
+  first and chains the delete hook so it clears the registry entry before
+  calling `PTLS_taskDeleteHook`. The stream walks registered handles with
+  `vTaskGetInfo(..., pdFALSE, eInvalid)` and checks the kernel's count within
+  the same scheduler suspension. On mismatch, `sys_stats.c` takes a full
+  snapshot and filters out tasks waiting for deletion.
+- **Why.** The logger can sample thread run time during playback without
+  scanning every stack or keeping a handle after deletion.
+- **Upgrade check.** Verify the generated POSIX hook and trace-facility
+  setting, the timing of the create/delete hooks and the semantics of
+  self-deletion in the single-core kernel. Check `tasklog_fallbacks` during
+  task churn and compare the two snapshot modes with `tools/telemetry_cost.py`.

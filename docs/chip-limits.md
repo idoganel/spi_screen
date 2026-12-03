@@ -370,3 +370,18 @@ Do not treat an offline build as a hardware measurement.
   fault until the hardware settles. `driverlib/xip.c:174–183` requires
   execution outside flash while disabling OTFDE. The exact outcome of a
   fetch at any given cycle during an erase remains unmeasured on the board.
+
+## 17. The SDK's whole-system task snapshot scans stacks
+
+- **Scenario.** Sample per-task CPU at 4 Hz during audio and video playback.
+- **Limit.** The SDK's FreeRTOS `uxTaskGetSystemState` scans the tasks'
+  stack fill patterns with scheduling suspended. The API has no switch to
+  skip that work.
+- **Cost.** Suspension time depends on how much stack remains untouched.
+  The board benchmark compares this path with the per-handle snapshot.
+- **Workaround.** Keep a live task registry using the kernel hooks and call
+  `vTaskGetInfo` with stack scanning disabled. Retain the whole-system
+  snapshot for a registry count mismatch and for the benchmark control.
+- **Evidence.** In SDK 10.20.00.39, FreeRTOS `tasks.c:3799` checks the
+  per-handle scan flag and `tasks.c:3841` passes `pdTRUE` on the whole-system
+  path. [SDK hook and upgrade checks](software-limitations.md#28-freertos-task-registry-and-posix-cleanup-gui4b)

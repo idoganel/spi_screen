@@ -24,15 +24,15 @@ SYS RESET OK
 SYS LOG OK
 > SYS LOG off
 SYS LOG OK
-> SYS idle
-SYS t={t} cpu_idle=80 fps=30.000 p95_ms=33.500 spi_pct=18 heap_min=140000 frames={frames} video_frames=0 underruns=0 i2s_running=0 idle_ticks={idle} over50=0
 > SYS CPU
 SYS CPU task=lvgl id=1 pct=7.00 runtime_us=70000
 SYS CPU task=media id=2 pct=25.00 runtime_us=250000
 SYS CPU task=tcpip id=3 pct=4.00 runtime_us=40000
 SYS CPU task=ota id=4 pct=5.00 runtime_us=50000
-SYS CPU task=IDLE id=5 pct=59.00 runtime_us=590000
-SYS CPU window_ms=1000 other_pct=unavailable unaccounted_us=0 registry_overflow=0 idle_pct=59
+SYS CPU task=IDLE id=5 pct=58.00 runtime_us=580000
+SYS CPU task=Tmr_Svc id=6 pct=0.00 runtime_us=0
+SYS CPU task=sys_log id=7 pct=1.00 runtime_us=10000
+SYS CPU window_ms=1000 other_pct=unavailable unaccounted_us=0 registry_overflow=0 idle_pct=58 tasklog_fallbacks=0
 > FAN STATUS
 FAN duty={duty}% pwm_hz=25000 tach_period_ticks=2800 pulse_ticks=1400 tick_hz=160000 ppr=2 rpm={rpm} timeouts=0 glitches=0
 > FAN SET
@@ -70,41 +70,21 @@ LV OK
 > LV SCENE music
 LV OK
 > ASSET PLAY v_real 1
-0.5|SYS t=500 cpu_idle=60 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=15 underruns=0 i2s_running=1 idle_ticks=300 over50=0
-1.0|ASSET AV v_real frames=30 late=0 dropped=0 underruns=0 interrupted=0 error=0 over50=0
-1.0|ASSET OK
+2.25|ASSET AV v_real frames=67 late=0 dropped=0 underruns=0 interrupted=0 error=0 over50=0
+2.25|ASSET OK
 > ASSET PLAY v_real 6
-0.5|SYS t=500 cpu_idle=62 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=15 underruns=0 i2s_running=1 idle_ticks=310 over50=0
-1.0|SYS t=1000 cpu_idle=61 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=30 underruns=0 i2s_running=1 idle_ticks=610 over50=0
-1.5|SYS t=1500 cpu_idle=61 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=45 underruns=0 i2s_running=1 idle_ticks=910 over50=0
-2.0|SYS t=2000 cpu_idle=60 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=60 underruns=0 i2s_running=1 idle_ticks=1200 over50=0
-2.5|SYS t=2500 cpu_idle=59 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=75 underruns=0 i2s_running=1 idle_ticks=1475 over50=0
-3.0|SYS t=3000 cpu_idle=59 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=90 underruns=0 i2s_running=1 idle_ticks=1770 over50=0
 3.25|ASSET AV v_real frames=97 late=0 dropped=0 underruns=0 interrupted=0 error=0 over50=0
 3.25|ASSET OK
 > ASSET PLAY v_real 6 noaudio
-0.5|SYS t=500 cpu_idle=72 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=15 underruns=0 i2s_running=0 idle_ticks=360 over50=0
-1.0|SYS t=1000 cpu_idle=71 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=30 underruns=0 i2s_running=0 idle_ticks=710 over50=0
-1.5|SYS t=1500 cpu_idle=70 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=45 underruns=0 i2s_running=0 idle_ticks=1050 over50=0
-2.0|SYS t=2000 cpu_idle=69 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=60 underruns=0 i2s_running=0 idle_ticks=1380 over50=0
-2.5|SYS t=2500 cpu_idle=68 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=75 underruns=0 i2s_running=0 idle_ticks=1700 over50=0
-3.0|SYS t=3000 cpu_idle=69 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=90 underruns=0 i2s_running=0 idle_ticks=2070 over50=0
 3.25|ASSET PLAY v_real src=psram frames=97 achieved_fps=30.000 errors=0 over50=0
 3.25|ASSET OK
 > ASSET PLAY v_new 1
-0.5|SYS t=500 cpu_idle=60 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=15 underruns=0 i2s_running=1 idle_ticks=300 over50=0
 1.0|ASSET AV v_new frames=30 late=0 dropped=0 underruns=0 interrupted=0 error=0 over50=0
 1.0|ASSET OK
 > ASSET PLAY v_new 6
-0.5|SYS t=500 cpu_idle=60 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=15 underruns=0 i2s_running=1 idle_ticks=300 over50=0
-1.0|SYS t=1000 cpu_idle=60 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=30 underruns=0 i2s_running=1 idle_ticks=600 over50=0
-1.6|SYS t=1500 cpu_idle=60 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=45 underruns=0 i2s_running=1 idle_ticks=900 over50=0
 2.0|ASSET AV v_new frames=60 late=0 dropped=0 underruns=0 interrupted=0 error=0 over50=0
 2.0|ASSET OK
 > ASSET PLAY v_new 6 noaudio
-0.5|SYS t=500 cpu_idle=70 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=15 underruns=0 i2s_running=0 idle_ticks=350 over50=0
-1.0|SYS t=1000 cpu_idle=70 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=30 underruns=0 i2s_running=0 idle_ticks=700 over50=0
-1.6|SYS t=1500 cpu_idle=70 fps=0.000 p95_ms=0.000 spi_pct=59 heap_min=140000 frames=0 video_frames=45 underruns=0 i2s_running=0 idle_ticks=1050 over50=0
 2.0|ASSET PLAY v_new src=builtin frames=60 achieved_fps=30.000 errors=0 over50=0
 2.0|ASSET OK
 # PS1: POST /asset/stop ends the play within a frame; the result line says interrupted=1.

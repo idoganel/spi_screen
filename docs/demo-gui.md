@@ -84,7 +84,7 @@ in Settings, such as `build/mb16/update-0.6.0.0.siv` when running `0.5.0.0`.
 | **Reconnect** (Network card) | `WIFI LEAVE`, then `WIFI JOIN` with the saved profile. With several profiles in the credentials file a chooser appears next to it and the chosen one is tried first |
 | **RAM** source | Before playback, try `ASSET SRC psram`, then `ASSET LIST`. If selection is rejected or the pack lacks the required entries, send `POST /pack`, `ASSET SRC psram` and `ASSET LIST`. A valid uploaded pack can be selected again after playing from Flash |
 | **Flash** source | Before playback, send `ASSET SRC flash` and `ASSET LIST` (`src=builtin`). Use `flash_clip` and report a missing clip or missing audio for the A/V highlight. Flash never sends `POST /pack`. The status and result identify Flash playback |
-| **Video + audio + update** | Select and check the source as above, then send `SYS RESET`, `SYS LOG 500`, `LV PAUSE` and `ASSET PLAY <clip> <loops>`. Start `POST /ota/verify` about one second after the first observed video frames. Send `LV RESUME` when play ends |
+| **Video + audio + update** | Select and check the source as above, then send `SYS RESET`, the current `SYS LOG` mode, `LV PAUSE` and `ASSET PLAY <clip> <loops>`. Start `POST /ota/verify` about one second after the first observed video frames. Send `LV RESUME` when play ends |
 | **Video + update** | Same sequence with `ASSET PLAY <clip> <loops> noaudio`. Firmware that rejects silent playback causes the button to be disabled for that connection |
 | **Stop** | Cancels the active SIV request and calls `POST /asset/stop` (PS1). The play ends within about a second, the result line says `interrupted=1`, and the panel sends `LV RESUME`. If the route answers 404 (older firmware), the status line says "Stopping after this loop…" and playback finishes at its scheduled end. Works for both highlights and the plain **Video** button |
 | **Fan screen** | `LV RESUME`, `LV SCENE fan`, `LV DEMO live` |
@@ -95,7 +95,7 @@ in Settings, such as `build/mb16/update-0.6.0.0.siv` when running `0.5.0.0`.
 | **Install** / **Reboot** | `POST /ota/install?rate=<cap>` stages the image. **Reboot** sends `POST /ota/reboot` to start its trial |
 | **Accept** / **Rollback** | `POST /ota/accept` or `POST /ota/reject`, followed by `POST /ota/reboot`. The panel reconnects over UART, rejoins Wi-Fi if needed and checks the running slot |
 
-The Display and Chip cards use 500 ms telemetry. A dropped frame is a
+The Display and Chip cards use 500 ms telemetry, or 250 ms during recording. A dropped frame is a
 video presentation gap over 50 ms. The Fan card uses `FAN STATUS` at 4 Hz
 while the console is free. Its dashed line shows the target at 4,900 RPM
 per 100%. The number and chart show the median of the last three readings,
@@ -105,48 +105,70 @@ fan reading pauses and queued commands run when the console returns.
 
 ## CSV session log (Record)
 
-**Record** in the top bar saves every dashboard value to a CSV file, for analysis after the demo
-(GUI4). It needs the board connected; Wi-Fi is not required, so the Wi-Fi columns stay empty on a
-UART-only board. Click it again to stop. The status line says `Saved N rows to session_….csv`, and
-**Logs** opens the folder. Closing the window also saves.
+**Record** requests `SYS LOG 250 tasks` on the board worker. The button shows **Starting…** while
+the worker waits up to 1.5 s for the task names. The worker then opens the file and writes the
+metadata and `record_start` row. The button shows elapsed time as `mm:ss`. **Stop** saves the log
+and restores `SYS LOG 500`. When playback holds the console, the file can close immediately and
+the stream period is restored when the console becomes available. Closing the panel or saving
+Settings also saves the open recording. The status line reports `Saved N rows…` and **Logs** opens
+the folder.
 
-- **Rate:** one row per board stream sample, 4 per second. While recording the panel runs
-  `SYS LOG 250` (the firmware minimum) and reads `SYS CPU` 4 times a second. It returns to
-  `SYS LOG 500` when recording stops.
-- **Per interval, not running totals.** `dropped`, `underruns` and `fps` describe the 250 ms the
-  row covers, so an idle stretch is zeros and does not dilute a later play. The board's own
-  cumulative counters are in `dropped_total_board` and `underruns_total_board` for cross-checks.
-- **Empty cell means no reading.** Zero is a real value for drops and underruns, so a missing value
-  is never written as 0. Numbers use `.` as the decimal separator on any Windows locale.
-- **Held readings carry an age.** Fan, Wi-Fi and per-task CPU arrive on their own schedule. A row
-  repeats the last reading and `fan_age_ms`, `wifi_age_ms`, `cpu_age_ms` say how old it is.
-- **During a play the console is busy** (`ASSET PLAY` blocks it), so per-task CPU, fan and Wi-Fi
-  cannot be read: those cells are empty for the play rows. The first `SYS CPU` after the play is
-  the board's average over the whole play, and `cpu_window_ms` says how long that window was.
-  Per-task CPU at 4 Hz during playback needs a firmware change (per-task load on the stream line).
-- **Events** are in the `event` column of the next row, joined with `|`: `record_start`,
-  `record_stop`, `play_start`, `play_end`, `play_stopped`, `update_start`, `update_result:ok` or
-  `update_result:<reason>`, `reboot`, `wifi_lost`, `wifi_up`, `board_disconnected`,
-  `board_connected`, `counters_reset`, `new_task:<name>`.
-- A board that disconnects mid-recording does not close the file. It logs `board_disconnected`
-  and continues after the panel reconnects. A write error closes the file and says so.
+The board supplies about four samples per second, including during `ASSET PLAY`. Each task’s
+share is its run time divided by the board’s snapshot interval. The dashboard and CSV use that same
+task reading. They also share the median of three fan readings from the stream. Recording pauses
+the `SYS CPU` and `FAN STATUS` polls. An older board that rejects the request still records at 4 Hz
+and shows `This firmware has no per-task stream`. Task CPU and fan cells are empty when the board
+has no corresponding stream reading. Wi-Fi status is held with its age while the console is busy.
 
-Columns, in file order: `wall_time`, `t_s`, `board_t_ms`, `interval_ms`; `playing`, `play_kind`
-(`video`, `highlight`, `highlight_noaudio`), `source`, `event`; `fps`, `frames`, `video_frames`,
-`dropped`, `underruns`, `audio_running`; `dropped_total_board`, `underruns_total_board`;
-`cpu_total_pct`, one `cpu_<group>_pct` per CPU group, one `cpu_task_<name>_pct` per board task,
-`cpu_window_ms`, `cpu_age_ms`; `fan_rpm_raw`, `fan_rpm`, `fan_duty_pct`, `fan_age_ms`;
-`wifi_state`, `wifi_ssid`, `wifi_rssi_dbm`, `wifi_channel`, `wifi_link_uptime_ms`, `wifi_age_ms`;
-`xfer_kind`, `xfer_sent_bytes`, `xfer_total_bytes`, `xfer_kb_s`, `xfer_last_kb_s`,
-`session_bytes`, `ota_mode`, `ota_running_slot`, `ota_trial`, `fw_version`, `ota_state`.
-The set of task columns is fixed from the first reading: a task that appears later is an event.
+Task columns come from the initial name table and stay fixed for the file. The panel adds shares
+that map to the same column. A task that appears later adds a `new_task:<name>` event and contributes
+to its CPU group. A task missing from an interval has an empty cell. An empty cell always means the
+reading or delta is unavailable. Zero is a valid result. Numbers use a decimal point on any locale.
 
-**File format.** `session_<date>_<time>.csv`, UTF-8 with BOM, CRLF. A new file per recording; an
-existing file is never overwritten. The first lines are `# key=value` metadata (firmware, `BENCH INFO`
-line, clip, update file name, rate cap, sample rate, baud), then the header row.
+The **interval** columns below cover adjacent `SYS t=` samples, except task CPU which uses the
+interval reported by `SYS TASKS`. Fields marked **since reset** describe the board’s current
+cumulative window after its last `SYS RESET` or boot. After a reset, a delta that cannot be
+calculated stays empty.
 
-- pandas: `pd.read_csv(path, comment='#')`
-- Excel opens the file directly and shows the `#` lines as ordinary rows above the header.
+| Columns in file order | Units and coverage |
+|---|---|
+| `wall_time`, `t_s`, `board_t_ms`, `interval_ms` | Local ISO 8601 with milliseconds, seconds since Record, milliseconds since the board’s last reset, and milliseconds in the stream interval |
+| `playing`, `play_kind`, `source`, `event` | Playback flag (0/1), `video`, `highlight` or `highlight_noaudio`, asset source (`psram` or `flash`), and event markers |
+| `fps`, `frames`, `video_frames`, `dropped`, `underruns`, `audio_running` | Interval FPS (video FPS during play), display and video frame counts, periods over 50 ms, and audio underruns. Audio state is 0/1 at the sample. |
+| `dropped_total_board`, `underruns_total_board` | Counts of periods over 50 ms and audio underruns since reset |
+| `cpu_total_pct`, `cpu_ui_pct`, `cpu_video_pct`, `cpu_wi_fi_pct`, `cpu_update_pct`, `cpu_idle_pct`, `cpu_other_pct`, `cpu_task_<name>_pct`, `cpu_window_ms`, `cpu_age_ms` | Interval percentages. Total comes from the board’s idle ticks and the stream interval. Groups and task columns use the task snapshot window in milliseconds, with the reading’s age in milliseconds. |
+| `fan_rpm_raw`, `fan_rpm`, `fan_duty_pct`, `fan_age_ms` | Sampled RPM, displayed median RPM, commanded duty in percent, and reading age in milliseconds |
+| `wifi_state`, `wifi_ssid`, `wifi_rssi_dbm`, `wifi_channel`, `wifi_link_uptime_ms`, `wifi_age_ms` | Held connection state, network name, RSSI in dBm, channel number, link uptime and reading age in milliseconds |
+| `xfer_kind`, `xfer_sent_bytes`, `xfer_total_bytes`, `xfer_kb_s`, `xfer_last_kb_s`, `session_bytes` | Transfer kind (`pack`, `verify`, `install`), current bytes sent and total, current and last completed transfer rates in decimal KB/s, and panel session bytes sent |
+| `ota_mode`, `ota_running_slot`, `ota_trial`, `fw_version`, `ota_state` | OTA capability (`verify` or `install`), running slot, trial flag (0/1), firmware version, and panel OTA state |
+| `board_late`, `board_dropped`, `board_missed`, `board_spi_errors`, `board_over33`, `board_periods`, `board_http_bytes`, `http_kb_s` | Interval counts of late video frames, dropped video frames, display refreshes over 16 ms, SPI errors, frame periods over 33,333 µs, measured frame periods, board HTTP bytes, and board HTTP rate in decimal KB/s |
+| `spi_pct_since_reset`, `spi_bps_since_reset` | SPI busy time in percent and throughput in **bytes/s**, averaged since reset |
+| `p50_us_since_reset`, `p95_ms_since_reset`, `p99_us_since_reset`, `max_us_since_reset` | Display frame-time percentiles and maximum since reset. The 95th percentile is in milliseconds and the others are in microseconds. |
+| `video_p50_us_since_reset`, `video_p95_us_since_reset`, `video_p99_us_since_reset`, `video_max_us_since_reset` | Video frame-time percentiles and maximum since reset in microseconds |
+| `decode_p50_us_since_reset`, `decode_p95_us_since_reset`, `decode_p99_us_since_reset`, `decode_max_us_since_reset` | Decoder-time percentiles and maximum since reset in microseconds |
+| `min_ring_since_reset`, `gap_us_since_reset` | Minimum queued audio blocks and longest display refresh gap in microseconds since reset |
+| `heap_min`, `telemetry_susp_us`, `telemetry_susp_max_us` | Minimum ever free RTOS heap in bytes, current snapshot’s scheduler suspension in microseconds, and peak suspension since the per-task stream was enabled |
+
+The `event` cell joins multiple markers with `|`. Markers include `record_start`, `record_stop`,
+`play_start`, `play_end`, `play_stopped`, `update_start`, `update_result:ok`,
+`update_result:<reason>`, `reboot`, `wifi_lost`, `wifi_up`, `board_disconnected`,
+`board_connected`, `counters_reset`, and `new_task:<name>`. The `counters_reset` marker indicates
+either the board’s `SYS RESET` at the start of a highlight or an interval the panel discarded
+when board counters went backwards. On disconnect, the file stays open and continues on reconnect.
+A file write error ends recording and appears in the status line.
+
+Files are named `session_<date>_<time>.csv` in the configured log folder, with UTF-8 BOM and CRLF.
+Each recording gets a fresh file. Before the column header, the `# key=value` metadata begins
+with `panel`, `started`, `firmware`, `bench_info`, `clip`, `update_file` (name only), then
+`rate_cap_kb_s`, `sample_rate_hz`, `baud`. Excel shows the metadata as ordinary rows.
+Use `pd.read_csv(path, comment='#')` with pandas.
+
+Run the replay, recorder, and Qt offscreen tests from the repository root.
+
+```powershell
+cd tests
+py -3.14 -m unittest test_demo_gui test_demo_gui_offscreen test_demo_gui_recorder
+```
 
 ## Network card
 

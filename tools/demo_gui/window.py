@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, Q
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
     QSizePolicy, QSlider, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .protocol import CPU_GROUPS, Rejected, RpmFilter, running_slot, update_version
+from .protocol import CPU_GROUPS, RpmFilter, running_slot, update_version
 from .settings import file_path, save, validate
 from .workers import BoardWorker
 
@@ -682,8 +682,13 @@ class Window(QMainWindow):
         self.drops = self.gaps = 0
         self.last_drag = -float('inf')
         self.stop_requested = False
+        self.record_blocked = False
         self.recording_since = None
+        self.record_pending = ''
         self.last_log = None
+        self.saved_notice_timer = QTimer(self)
+        self.saved_notice_timer.setSingleShot(True)
+        self.saved_notice_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.net = {}
         # (link up-time in ms, when it was read): the card keeps counting while the console is busy playing.
         self.link_clock = None
@@ -697,6 +702,7 @@ class Window(QMainWindow):
         self.refresh_timer.timeout.connect(self.refresh)
         self.refresh_timer.start()
         self.fullscreen_shortcut = QShortcut(QKeySequence('F11'), self)
+        self.fullscreen_shortcut.activated.connect(self.saved_notice_timer.stop)
         self.fullscreen_shortcut.activated.connect(self.fullscreen)
         if start:
             self.start_worker()
@@ -788,6 +794,12 @@ class Window(QMainWindow):
         self.status = label('Waiting for the board…', 'status')
         self.status.setWordWrap(True)
         outer.addWidget(self.status)
+        for item in main.findChildren(QPushButton):
+            item.pressed.connect(self.saved_notice_timer.stop)
+        for item in (self.updates, self.profile):
+            item.activated.connect(self.saved_notice_timer.stop)
+        self.slider.sliderPressed.connect(self.saved_notice_timer.stop)
+        self.command.returnPressed.connect(self.saved_notice_timer.stop)
 
     def display_card(self):
         card, layout = panel('Display')
@@ -1067,6 +1079,7 @@ class Window(QMainWindow):
         self.refresh_record()
 
     def set_fan(self, value):
+        self.saved_notice_timer.stop()
         with QSignalBlocker(self.slider):
             self.slider.setValue(value)
         self.rpm.detail.setText(f'Target {value}% · paused' if self.playing else f'Target {value}%')
@@ -1095,6 +1108,7 @@ class Window(QMainWindow):
         if self.worker and not self.busy:
             self.busy = True
             self.stop_requested = action in ('highlight', 'video', 'verify', 'install')
+            self.record_blocked = self.stop_requested
             if action in ('highlight', 'video'):
                 self.summary.clear()
                 self.status.setText('Preparing the clip…')
@@ -1144,14 +1158,20 @@ class Window(QMainWindow):
         recording = self.recording_since is not None
         can = bool(self.connection.get('board') and self.connection.get('product') and not self.closing
                    and not self.restarting)
-        self.record.setEnabled(recording or can)
+        blocked = self.record_blocked or self.playing
+        self.record.setEnabled(not self.record_pending and not self.restarting and (recording or (can and not blocked)))
         with QSignalBlocker(self.record):
-            self.record.setChecked(recording)
-        if recording:
+            self.record.setChecked(recording or self.record_pending == 'start')
+        if self.record_pending:
+            self.record.setText('Starting…' if self.record_pending == 'start' else 'Stopping…')
+        elif recording:
             seconds = int(time.monotonic() - self.recording_since)
-            self.record.setText(f'● Stop · {seconds // 60}:{seconds % 60:02d}')
+            self.record.setText(f'● Stop · {seconds // 60:02d}:{seconds % 60:02d}')
             rows = self.worker.recorder.rows if self.worker else 0
             self.record.setToolTip(f'Recording to a CSV file · {rows:,} rows. Click to stop and save.')
+        elif blocked:
+            self.record.setText('Record')
+            self.record.setToolTip('Recording can start when the video ends.')
         else:
             self.record.setText('Record')
             self.record.setToolTip('Save every dashboard value, 4 times a second, to a CSV file.' if can else
@@ -1160,31 +1180,23 @@ class Window(QMainWindow):
     def record_clicked(self, checked):
         if not self.worker:
             return
-        if checked:
-            try:
-                path = self.worker.start_recording()
-            except (Rejected, OSError) as error:
-                self.status.setText(str(error) or 'Could not start the log.')
-            else:
-                self.recording_since = time.monotonic()
-                self.last_log = None
-                self.status.setText(f'Recording to {path.name}')
-        else:
-            self.finish_recording()
+        self.record_pending = 'start' if checked else 'stop'
+        self.worker.submit('record_start' if checked else 'record_stop')
         self.refresh_record()
 
-    def finish_recording(self):
-        """Close the log and say where it went. Also called when the log stopped by itself."""
-        error = self.worker.recorder.take_error() if self.worker else ''
-        done = self.worker.stop_recording() if self.worker else None
+    def finish_recording(self, done=None, error=''):
+        starting = self.record_pending == 'start'
+        self.record_pending = ''
         self.recording_since = None
         if done:
             path, rows = done
             self.last_log = path
             self.status.setText(f'Saved {rows:,} rows to {path.name}. Click Record to start another, '
                                 f'or open the folder with the button next to it.')
+            self.saved_notice_timer.start(15000)
         elif error:
-            self.status.setText(f'Recording stopped: {error}')
+            message = 'Could not start recording' if starting else 'Recording stopped'
+            self.status.setText(f'{message}: {error}')
         self.refresh_record()
 
     def open_log_folder(self):
@@ -1237,24 +1249,25 @@ class Window(QMainWindow):
             self.show_net(value)
         elif event == 'metrics':
             self.show_metrics(*value)
-        elif event == 'fan':
-            raw, duty = value
+        elif event in ('fan', 'fan_stream'):
+            raw, duty = value[:2]
             if not self.slider.isSliderDown():
                 with QSignalBlocker(self.slider):
                     self.slider.setValue(duty)
             self.rpm.detail.setText(f'Target {duty}%')
             # A single bad tach sample (twice the real speed) must not spike the chart: show the median of three.
-            rpm = self.rpm_filter.push(raw)
+            rpm = value[2] if event == 'fan_stream' else self.rpm_filter.push(raw)
             self.rpm.set(f'{rpm:,}', rpm, duty * 49, unit='RPM')
             self.rpm_rows.append(f'raw {raw:>6,} RPM   shown {rpm:>6,} RPM   duty {duty}%')
             self.fan_text.setPlainText('\n'.join(reversed(self.rpm_rows)))
         elif event == 'play':
             self.playing, _ = value
-            # The fan is not read during a play, so the old samples are stale on both sides of it.
+            self.refresh_record()
             self.rpm_filter.clear()
             if self.playing:
                 self.drops = self.gaps = 0
-                self.rpm.detail.setText(f'Target {self.slider.value()}% · paused')
+                if self.recording_since is None:
+                    self.rpm.detail.setText(f'Target {self.slider.value()}% · paused')
         elif event == 'cpu':
             totals, raw = value
             self.cpu_text.setPlainText(raw)
@@ -1263,9 +1276,23 @@ class Window(QMainWindow):
                 result.setText(f'{totals[group]:.0f}%')
         elif event == 'busy':
             self.busy = value
+            if not self.busy:
+                self.record_blocked = False
             self.refresh_controls()
         elif event == 'status':
-            self.status.setText(value)
+            if not self.saved_notice_timer.isActive():
+                self.status.setText(value)
+        elif event == 'record_started':
+            path, self.recording_since, note = value
+            self.record_pending = ''
+            self.last_log = None
+            self.rpm_filter.clear()
+            self.status.setText(f'Recording to {path.name}' + (f' · {note}' if note else ''))
+            self.refresh_record()
+        elif event == 'record_saved':
+            self.finish_recording(done=value)
+        elif event == 'record_error':
+            self.finish_recording(error=value)
         elif event == 'summary':
             self.summary.setText(value)
         elif event == 'log':
@@ -1387,13 +1414,14 @@ class Window(QMainWindow):
             self.set_message('Rejected: authentication failed (tag)', True)
         elif reason == 'cancelled':
             self.set_message('Upload stopped')
-            if not self.playing:
+            if not self.playing and not self.saved_notice_timer.isActive():
                 self.status.setText('Upload stopped.')
         else:
             self.light(1, True)
             self.set_message(f'Update failed ({reason})', True)
 
     def open_settings(self):
+        self.saved_notice_timer.stop()
         dialog = SettingsDialog(self.settings, self.settings_path, self)
         if dialog.exec():
             self.settings = dialog.settings
@@ -1417,21 +1445,17 @@ class Window(QMainWindow):
             metric.chart.refresh(now)
         self.show_uptime(now)
         if self.recording_since is not None:
-            if self.worker and not self.worker.recorder.active:
-                self.finish_recording()
-            else:
-                self.refresh_record()
+            self.refresh_record()
         if self.worker and not self.worker.is_alive():
             self.worker = None
             if self.closing:
                 self.close()
             elif self.restarting:
                 self.restarting = False
+                self.record_pending = ''
                 self.start_worker()
 
     def closeEvent(self, event):
-        if self.recording_since is not None and self.worker:
-            self.finish_recording()
         if self.worker and self.worker.is_alive():
             self.worker.close()
             self.closing = True

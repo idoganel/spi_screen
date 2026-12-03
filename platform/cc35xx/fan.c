@@ -270,6 +270,7 @@ void fan_stats_reset(void)
     taskENTER_CRITICAL();
     fan_status_locked(&status);
     fan_metrics_reset(&fan_window, status.duty_pct, status.timeouts);
+    fan_window.rpm_last = status.rpm;
     taskEXIT_CRITICAL();
 }
 
@@ -277,6 +278,14 @@ void fan_stats_snapshot(fan_metrics_t *out)
 {
     taskENTER_CRITICAL();
     *out = fan_window;
+    taskEXIT_CRITICAL();
+}
+
+void fan_stream_status(uint32_t *rpm, uint32_t *duty)
+{
+    taskENTER_CRITICAL();
+    *rpm = fan_window.rpm_last;
+    *duty = fan_duty;
     taskEXIT_CRITICAL();
 }
 

@@ -10,6 +10,12 @@
 #define portGET_RUN_TIME_COUNTER_VALUE() prof_runtime_ticks()
 #if !CC35_OTA_LITE
 #define traceTASK_CREATE(task) sys_stats_task_create((void *)(task), (uint32_t)(((task)->pxEndOfStack - (task)->pxStack + 1) * sizeof(StackType_t)))
+#if CC35_SYS_TASKLOG
+/* SysConfig owns the TI POSIX cleanup hook. Run both before FreeRTOS frees the TCB. */
+#include <FreeRTOSConfig.h>
+#undef traceTASK_DELETE
+#define traceTASK_DELETE(task) do { sys_stats_task_delete((void *)(task)); PTLS_taskDeleteHook(task); } while (0)
+#endif
 #endif
 #endif
 void cc35_idle_hook(void);

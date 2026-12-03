@@ -18,11 +18,18 @@ TIME = ('wall_time', 't_s', 'board_t_ms', 'interval_ms')
 CONTEXT = ('playing', 'play_kind', 'source', 'event')
 DISPLAY = ('fps', 'frames', 'video_frames', 'dropped', 'underruns', 'audio_running')
 BOARD = ('dropped_total_board', 'underruns_total_board')
+BOARD_COUNTERS = ('late', 'dropped', 'missed', 'spi_errors', 'over33', 'periods', 'http_bytes')
+SINCE_RESET = ('spi_pct', 'spi_bps', 'p50_us', 'p95_ms', 'p99_us', 'max_us',
+               'video_p50_us', 'video_p95_us', 'video_p99_us', 'video_max_us',
+               'decode_p50_us', 'decode_p95_us', 'decode_p99_us', 'decode_max_us', 'min_ring', 'gap_us')
+TELEMETRY = ('telemetry_susp_us', 'telemetry_susp_max_us')
 FAN = ('fan_rpm_raw', 'fan_rpm', 'fan_duty_pct', 'fan_age_ms')
 WIFI = ('wifi_state', 'wifi_ssid', 'wifi_rssi_dbm', 'wifi_channel', 'wifi_link_uptime_ms', 'wifi_age_ms')
 XFER = ('xfer_kind', 'xfer_sent_bytes', 'xfer_total_bytes', 'xfer_kb_s', 'xfer_last_kb_s', 'session_bytes',
         'ota_mode', 'ota_running_slot', 'ota_trial', 'fw_version', 'ota_state')
 TASK_PREFIX, TASK_SUFFIX = 'cpu_task_', '_pct'
+METADATA = ('panel', 'started', 'firmware', 'bench_info', 'clip', 'update_file',
+            'rate_cap_kb_s', 'sample_rate_hz', 'baud')
 
 
 def task_name(name):
@@ -42,7 +49,24 @@ def columns(tasks=()):
     groups = [group_column(group) for group in (*CPU_GROUPS, 'Other')]
     tasks = dict.fromkeys(task_column(name) for name in tasks)
     return (*TIME, *CONTEXT, *DISPLAY, *BOARD, 'cpu_total_pct', *groups, *tasks,
-            'cpu_window_ms', 'cpu_age_ms', *FAN, *WIFI, *XFER)
+            'cpu_window_ms', 'cpu_age_ms', *FAN, *WIFI, *XFER,
+            *('board_' + key for key in BOARD_COUNTERS), 'http_kb_s',
+            *(key + '_since_reset' for key in SINCE_RESET), 'heap_min', *TELEMETRY)
+
+
+def stream_values(row, previous, sample):
+    values = {key + '_since_reset': row.get(key) for key in SINCE_RESET}
+    values.update(board_t_ms=row.get('t'), dropped_total_board=row.get('over50'),
+                  underruns_total_board=row.get('underruns'), audio_running=row.get('i2s_running'),
+                  heap_min=row.get('heap_min'))
+    if sample is not None:
+        for key in BOARD_COUNTERS:
+            start, end = previous.get(key), row.get(key)
+            if type(start) is int and type(end) is int and 0 <= start <= end:
+                values['board_' + key] = end - start
+        if 'board_http_bytes' in values:
+            values['http_kb_s'] = values['board_http_bytes'] / (sample.seconds * 1000)
+    return values
 
 
 def cell(value):
@@ -99,9 +123,9 @@ class Recorder:
                 raise OSError('Too many logs with the same name.')
             self.columns = columns(tasks)
             try:
-                file.write(f'# started={stamp.isoformat(timespec="seconds")}\r\n')
-                for key, value in meta.items():
-                    file.write(f'# {clean(key)}={clean(value)}\r\n')
+                header = dict(meta, panel='CC35xx demo', started=stamp.isoformat(timespec='seconds'))
+                for key in METADATA:
+                    file.write(f'# {key}={clean(header.get(key, ""))}\r\n')
                 writer = csv.writer(file, lineterminator='\r\n')
                 writer.writerow(self.columns)
                 file.flush()
