@@ -1591,6 +1591,14 @@ same time read. An added task contributes its full counter and a deleted task
 is absent. All task names printed by `SYS CPU`, `SYS MEM` and `SYS TASKNAMES`
 replace whitespace, `=` and `:` with `_`. The regular `SYS t=` row includes
 `fan_rpm` (cached 100 ms tach reading) and `fan_duty` (commanded percent).
+It also ends with `spi_bytes` and `spi_busy`. They contain the low 32 bits of
+the cumulative display bytes sent and the cumulative SPI busy time in 8 µs
+run-time ticks since `SYS RESET`. `spi_busy` includes the elapsed time of
+any transfer in progress at the sample. Clients subtract consecutive
+counters modulo 2³² and skip intervals where `t` goes backwards. The
+`spi_bps` and `spi_pct` fields retain their since-reset averages.
+At the maximum field widths, the row is at most 781 bytes including CRLF,
+leaving at least 242 bytes free in the 1,024-byte buffer after the terminator.
 
 The cheap snapshot calls `vTaskGetInfo(handle, ..., pdFALSE, eInvalid)` for
 registered live tasks with the scheduler suspended. This skips stack scans.
@@ -1618,8 +1626,10 @@ Run `py -3.14 tools/telemetry_cost.py --port <COM> --runs 3 --clip v_real --loop
 after `ASSET SRC psram` with the pack that contains `v_real` and `v_real_audio`
 (`tools/packload.py <COM> build/demo-real-av.bin`). `v_real` is 5 s, so `--loops 6`
 gives the 30 s, 900-frame play. The script runs each mode for 10 s idle and one play,
-modes interleaved round by round. The GUI4 `syscpu4hz` polling mode is idle-only
-because playback holds the console.
+modes interleaved round by round. `panel_stream` runs `SYS LOG 500 tasks`
+against both scenarios. `panel_poll` runs `SYS LOG 500` with `SYS CPU` at
+1 Hz and `FAN STATUS` at 4 Hz. Both `panel_poll` and the GUI4 `syscpu4hz`
+mode run only in the idle scenario because playback holds the console.
 
 ### Board result (2026-12-03)
 

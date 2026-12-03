@@ -12,7 +12,7 @@ import re
 from threading import Lock
 import time
 
-from .protocol import CPU_GROUPS
+from .protocol import CPU_GROUPS, counter_delta
 
 TIME = ('wall_time', 't_s', 'board_t_ms', 'interval_ms')
 CONTEXT = ('playing', 'play_kind', 'source', 'event')
@@ -23,6 +23,7 @@ SINCE_RESET = ('spi_pct', 'spi_bps', 'p50_us', 'p95_ms', 'p99_us', 'max_us',
                'video_p50_us', 'video_p95_us', 'video_p99_us', 'video_max_us',
                'decode_p50_us', 'decode_p95_us', 'decode_p99_us', 'decode_max_us', 'min_ring', 'gap_us')
 TELEMETRY = ('telemetry_susp_us', 'telemetry_susp_max_us')
+SPI_INTERVAL = ('spi_kb_s', 'spi_busy_pct')
 FAN = ('fan_rpm_raw', 'fan_rpm', 'fan_duty_pct', 'fan_age_ms')
 WIFI = ('wifi_state', 'wifi_ssid', 'wifi_rssi_dbm', 'wifi_channel', 'wifi_link_uptime_ms', 'wifi_age_ms')
 XFER = ('xfer_kind', 'xfer_sent_bytes', 'xfer_total_bytes', 'xfer_kb_s', 'xfer_last_kb_s', 'session_bytes',
@@ -50,7 +51,7 @@ def columns(tasks=()):
     tasks = dict.fromkeys(task_column(name) for name in tasks)
     return (*TIME, *CONTEXT, *DISPLAY, *BOARD, 'cpu_total_pct', *groups, *tasks,
             'cpu_window_ms', 'cpu_age_ms', *FAN, *WIFI, *XFER,
-            *('board_' + key for key in BOARD_COUNTERS), 'http_kb_s',
+            *('board_' + key for key in BOARD_COUNTERS), 'http_kb_s', *SPI_INTERVAL,
             *(key + '_since_reset' for key in SINCE_RESET), 'heap_min', *TELEMETRY)
 
 
@@ -61,11 +62,10 @@ def stream_values(row, previous, sample):
                   heap_min=row.get('heap_min'))
     if sample is not None:
         for key in BOARD_COUNTERS:
-            start, end = previous.get(key), row.get(key)
-            if type(start) is int and type(end) is int and 0 <= start <= end:
-                values['board_' + key] = end - start
-        if 'board_http_bytes' in values:
+            values['board_' + key] = counter_delta(previous, row, key)
+        if values['board_http_bytes'] is not None:
             values['http_kb_s'] = values['board_http_bytes'] / (sample.seconds * 1000)
+        values.update((key, getattr(sample, key)) for key in SPI_INTERVAL)
     return values
 
 

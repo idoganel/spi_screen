@@ -48,6 +48,7 @@ typedef struct {
     uint32_t decode_p50_us, decode_p95_us, decode_p99_us, decode_max_us;
     uint32_t late, dropped, underruns, min_ring, i2s_running, http_bytes;
     uint32_t over33, periods, idle_ticks, over50, fan_rpm, fan_duty;
+    uint32_t spi_bytes, spi_busy;
 } sys_line_t;
 /* Returns zero on truncation; the caller must never emit a partial line. */
 size_t sys_line_format(char *out, size_t capacity, const sys_line_t *s);

@@ -86,14 +86,18 @@ int main(void)
     s.t = 2000; s.frames = 125; s.p95_us = 12345; s.cpu_idle = 77;
     s.heap_min = UINT32_MAX; s.http_bytes = 123; s.over33 = 1; s.periods = 3; s.idle_ticks = 1540;
     s.over50 = 2; s.fan_rpm = 2450; s.fan_duty = 50;
+    s.spi_bytes = UINT32_MAX; s.spi_busy = 62500;
     size_t n = sys_line_format(text, sizeof(text), &s);
     CHECK(n == strlen(text) && strstr(text, "SYS t=2000 cpu_idle=77 fps=62.500 p95_ms=12.345 ") == text);
     CHECK(strstr(text, "heap_min=4294967295") &&
-          strstr(text, "http_bytes=123 video_fps=0.000 over33=1 periods=3 idle_ticks=1540 over50=2 fan_rpm=2450 fan_duty=50\r\n"));
+          strstr(text, "http_bytes=123 video_fps=0.000 over33=1 periods=3 idle_ticks=1540 over50=2 fan_rpm=2450 fan_duty=50 "
+                       "spi_bytes=4294967295 spi_busy=62500\r\n"));
     CHECK(!sys_line_format(tiny, sizeof(tiny), &s) && tiny[0] == 0);
     CHECK(!sys_line_format(NULL, 0, &s));
     memset(&s, 0xff, sizeof(s));
-    CHECK(sys_line_format(text, sizeof(text), &s) != 0);
+    n = sys_line_format(text, sizeof(text), &s);
+    CHECK(n == strlen(text) && n > 0 && n < 900);
+    printf("SYS line with saturated counters: %zu bytes including CRLF\n", n);
     /* A host process-CPU microbenchmark, not a fabricated M33 measurement. */
     const unsigned iterations = 1000000;
     clock_t begin = clock();

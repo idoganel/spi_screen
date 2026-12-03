@@ -11,8 +11,8 @@ from unittest.mock import Mock, call
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 
-from demo_gui.protocol import (Console, CpuWindow, Rejected, RpmFilter, Telemetry, clip_info, cpu_group_of, cpu_groups,
-                               demos, fan_status, line_kind, update_version, wifi_status)
+from demo_gui.protocol import (Console, CpuWindow, Rejected, RpmFilter, Telemetry, ThreadRanks, clip_info, cpu_group_of,
+                               cpu_groups, demos, fan_status, line_kind, update_version, wifi_status)
 from demo_gui.replay import Replay
 from demo_gui.settings import Settings, load, validate
 from demo_gui.workers import BoardWorker, Cancel
@@ -44,7 +44,8 @@ class ProtocolTests(unittest.TestCase):
         class Port:
             def __init__(self):
                 self.chunks = iter((b'> FAN STA', b'TUS\r\n',
-                    b'partial echo SYS t=500 cpu_idle=60 fps=30 p95_ms=33 spi_pct=20 heap_min=500\r\n',
+                    b'partial echo SYS t=500 cpu_idle=60 fps=30 p95_ms=33 spi_pct=20 heap_min=500 '
+                    b'spi_bytes=4294967295 spi_busy=62500\r\n',
                     b'OTA DATA verify {}\r\nFAN duty=50% rpm=2450\r\n> '))
 
             def read(self, count):
@@ -57,7 +58,8 @@ class ProtocolTests(unittest.TestCase):
         console = Console(Port(), lambda *event: events.append(event), lambda: None)
         _, replies = console.command('FAN STATUS', 'FAN duty=')
         self.assertEqual(replies, ['FAN duty=50% rpm=2450'])
-        self.assertEqual([item[1]['t'] for item in events if item[0] == 'sys'], [500])
+        row, = (data for kind, data in events if kind == 'sys')
+        self.assertEqual((row['t'], row['spi_bytes'], row['spi_busy']), (500, 4294967295, 62500))
         self.assertNotIn(('log', 'FAN STATUS'), events)
 
     def test_delta_intervals_and_reset(self):
@@ -74,6 +76,39 @@ class ProtocolTests(unittest.TestCase):
         telemetry.reset(zero=True)
         self.assertEqual(telemetry.feed(first).fps(True), 30)
         self.assertIsNone(telemetry.feed({'t': 0}))
+
+    def test_spi_interval_wrap_reset_and_legacy_rows(self):
+        telemetry = Telemetry()
+        base = dict(frames=0, video_frames=0, over50=0, underruns=0, idle_ticks=0)
+        self.assertIsNone(telemetry.feed(dict(base, t=1000, spi_bytes=2**32 - 100, spi_busy=2**32 - 200)))
+        sample = telemetry.feed(dict(base, t=1500, spi_bytes=699900, spi_busy=17300))
+        self.assertEqual((sample.spi_kb_s / 1000, sample.spi_busy_pct), (1.4, 28))
+        # The timestamp alone marks a reset, even if the new raw values exceed the old ones.
+        reset = dict(base, t=250, spi_bytes=700000, spi_busy=17500)
+        self.assertIsNone(telemetry.feed(reset))
+        self.assertTrue(telemetry.discarded)
+        sample = telemetry.feed(dict(reset, t=750, spi_bytes=1400000, spi_busy=35000))
+        self.assertEqual((sample.spi_kb_s, sample.spi_busy_pct), (1400, 28))
+        legacy = telemetry.feed(dict(base, t=1250))
+        self.assertIsNone(legacy.spi_kb_s)
+        self.assertIsNone(legacy.spi_busy_pct)
+
+    def test_threads_refresh_values_without_changing_order_for_five_seconds(self):
+        ranks = ThreadRanks()
+        tasks = {'IDLE': 60, **{f'task{i}': 10 - i for i in range(10)}}
+        rows, other = ranks.feed(tasks, 500)
+        order = [f'task{i}' for i in range(8)]
+        self.assertEqual([name for name, _ in rows], order)
+        self.assertEqual(other, 3)
+        tasks.update(task0=1, task9=40)
+        for _ in range(9):
+            rows, other = ranks.feed(tasks, 500)
+            self.assertEqual([name for name, _ in rows], order)
+            self.assertEqual(rows[0], ('task0', 1))
+            self.assertEqual(other, 42)
+        rows, _ = ranks.feed(tasks, 500)
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(rows[0], ('task9', 40))
 
     def test_wifi_status_rpm_filter_and_update_version(self):
         up = wifi_status('WIFI UP ip=10.1.2.3 rssi=-52 channel=6 uptime_ms=1000 heap_free=1 reason=0')
@@ -130,10 +165,12 @@ class ProtocolTests(unittest.TestCase):
         window = CpuWindow()
         # 10 minutes of uptime at about 1% http, then 1 s in which http runs 40% of the time.
         self.assertIsNone(window.feed(self.cpu_reading(600000, lvgl=180_000_000, IDLE=390_000_000, http=6_000_000)))
-        totals = window.feed(self.cpu_reading(601000, lvgl=180_300_000, IDLE=390_300_000, http=6_400_000))
+        totals, tasks, elapsed = window.feed(
+            self.cpu_reading(601000, lvgl=180_300_000, IDLE=390_300_000, http=6_400_000))
         self.assertAlmostEqual(totals['Wi-Fi'], 40.0)
         self.assertAlmostEqual(totals['UI'], 30.0)
         self.assertAlmostEqual(totals['Idle'], 30.0)
+        self.assertEqual((tasks['http'], elapsed), (40.0, 1000))
         # The cumulative view of the same second (6.4 s of http in 601 s) is about 1%.
         cumulative = cpu_groups(['SYS CPU task=http id=1 pct=1.06 runtime_us=6400000'])
         self.assertLess(cumulative['Wi-Fi'], 2)
@@ -143,7 +180,7 @@ class ProtocolTests(unittest.TestCase):
         window.feed(self.cpu_reading(600000, lvgl=180_000_000))
         self.assertIsNone(window.feed(self.cpu_reading(2000, lvgl=600_000)))  # window restarted
         self.assertIsNone(window.feed(self.cpu_reading(1000, lvgl=900_000)))  # window shrank
-        totals = window.feed(self.cpu_reading(2000, lvgl=1_200_000))
+        totals, _, _ = window.feed(self.cpu_reading(2000, lvgl=1_200_000))
         self.assertAlmostEqual(totals['UI'], 30.0)
         window.reset()
         self.assertIsNone(window.feed(self.cpu_reading(3000, lvgl=1_500_000)))
@@ -280,16 +317,40 @@ class ReplayTests(unittest.TestCase):
         self.until('play', lambda value: value == (True, True))
         self.worker.fan(50)
         self.assertEqual(self.until('summary'), '150 KB/s · 30.0 fps · 0 dropped · audio OK')
-        self.until('fan', lambda result: result == (2450, 50))
+        self.until('fan_stream', lambda result: result == (2450, 50, 2450))
         self.worker.submit('highlight', False)
         self.assertEqual(self.until('summary'), '150 KB/s · 30.0 fps · 0 dropped · audio off')
         commands = self.replay.commands
         self.assertEqual(commands.count('HTTP pack'), 1)
         for play in ('ASSET PLAY v_real 6', 'ASSET PLAY v_real 6 noaudio'):
             start = commands.index(play)
-            self.assertEqual(commands[start - 3:start], ['SYS RESET', 'SYS LOG 500', 'LV PAUSE'])
+            self.assertEqual(commands[start - 3:start], ['SYS RESET', 'SYS LOG 500 tasks', 'LV PAUSE'])
             self.assertEqual(commands[start + 1:start + 3], ['HTTP verify', 'LV RESUME'])
         self.assertLess(commands.index('LV RESUME'), commands.index('FAN 50'))
+
+    def test_unrecorded_play_updates_cpu_threads_fan_and_display_link(self):
+        self.start()
+        self.assertEqual(self.replay.commands.count('SYS LOG 500 tasks'), 1)
+        idle, _ = self.until('cpu')
+        idle_fan = self.until('fan_stream')
+        self.worker.submit('highlight', True)
+        self.until('play', lambda value: value == (True, True))
+        # Simulate a board-side fan change while the play owns the console.
+        self.replay.duty = 60
+        active, table = self.until('cpu')
+        rows, _, _ = self.until('threads')
+        self.assertGreater(active['Video'], idle['Video'])
+        self.assertIn(('lcd_console', 30.0), rows)
+        self.assertIn('lcd_console', table)
+        self.assertEqual(self.until('fan_stream'), (2940, 60, 2940))
+        sample, _ = self.until('display_link', lambda value: value and value[0] and value[0].spi_kb_s == 1400)
+        self.assertEqual(sample.spi_busy_pct, 28)
+        self.until('summary')
+        self.assertEqual(idle_fan, (0, 0, 0))
+        self.assertFalse({'SYS CPU', 'FAN STATUS'} & set(self.replay.commands))
+        self.worker.submit('read_cpu')
+        self.assertIn('SYS CPU window_ms=', self.until('cpu_report'))
+        self.assertEqual(self.replay.commands.count('SYS CPU'), 1)
 
     def test_flash_highlight_and_play_then_ram_and_back_without_reupload(self):
         self.start()
@@ -299,7 +360,7 @@ class ReplayTests(unittest.TestCase):
         commands = self.replay.commands
         start = commands.index('ASSET SRC flash')
         self.assertEqual(commands[start:start + 8], ['ASSET SRC flash', 'ASSET LIST', 'SYS RESET',
-                         'SYS LOG 500', 'LV PAUSE', 'ASSET PLAY v_new 6', 'HTTP verify', 'LV RESUME'])
+                         'SYS LOG 500 tasks', 'LV PAUSE', 'ASSET PLAY v_new 6', 'HTTP verify', 'LV RESUME'])
         self.assertNotIn('HTTP pack', commands)
 
         self.worker.submit('video')

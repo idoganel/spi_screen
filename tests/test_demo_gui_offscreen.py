@@ -26,6 +26,7 @@ except ModuleNotFoundError as error:
 from tempfile import TemporaryDirectory
 
 import siv_pack
+from demo_gui.protocol import Sample
 from demo_gui.replay import Replay
 from demo_gui.settings import DEFAULT_PATH, ROOT, Settings, Update, load
 from demo_gui.window import Window
@@ -51,7 +52,15 @@ class WindowTest(unittest.TestCase):
                     window.receive('connection', dict(board=True, ip='192.0.2.28',
                                    product=not lite, version='', ota=ota, noaudio=True,
                                    ota_mode='' if lite else mode, flash_mb=0 if lite else 16,
+                                   tasklog=mode == 'install', spi_hz=40000000,
                                    demos=() if lite else ('widgets', 'benchmark', 'stress', 'music')))
+                    threads = mode == 'install'
+                    window.cpu_view.button(int(threads)).click()
+                    window.receive('threads', ([(name, i + 10) for i, name in enumerate((
+                        'lcd_console', 'lvgl', 'audio', 'tcpip_threa', 'http_accept',
+                        'cme', 'transport', 'long_unknown_thread'))], 3, 21))
+                    link = Sample(0.5, 15, 0, 0, 0, 40, False, 1400, 28)
+                    window.receive('display_link', (link, 1) if threads else None)
                     # The longest realistic SSID (32 bytes) must be shortened, not clipped or push the card wider.
                     window.receive('net', dict(state='connected', ssid='Tira-Guest-Network-With-A-Long-Name', ip='192.0.2.28',
                                    rssi=-52, channel=6, uptime_ms=754000, session_bytes=4_259_000,
@@ -62,6 +71,7 @@ class WindowTest(unittest.TestCase):
                     window.refresh()
                     self.app.processEvents()
                     self.app.processEvents()
+                    self.app.processEvents()
                     self.assertEqual((window.width(), window.height()), size)
                     # Down to 1280x720 the dashboard fills the window and does not scroll.
                     scroll = window.centralWidget()
@@ -70,6 +80,30 @@ class WindowTest(unittest.TestCase):
                     self.assertEqual(window.version.isVisible(), installs)
                     self.assertFalse(window.engineering.isVisible())
                     self.assertEqual(window.install.isVisible(), installs)
+                    self.assertEqual(window.thread_view.isVisible(), threads)
+                    # The Display link card keeps its place; without counters its values are greyed out.
+                    self.assertTrue(window.link_bar.isVisible() and window.display_link.chart.isVisible())
+                    self.assertEqual(window.display_link.value.text(), '1.40 MB/s' if threads else '— MB/s')
+                    self.assertEqual(window.display_link.detail.text(),
+                                     'of 5.0 MB/s' if threads else 'Not reported by this image')
+                    self.assertEqual(window.link_busy.text(), '28 % busy' if threads else '')
+                    if threads:
+                        # Counted across the sub-tests, which share one window.
+                        self.assertRegex(window.link_errors.text(), r'^\d+ SPI errors?$')
+                    self.assertEqual(window.chip.isVisible() and window.cpu.chart.isVisible(), not threads)
+                    if threads:
+                        self.assertEqual(window.thread_rows[0][0].toolTip(), 'lcd_console')
+                        self.assertEqual(window.thread_rows[0][0].full, 'Display + video')
+                        self.assertEqual(window.cpu_free.text(), '21% free')
+                        self.assertGreater(window.display_link.chart.plot_rect().height(), 30)
+                        # Rows that do not fit 1280x720 are folded into Other, never shown with elided names.
+                        shown = [row for row in window.thread_rows if row[0].isVisible()]
+                        self.assertGreaterEqual(len(shown), 3)
+                        self.assertEqual(shown[0][0].text(), 'Display + video')
+                        for name, _, _ in shown[:-1]:
+                            self.assertEqual(name.text(), name.full)
+                        if size[1] >= 1080:
+                            self.assertEqual(len(shown), 8)
                     self.assertEqual(len(window.steps.names), 6 if installs else 2)
                     self.assertEqual(window.capability.text.text().split(' · ')[0],
                                      'Install enabled' if installs else 'Verify only')
@@ -87,7 +121,8 @@ class WindowTest(unittest.TestCase):
                                 else:
                                     self.assertGreaterEqual(widget.height(), widget.heightForWidth(widget.width()),
                                                             widget.text())
-                    for chart in (window.fps.chart, window.cpu.chart, window.rpm.chart, window.speed.chart):
+                    for chart in (window.fps.chart, window.display_link.chart, window.rpm.chart, window.speed.chart,
+                                  *([] if threads else [window.cpu.chart])):
                         self.assertGreater(chart.plot_rect().width(), 0)
                         self.assertGreater(chart.plot_rect().height(), 30)
                     # Cards stretch with the window: nothing is left empty below the last card.
@@ -190,8 +225,23 @@ class WindowTest(unittest.TestCase):
             try:
                 self.wait_for(window.av.isEnabled)
                 self.assertEqual(window.source_group.checkedButton().text(), 'RAM')
+                self.wait_for(lambda: window.rpm.value.text() == '0 RPM' and window.groups['Video'][1].text() == '2%')
+                window.cpu_view.button(1).click()
+                self.assertTrue(window.read_cpu.isEnabled())
                 window.av.click()
+                self.wait_for(lambda: window.playing)
+                self.assertFalse(window.read_cpu.isEnabled())
+                replay.duty = 60
+                self.wait_for(lambda: window.playing and window.rpm.value.text() == '2,940 RPM'
+                              and window.groups['Video'][1].text() == '33%'
+                              and window.display_link.value.text() == '1.40 MB/s'
+                              and window.cpu.value.text() == '52 %')
+                self.assertEqual(window.rpm.detail.text(), 'Target 60%')
+                self.assertEqual(window.slider.value(), 60)
+                self.assertIn('shown  2,940 RPM', window.fan_text.toPlainText())
                 self.wait_for(lambda: not window.busy and 'audio OK' in window.summary.text())
+                window.read_cpu.click()
+                self.wait_for(lambda: not window.busy and 'SYS CPU window_ms=' in window.cpu_report.toPlainText())
                 next(item for item in window.source_group.buttons() if item.text() == 'Flash').click()
                 self.assertEqual(window.source_group.checkedButton().text(), 'Flash')
                 self.assertEqual(load(path).source, 'flash')
@@ -236,7 +286,7 @@ class WindowTest(unittest.TestCase):
                                  'play_end', 'record_stop'} <= events)
                 play = [row for row in rows if row['playing'] == '1']
                 self.assertGreater(len(play), 5)
-                self.assertTrue(all(row['cpu_task_media_pct'] and row['cpu_video_pct'] and
+                self.assertTrue(all(row['cpu_task_lcd_console_pct'] and row['cpu_video_pct'] and
                                     row['fan_rpm_raw'] and row['fan_duty_pct'] for row in play))
                 parent = window.record.parentWidget()
                 self.assertTrue(parent.rect().contains(window.record.geometry()))

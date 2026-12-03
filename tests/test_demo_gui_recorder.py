@@ -444,21 +444,21 @@ class WorkerRecordingTests(unittest.TestCase):
             log = self.until('cpu')
         self.assertIn('Tmr_Svc', log[1])
         rows = self.stop_log(path)
-        stream = [row for row in rows if row['cpu_task_media_pct'] and row['interval_ms']]
+        stream = [row for row in rows if row['cpu_task_lcd_console_pct'] and row['interval_ms']]
         self.assertGreaterEqual(len(stream), 8)
         self.assertTrue(all(abs(int(row['interval_ms']) - 250) <= 20 for row in stream))
         self.assertTrue(all(row['playing'] == '0' for row in stream))
-        self.assertAlmostEqual(float(stream[-1]['cpu_task_media_pct']), 25.0, places=1)
+        self.assertAlmostEqual(float(stream[-1]['cpu_task_lcd_console_pct']), 1.6, places=1)
         self.assertEqual(stream[-1]['cpu_task_tmr_svc_pct'], '0.0')
         self.assertEqual(float(stream[-1]['cpu_window_ms']), 250)
         self.assertEqual(rows[0]['event'], 'record_start')
         self.assertEqual(rows[-1]['event'], 'record_stop')
         end = time.monotonic() + 3
-        while self.replay.commands.count('SYS LOG 500') < 2 and time.monotonic() < end:
+        while self.replay.commands.count('SYS LOG 500 tasks') < 2 and time.monotonic() < end:
             time.sleep(0.01)
         start = self.replay.commands.index('SYS LOG 250 tasks')
-        stop = self.replay.commands.index('SYS LOG 500', start)
-        self.assertFalse({'SYS CPU', 'FAN STATUS'} & set(self.replay.commands[start:stop]))
+        self.replay.commands.index('SYS LOG 500 tasks', start)
+        self.assertFalse({'SYS CPU', 'FAN STATUS'} & set(self.replay.commands))
 
     def test_a_highlight_is_logged_with_its_events(self):
         self.start()
@@ -472,7 +472,7 @@ class WorkerRecordingTests(unittest.TestCase):
         playing = [row for row in rows if row['playing'] == '1' and row['interval_ms']]
         self.assertTrue(playing)
         for row in playing:
-            for key in ('dropped', 'cpu_task_media_pct', 'cpu_video_pct', 'fan_rpm', 'fan_duty_pct',
+            for key in ('dropped', 'cpu_task_lcd_console_pct', 'cpu_video_pct', 'fan_rpm', 'fan_duty_pct',
                         'telemetry_susp_us', 'telemetry_susp_max_us'):
                 self.assertNotEqual(row[key], '', key)
         self.assertEqual(self.replay.commands.count('SYS LOG 250 tasks'), 2)
@@ -480,24 +480,32 @@ class WorkerRecordingTests(unittest.TestCase):
     def test_a_deleted_task_leaves_empty_cells_and_a_new_task_is_an_event(self):
         self.start()
         path, _ = self.start_log()
-        self.until('cpu', lambda value: 'media' in value[1])
-        self.replay.tasks = {1: ('lvgl', 7), 5: ('IDLE', 65), 8: ('audio', 28)}
-        self.until('cpu', lambda value: 'audio' in value[1])
-        row = next(row for row in self.stop_log(path) if 'new_task:audio' in row['event'])
-        self.assertEqual(row['cpu_task_media_pct'], '')
-        self.assertNotIn('cpu_task_audio_pct', row)
+        self.until('cpu', lambda value: 'lcd_console' in value[1])
+        self.replay.tasks = {1: ('lvgl', 7), 5: ('IDLE', 65), 20: ('asset', 28)}
+        self.until('cpu', lambda value: 'asset' in value[1])
+        row = next(row for row in self.stop_log(path) if 'new_task:asset' in row['event'])
+        self.assertEqual(row['cpu_task_lcd_console_pct'], '')
+        self.assertNotIn('cpu_task_asset_pct', row)
         self.assertAlmostEqual(float(row['cpu_video_pct']), 28, places=1)
 
     def test_rejected_tasks_still_records_streams(self):
         self.replay.tasklog = False
+        self.replay.spi_counters = False
         self.start()
+        self.until('fan')
+        self.until('cpu')
+        self.assertEqual([command for command in self.replay.commands if command.startswith('SYS LOG ')],
+                         ['SYS LOG 500 tasks', 'SYS LOG 500'])
         path, note = self.start_log()
         self.assertEqual(note, 'This firmware has no per-task stream')
-        self.until('fan_stream')
+        self.until('metrics')
+        self.until('metrics')
         rows = self.stop_log(path)
         self.assertTrue(any(row['board_t_ms'] and row['fan_rpm'] for row in rows))
         self.assertTrue(all(row['cpu_video_pct'] == '' for row in rows))
+        self.assertTrue(all(row['spi_kb_s'] == row['spi_busy_pct'] == '' for row in rows))
         self.assertIn('SYS LOG 250', self.replay.commands)
+        self.assertNotIn('SYS LOG 250 tasks', self.replay.commands)
 
     def test_closing_worker_saves_the_open_file(self):
         self.start()
@@ -517,18 +525,21 @@ class WorkerRecordingTests(unittest.TestCase):
                       video_p50_us=155, video_p95_us=577, video_p99_us=1343, video_max_us=3200,
                       decode_p50_us=135, decode_p95_us=215, decode_p99_us=354, decode_max_us=745,
                       min_ring=4, gap_us=29000)
-        base = dict(t=1000, idle_ticks=800, frames=30, video_frames=5, over50=2, underruns=1)
+        base = dict(t=1000, idle_ticks=800, frames=30, video_frames=5, over50=2, underruns=1,
+                    spi_bytes=10000, spi_busy=250)
         self.worker.receive('sys', dict(base, **dict.fromkeys(counters, 2)))
         self.worker.receive('tasks', TaskSample(1499, 62500, 17, 35, {1: 15625}))
         self.worker.receive('sys', dict(t=1500, idle_ticks=1100, frames=40, video_frames=12,
                             over50=3, underruns=3, heap_min=97456, fan_rpm=2499, fan_duty=51, i2s_running=1,
+                            spi_bytes=710000, spi_busy=17750,
                             **gauges, **{key: value + 2 for key, value in counters.items()}))
         self.worker.receive('sys', dict(base, **dict.fromkeys(counters, 1)))
         recorder.stop()
         _, row, reset, _ = read(path)[1]
         expected = dict(board_t_ms=1500, interval_ms=500, fps=20, frames=10, video_frames=7, dropped=1,
                         underruns=2, audio_running=1, dropped_total_board=3, underruns_total_board=3,
-                        http_kb_s=2.5, cpu_total_pct=40, cpu_ui_pct=25, cpu_window_ms=500, cpu_task_lvgl_pct=25,
+                        http_kb_s=2.5, spi_kb_s=1400, spi_busy_pct=28,
+                        cpu_total_pct=40, cpu_ui_pct=25, cpu_window_ms=500, cpu_task_lvgl_pct=25,
                         fan_rpm_raw=2499, fan_rpm=2499, fan_duty_pct=51, heap_min=97456,
                         telemetry_susp_us=17, telemetry_susp_max_us=35,
                         **{'board_' + key: value for key, value in counters.items()},
@@ -537,7 +548,11 @@ class WorkerRecordingTests(unittest.TestCase):
             self.assertEqual(float(row[key]), value, key)
         self.assertLessEqual(int(row['fan_age_ms']), 20)
         self.assertEqual(reset['event'], 'counters_reset')
-        for key in ('board_http_bytes', 'cpu_task_lvgl_pct', 'fan_rpm', 'telemetry_susp_us'):
+        spi_columns = list(row).index('spi_kb_s')
+        self.assertEqual(list(row)[spi_columns:spi_columns + 4],
+                         ['spi_kb_s', 'spi_busy_pct', 'spi_pct_since_reset', 'spi_bps_since_reset'])
+        for key in ('board_http_bytes', 'cpu_task_lvgl_pct', 'fan_rpm', 'telemetry_susp_us',
+                    'spi_kb_s', 'spi_busy_pct'):
             self.assertEqual(reset[key], '', key)
 
     def test_recording_needs_a_connected_product_board(self):

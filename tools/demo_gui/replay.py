@@ -47,9 +47,14 @@ class Replay:
         # False behaves like firmware before PS1: POST /asset/stop is a 404.
         self.stop_supported = True
         self.tasklog = True
+        self.spi_counters = True
         self.initial_tasklog = False
-        self.tasks = {1: ('lvgl', 7), 2: ('media', 25), 3: ('tcpip', 4), 4: ('ota', 5),
-                      5: ('IDLE', 58), 6: ('Tmr_Svc', 0), 7: ('sys_log', 1)}
+        # The task set and idle shares of board #2X on the 16 MB demo image (SYS CPU, 2026-12-03). The board
+        # truncates "tcpip_thread" to 15 characters minus the terminator, hence `tcpip_threa`.
+        self.tasks = {1: ('lvgl', 18), 2: ('lcd_console', 1.6), 3: ('audio', 0), 4: ('tcpip_threa', 1.5),
+                      5: ('IDLE', 73.6), 6: ('Tmr_Svc', 0), 7: ('sys_log', 1.2), 8: ('http', 0.4),
+                      9: ('http_accept', 0.1), 10: ('cme', 0.8), 11: ('transport', 1.2),
+                      12: ('eventThread', 0.6), 13: ('wifi', 0.8), 14: ('input', 0.3)}
         self.phase = 'initial'
         self.pending = ''
         self.duty = 0
@@ -112,6 +117,12 @@ class Replay:
         return (200 if result['ok'] else 422), result
 
 
+# Shares (percent) of the tasks that change while a highlight plays video, audio and an update; IDLE gives
+# up whatever they gain. The UI idles during video, the display task and the network carry the load.
+PLAY_SHARES = {'lcd_console': 30, 'lvgl': 3, 'audio': 3, 'tcpip_threa': 5, 'http': 3, 'transport': 3,
+               'cme': 1, 'eventThread': 1, 'wifi': 1.5}
+
+
 class ReplayPort:
     def __init__(self, replay):
         self.replay = replay
@@ -137,25 +148,47 @@ class ReplayPort:
     def task_names(self):
         return {number: name for number, (name, _) in self.replay.tasks.items()}
 
+    def shares(self):
+        """Percent per task number right now. While playing, IDLE pays for the busier tasks."""
+        shares = {number: share for number, (_, share) in self.replay.tasks.items()}
+        idle = next((number for number, (name, _) in self.replay.tasks.items() if name == 'IDLE'), None)
+        if self.playing and idle is not None:
+            for number, (name, _) in self.replay.tasks.items():
+                if name in PLAY_SHARES:
+                    shares[idle] += shares[number] - PLAY_SHARES[name]
+                    shares[number] = PLAY_SHARES[name]
+            shares[idle] = max(0, shares[idle])
+        return shares
+
+    def idle_share(self):
+        idle = next((number for number, (name, _) in self.replay.tasks.items() if name == 'IDLE'), None)
+        return self.shares()[idle] if idle is not None else (60 if self.playing else 80)
+
     def names_line(self):
         return 'SYS TASKNAMES ' + ' '.join(f'{number}={name}' for number, name in self.task_table.items())
 
     def stats_line(self):
+        # Replay sends changed tiles during video, and only small updates on the idle screen.
+        spi_bytes = self.video_ms * 1400 + self.frame_ms * 12
+        spi_busy = spi_bytes // 40  # 40 bytes per 8 us at the replay's 40 MHz.
         row = dict(t=self.elapsed, cpu_idle=self.idle * 100 // max(1, self.elapsed),
-                   fps=30.0, p95_ms=33.5, spi_pct=18, heap_min=140000,
+                   fps=30.0, p95_ms=33.5, spi_pct=spi_busy * 100 // max(1, self.elapsed * 125), heap_min=140000,
                    frames=self.frame_ms * 30 // 1000, video_frames=self.video_ms * 30 // 1000,
                    underruns=0, i2s_running=int(self.playing and not self.silent), idle_ticks=self.idle,
                    over50=0, late=0, dropped=0, missed=0, spi_errors=0, over33=self.video_ms * 15 // 1000,
-                   periods=self.elapsed * 30 // 1000, http_bytes=44 * self.video_ms, spi_bps=100000,
+                   periods=self.elapsed * 30 // 1000, http_bytes=44 * self.video_ms,
+                   spi_bps=spi_bytes * 1000 // max(1, self.elapsed),
                    p50_us=10000, p99_us=34000, max_us=35000, gap_us=35000, min_ring=4,
                    video_p50_us=22000, video_p95_us=28000, video_p99_us=29000, video_max_us=30000,
                    decode_p50_us=7000, decode_p95_us=10000, decode_p99_us=11000, decode_max_us=12000,
                    fan_rpm=49 * self.replay.duty, fan_duty=self.replay.duty)
+        if self.replay.spi_counters:
+            row.update(spi_bytes=spi_bytes & 0xffffffff, spi_busy=spi_busy & 0xffffffff)
         return 'SYS ' + ' '.join(f'{key}={value}' for key, value in row.items())
 
     def stream(self):
         self.elapsed += self.period
-        self.idle += self.period * (60 if self.playing else 80) // 100
+        self.idle += round(self.period * self.idle_share() / 100)
         if self.playing:
             self.video_ms += self.period
         else:
@@ -169,7 +202,8 @@ class ReplayPort:
                 lines.append(self.names_line())
             dt = self.period * 125
             susp_us = 120 if self.task_mode == 'tasks=scan' else 12
-            ticks = ' '.join(f'{number}={dt * share // 100}' for number, (_, share) in self.replay.tasks.items())
+            shares = self.shares()
+            ticks = ' '.join(f'{number}={round(dt * share / 100)}' for number, share in shares.items())
             lines.append(f'SYS TASKS t={self.elapsed} dt={dt} susp_us={susp_us} susp_max_us={susp_us} {ticks}')
         lines.append(self.stats_line())
         return '\r\n'.join(lines) + '\r\n'

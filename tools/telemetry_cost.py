@@ -14,7 +14,12 @@ from serial_config import add_baud_option
 
 ROOT = Path(__file__).resolve().parents[1]
 MODES = {'log1000': '1000', 'log250': '250', 'tasks': '250 tasks',
-         'tasks_scan': '250 tasks=scan', 'syscpu4hz': '250'}
+         'tasks_scan': '250 tasks=scan', 'syscpu4hz': '250',
+         'panel_poll': '500', 'panel_stream': '500 tasks'}
+POLL_MODES = {
+    'syscpu4hz': (('SYS CPU', 'SYS CPU window_ms=', 0.25),),
+    'panel_poll': (('FAN STATUS', 'FAN duty=', 0.25), ('SYS CPU', 'SYS CPU window_ms=', 1)),
+}
 COUNTERS = ('frames', 'video_frames', 'over33', 'over50', 'late', 'missed', 'dropped', 'underruns',
             'min_ring', 'p99_us', 'max_us', 'video_p99_us', 'video_max_us', 'decode_p99_us', 'decode_max_us')
 METRICS = ('idle_pct_mean', 'idle_pct_min', 'idle_pct_max', 'sys_log_pct', *COUNTERS,
@@ -79,6 +84,24 @@ def clip_seconds(board, clip):
     return entry['frames'] * denominator / numerator
 
 
+def wait_idle(board, until, polls):
+    deadlines = dict.fromkeys(polls, board.clock())
+    while deadlines:
+        poll = min(deadlines, key=deadlines.get)
+        due = deadlines[poll]
+        if due >= until:
+            break
+        board.wait(due)
+        if board.clock() >= until:
+            break
+        command, prefix, period = poll
+        board.command(command, prefix)
+        deadlines[poll] = due + period
+        if deadlines[poll] < board.clock():
+            deadlines[poll] = board.clock() + period
+    board.wait(until)
+
+
 def measure(board, mode, scenario, clip, duration, idle_seconds=10, loops=1):
     board.command('SYS LOG off', 'SYS LOG OK')
     if scenario == 'play':
@@ -95,18 +118,7 @@ def measure(board, mode, scenario, clip, duration, idle_seconds=10, loops=1):
             if not av or fields(av, 'ASSET AV ').get('interrupted'):
                 raise ValueError('Playback did not finish with an audio/video result.')
         else:
-            until = board.clock() + idle_seconds
-            if mode == 'syscpu4hz':
-                next_poll = board.clock()
-                while next_poll < until:
-                    board.wait(next_poll)
-                    if board.clock() >= until:
-                        break
-                    board.command('SYS CPU', 'SYS CPU window_ms=')
-                    next_poll += 0.25
-                    if next_poll < board.clock():
-                        next_poll = board.clock() + 0.25
-            board.wait(until)
+            wait_idle(board, board.clock() + idle_seconds, POLL_MODES.get(mode, ()))
         board.command('SYS LOG off', 'SYS LOG OK')
         log_on = False
         # Capture frames between the last periodic row and the play's end.
@@ -128,7 +140,7 @@ def measure(board, mode, scenario, clip, duration, idle_seconds=10, loops=1):
         dt, ticks = after['t'] - before['t'], after['idle_ticks'] - before['idle_ticks']
         if dt > 0 and ticks >= 0:
             idle.append(100 * ticks / dt)
-    if not rows or (mode in ('tasks', 'tasks_scan') and not board.tasks):
+    if not rows or ('tasks' in MODES[mode] and not board.tasks):
         raise ValueError(f'Missing periodic telemetry for {mode} {scenario}.')
     return {**distribution('idle_pct', idle), 'sys_log_pct': avg(board.tasks),
             **{key: final.get(key) for key in COUNTERS},
@@ -175,12 +187,12 @@ def run(port, args):
     info = check_image(board)
     duration = clip_seconds(board, args.clip)
     board.command('LV RESUME', 'LV OK')
-    print('syscpu4hz runs idle only because ASSET PLAY holds the console.')
+    print('syscpu4hz and panel_poll run idle only because ASSET PLAY holds the console.')
     results = []
     for scenario in ('idle', 'play'):
         for number in range(1, args.runs + 1):
             for mode in MODES:
-                if scenario == 'play' and mode == 'syscpu4hz':
+                if scenario == 'play' and mode in POLL_MODES:
                     continue
                 print(f'{scenario} {mode} {number}/{args.runs}', flush=True)
                 results.append(dict(scenario=scenario, mode=mode, run=number,

@@ -584,6 +584,8 @@ static void sys_stats_line(void)
     s.missed = sys_missed; s.gap_us = sys_gap;
     s.spi_pct = wall ? (uint32_t)(spi * 100 / wall) : 0;
     s.spi_bps = wall ? (uint32_t)(sys_spi_bytes * 125000 / wall) : 0;
+    s.spi_bytes = (uint32_t)sys_spi_bytes;
+    s.spi_busy = (uint32_t)spi;
     s.spi_errors = sys_spi_errors; s.http_bytes = sys_http_bytes;
     s.video_frames = sys_video_hist.count;
     s.video_p50_us = sys_hist_percentile(&sys_video_hist, 50);
