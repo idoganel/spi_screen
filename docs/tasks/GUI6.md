@@ -8,11 +8,13 @@ These are the remaining items from the 2026-12-03 panel review that the owner ac
 
 ## Deliverables
 
-1. **Network card: the board's receive rate.**
-   - The Upload speed chart and number come from the stream's `http_bytes` delta per interval (decimal KB/s), labelled **Board receive rate**.
-   - During a transfer, the PC-side rate (fixed in GUI4c) stays only as a tooltip.
-   - Outside transfers the chart shows the real traffic, which is usually 0.
-   - "last transfer" keeps the board's result `kb_s`.
+1. **Transfer progress and rate from the board's byte count.** GUI4c's 32 KiB send buffer works on loopback but not on the owner's PC. Board #2X, 2026-12-03: a 4.77 MB verify-only upload reported "all sent" after 0.02–0.05 s with and without the buffer, while the board took 19–24 s to receive it (board `kb_s` 194–247). Something between Python and the Wi-Fi link, most likely the antivirus HTTP scanning, accepts the whole upload at once. Keep GUI4c's buffer (harmless, and right on PCs without that layer), but take every progress figure from the board:
+   - **Network card:** the Upload speed chart and number come from the stream's `http_bytes` delta per interval (decimal KB/s), labelled **Board receive rate**. Outside transfers the chart shows the real traffic, which is usually 0. "last transfer" keeps the board's result `kb_s`.
+   - **Update card:** during a transfer, the progress bar, speed, ETA and the Download → Authenticate step use the board's bytes since the transfer started (`http_bytes` at start subtracted, clamped to the file size; HTTP headers and status polls are a negligible excess). "Waiting for board verdict…" appears only when the board's count reaches the file size or the HTTP reply arrives.
+   - **CSV:** `xfer_sent_bytes`, `xfer_kb_s` and `ota_state` (`downloading` → `authenticating`) follow the same board count. Add `xfer_pc_sent_bytes` with the PC-side value for diagnosis.
+   - Pack uploads (`POST /pack`) the same way.
+   - Fallback when the stream has no `http_bytes` (old image): today's PC-side progress, with a tooltip saying the figure is the PC's.
+   - Test with a replay board whose HTTP side accepts the whole upload at once, as on the owner's PC, while its stream `http_bytes` grows at the capped rate: progress must follow the stream.
 2. **Display card: smoothness.** Add a tile (or extend the Dropped frames tile, whichever fits 1366×768 better) with:
    - **frame time p99** for the current play, from `video_p99_us`;
    - **late frames**, from the `late` delta;
