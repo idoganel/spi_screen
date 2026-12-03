@@ -186,10 +186,11 @@ static void cc35_app(void *arg)
                              " video_xfer=" BENCH_VALUE_TEXT(CC35_VIDEO_XFER_NAME)
                              " tasklog=" BENCH_VALUE_TEXT(CC35_SYS_TASKLOG)
 #if CC35_LVGL_DEMOS
-                             " lvgl_demos=" UI_LVDEMOS_NAMES "\r\n",
+                             " lvgl_demos=" UI_LVDEMOS_NAMES
 #else
-                             " lvgl_demos=0\r\n",
+                             " lvgl_demos=0"
 #endif
+                             " audio_ring=%u\r\n",
                              CC35_BUILD_ID,
 #if CC35_SIV_OTA
                              "product-siv",
@@ -199,7 +200,7 @@ static void cc35_app(void *arg)
                              (unsigned long)st7789_actual_hz(),
                              CC35_HSM_BLOCKING ? "blocking" : "polling",
                              CC35_MEDIA_PRIO == 2 ? "media-high" : CC35_MEDIA_PRIO ? "media" : "shared",
-                             (unsigned)CC35_BENCH_TRACE, CC35_WIFI_BOUNCE_CPU ? "cpu" : "sdk");
+                             (unsigned)CC35_BENCH_TRACE, CC35_WIFI_BOUNCE_CPU ? "cpu" : "sdk", (unsigned)AUDIO_I2S_RING);
                     cc35_console_write(banner);
                 }
 #if CC35_SIV_OTA

@@ -6,7 +6,8 @@ from .protocol import RpmFilter, running_slot
 from .recorder import group_column, task_column
 
 PLAY_KINDS = {None: 'video', True: 'highlight', False: 'highlight_noaudio'}
-NO_TRANSFER = dict(xfer_kind=None, xfer_sent_bytes=None, xfer_total_bytes=None, xfer_kb_s=None)
+NO_TRANSFER = dict(xfer_kind=None, xfer_sent_bytes=None, xfer_pc_sent_bytes=None,
+                   xfer_total_bytes=None, xfer_kb_s=None)
 
 
 class SessionLog:
@@ -128,28 +129,30 @@ class SessionLog:
             self.recorder.set_state(play_kind=None, source=None)
 
     def on_pack(self, value):
-        sent, total, rate = value
-        self.recorder.set_state(xfer_kind='pack', xfer_sent_bytes=sent, xfer_total_bytes=total, xfer_kb_s=rate)
-        if sent == total:
-            self.recorder.set_state(**NO_TRANSFER)
+        self.recorder.set_state(xfer_kind='pack', xfer_sent_bytes=value.sent, xfer_pc_sent_bytes=value.pc_sent,
+                                xfer_total_bytes=value.total, xfer_kb_s=value.kb_s)
+
+    def on_transfer_done(self, value):
+        rate, _ = value
+        self.recorder.set_state(**NO_TRANSFER)
+        if type(rate) in (int, float):
+            self.recorder.set_state(xfer_last_kb_s=rate)
 
     def on_update_start(self, install):
         self.recorder.event('update_start')
         self.set_ota('downloading', xfer_kind='install' if install else 'verify', xfer_sent_bytes=0,
-                     xfer_total_bytes=None, xfer_kb_s=None)
+                     xfer_pc_sent_bytes=0, xfer_total_bytes=None, xfer_kb_s=None)
 
     def on_progress(self, value):
-        sent, total, rate = value
-        self.set_ota('authenticating' if sent == total else 'downloading', xfer_sent_bytes=sent,
-                     xfer_total_bytes=total, xfer_kb_s=rate)
+        self.set_ota('authenticating' if value.sent == value.total else 'downloading', xfer_sent_bytes=value.sent,
+                     xfer_pc_sent_bytes=value.pc_sent, xfer_total_bytes=value.total, xfer_kb_s=value.kb_s)
 
     def on_result(self, result):
         ok, reason = bool(result.get('ok')), str(result.get('reason', 'unknown'))
         self.recorder.event('update_result:ok' if ok else 'update_result:' + reason)
         state = ('staged' if result.get('staged') else 'verified') if ok else \
             'cancelled' if reason == 'cancelled' else 'failed'
-        kb_s = result.get('kb_s')
-        self.set_ota(state, xfer_last_kb_s=kb_s if type(kb_s) in (int, float) else None, **NO_TRANSFER)
+        self.set_ota(state, **NO_TRANSFER)
 
     def on_reboot(self, text):
         if text == 'Rebooting…':

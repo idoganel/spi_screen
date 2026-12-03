@@ -48,6 +48,9 @@ class Replay:
         self.stop_supported = True
         self.tasklog = True
         self.spi_counters = True
+        self.http_counters = True
+        self.http_bytes = 0
+        self.http_body = None
         self.initial_tasklog = False
         # The task set and idle shares of board #2X on the 16 MB demo image (SYS CPU, 2026-12-03). The board
         # truncates "tcpip_thread" to 15 characters minus the terminator, hence `tcpip_threa`.
@@ -95,13 +98,42 @@ class Replay:
     def transfer(self, key, progress, stop):
         self.record(key)
         began = time.monotonic()
-        for offset, line in self.script[key]:
-            if stop(max(0, began + offset - time.monotonic())):
+        records = self.script[key]
+        points = [(0, 0)]
+        total = 0
+        for offset, line in records[:-1]:
+            sent, total = map(int, line.split('/'))
+            points.append((offset, sent))
+        reply_at, reply = records[-1]
+        with self.lock:
+            self.http_body = began, points
+        try:
+            if self.http_counters and not self.lite:
+                # Windows queues the entire body immediately. The UART counter still sees the paced body.
+                progress(total, total)
+            else:
+                for offset, sent in points[1:]:
+                    if stop(max(0, began + offset - time.monotonic())):
+                        return {'ok': False, 'reason': 'cancelled'}
+                    progress(sent, total)
+            if stop(max(0, began + reply_at - time.monotonic())):
                 return {'ok': False, 'reason': 'cancelled'}
-            if line.startswith('{'):
-                return json.loads(line)
-            progress(*map(int, line.split('/')))
-        raise ValueError('Replay needs an HTTP result.')
+            return json.loads(reply)
+        finally:
+            with self.lock:
+                self.http_bytes = self.http_count(time.monotonic())
+                self.http_body = None
+
+    def http_count(self, at):
+        # The caller holds the lock so a row sees either the current body or its committed total.
+        if self.http_body is None:
+            return self.http_bytes
+        began, points = self.http_body
+        elapsed = max(0, at - began)
+        for (start, first), (end, last) in zip(points, points[1:]):
+            if elapsed < end:
+                return self.http_bytes + round(first + (last - first) * (elapsed - start) / (end - start))
+        return self.http_bytes + points[-1][1]
 
     def pack(self, ip, path, progress):
         result = self.transfer('HTTP pack', progress, lambda seconds: time.sleep(seconds))
@@ -144,6 +176,9 @@ class ReplayPort:
 
     def reset_counters(self):
         self.elapsed = self.idle = self.frame_ms = self.video_ms = 0
+        self.min_ring = 4
+        with self.replay.lock:
+            self.http_base = self.replay.http_count(time.monotonic())
 
     def task_names(self):
         return {number: name for number, (name, _) in self.replay.tasks.items()}
@@ -167,7 +202,7 @@ class ReplayPort:
     def names_line(self):
         return 'SYS TASKNAMES ' + ' '.join(f'{number}={name}' for number, name in self.task_table.items())
 
-    def stats_line(self):
+    def stats_line(self, at=None):
         # Replay sends changed tiles during video, and only small updates on the idle screen.
         spi_bytes = self.video_ms * 1400 + self.frame_ms * 12
         spi_busy = spi_bytes // 40  # 40 bytes per 8 us at the replay's 40 MHz.
@@ -176,21 +211,29 @@ class ReplayPort:
                    frames=self.frame_ms * 30 // 1000, video_frames=self.video_ms * 30 // 1000,
                    underruns=0, i2s_running=int(self.playing and not self.silent), idle_ticks=self.idle,
                    over50=0, late=0, dropped=0, missed=0, spi_errors=0, over33=self.video_ms * 15 // 1000,
-                   periods=self.elapsed * 30 // 1000, http_bytes=44 * self.video_ms,
+                   periods=self.elapsed * 30 // 1000,
                    spi_bps=spi_bytes * 1000 // max(1, self.elapsed),
-                   p50_us=10000, p99_us=34000, max_us=35000, gap_us=35000, min_ring=4,
-                   video_p50_us=22000, video_p95_us=28000, video_p99_us=29000, video_max_us=30000,
+                   p50_us=10000, p99_us=34000, max_us=35000, gap_us=35000,
+                   min_ring=self.min_ring,
+                   video_p50_us=22000, video_p95_us=25000, video_p99_us=25700 if self.video_ms else 0,
+                   video_max_us=26000,
                    decode_p50_us=7000, decode_p95_us=10000, decode_p99_us=11000, decode_max_us=12000,
                    fan_rpm=49 * self.replay.duty, fan_duty=self.replay.duty)
         if self.replay.spi_counters:
             row.update(spi_bytes=spi_bytes & 0xffffffff, spi_busy=spi_busy & 0xffffffff)
+        if self.replay.http_counters:
+            with self.replay.lock:
+                received = self.replay.http_count(at if at is not None else time.monotonic())
+            row['http_bytes'] = (received - self.http_base) & 0xffffffff
         return 'SYS ' + ' '.join(f'{key}={value}' for key, value in row.items())
 
-    def stream(self):
+    def stream(self, at=None):
         self.elapsed += self.period
         self.idle += round(self.period * self.idle_share() / 100)
         if self.playing:
             self.video_ms += self.period
+            if not self.silent:
+                self.min_ring = 3
         else:
             self.frame_ms += self.period
         lines = []
@@ -205,7 +248,7 @@ class ReplayPort:
             shares = self.shares()
             ticks = ' '.join(f'{number}={round(dt * share / 100)}' for number, share in shares.items())
             lines.append(f'SYS TASKS t={self.elapsed} dt={dt} susp_us={susp_us} susp_max_us={susp_us} {ticks}')
-        lines.append(self.stats_line())
+        lines.append(self.stats_line(at))
         return '\r\n'.join(lines) + '\r\n'
 
     def __enter__(self):
@@ -304,7 +347,7 @@ class ReplayPort:
             for offset, record in replies:
                 record = record.replace('{duty}', str(replay.duty)).replace('{rpm}', str(49 * replay.duty))
                 if record.startswith('BENCH build='):
-                    record += f' tasklog={int(replay.tasklog)}'
+                    record += f' tasklog={int(replay.tasklog)} audio_ring=4'
                 end = play and record.startswith(('ASSET OK', 'ASSET ERROR'))
                 self.output.append((now + offset, record + '\r\n', end))
             self.output.append((now + replies[-1][0], '> ', play))
@@ -336,8 +379,9 @@ class ReplayPort:
                 if play_end:
                     self.playing = False
             elif stream_due:
+                at = self.next_stream
                 self.next_stream += self.period / 1000
-                self.pending = self.stream().encode('ascii')
+                self.pending = self.stream(at).encode('ascii')
             else:
                 time.sleep(0.004)
         block, self.pending = self.pending[:size], self.pending[size:]

@@ -26,6 +26,9 @@ Under the **Highlights** strip the dashboard has two rows of cards:
 | 1, what the board is doing | **Display**, **Display link**, **Chip** | Picture, the SPI link to the panel, CPU |
 | 2, what the presenter operates | **Firmware update**, **Fan**, **Network** | Update controls, fan control, Wi-Fi |
 
+Row 1 splits the width roughly 42/24/34 so the Display card can hold its two
+columns; row 2 is 38/24/38.
+
 The Firmware update card is a third of the width: the picker, **Verify** and
 **Install** share the first row, **Send tampered file** and the trial buttons
 (**Reboot**, **Accept**, **Rollback**) the second, then the step strip, the
@@ -33,8 +36,10 @@ progress bar and the verdict. The Fan card shows the RPM beside its caption,
 a small chart, the **Off/Low/Med/High** presets and the slider.
 
 Use **Engineering** to see the console, per-task CPU table, the raw fan
-readings, build info and last update result. **Copy log** copies the console
-text. The panel uses the
+readings, build info and last update result. The console hides stream rows
+by default. **Show stream** displays up to one `SYS t=` row per second.
+`SYS TASKS` and `SYS TASKNAMES` feed the dashboard without appearing in the
+console. **Copy log** copies the text visible in the console. The panel uses the
 saved credentials file for Wi-Fi and masks the password in the console.
 
 ## Settings
@@ -101,7 +106,7 @@ in Settings, such as `build/mb16/update-0.6.0.0.siv` when running `0.5.0.0`.
 | **Video + update** | Same sequence with `ASSET PLAY <clip> <loops> noaudio`. Firmware that rejects silent playback causes the button to be disabled for that connection |
 | **Stop** | Cancels the active SIV request and calls `POST /asset/stop` (PS1). The play ends within about a second, the result line says `interrupted=1`, and the panel sends `LV RESUME`. If the route answers 404 (older firmware), the status line says "Stopping after this loop…" and playback finishes at its scheduled end. Works for both highlights and the plain **Video** button |
 | **Fan screen** | `LV RESUME`, `LV SCENE fan`, `LV DEMO live` |
-| **Video** | Selects and checks the source, then sends `LV PAUSE`, `ASSET PLAY <clip> 1` and `LV RESUME` |
+| **Video** | Selects and checks the source, then sends `SYS RESET`, the current `SYS LOG` mode, `LV PAUSE`, `ASSET PLAY <clip> 1` and `LV RESUME` |
 | **LVGL demo** | `LV SCENE <name>`. The list comes from `lvgl_demos=` in `BENCH INFO` |
 | **Off / Low / Med / High** or slider | `FAN <pct>`. Presets are 0/33/66/100. Drag updates go out at most four times a second, with a final value on release |
 | **Verify** / **Send tampered file** | `POST /ota/verify?rate=<cap>` for the selected file or a configured tampered file |
@@ -117,9 +122,9 @@ when the board's command console is busy.
 
 | Card | Source and readings |
 |---|---|
-| **Display** | `SYS t=` provides the frame rate, its 60 s chart, the dropped frames and the audio state. A dropped frame is a video presentation gap over 50 ms. |
+| **Display** | Two columns. On the left the frame-rate number sits over the 60 s chart. On the right two stacked tiles carry the smoothness and audio answers, in large type so they read from across a room. **Frame timing**: the big reading is `p99 25.7 ms of 33.3` (`video_p99_us` against the 33.3 ms frame budget; the number turns amber above the budget), then `late N · dropped N` (interval `late` counts summed over the play, and video presentation gaps over 50 ms, amber above zero). **Audio**: the state word is **Playing 44.1 kHz stereo** in teal while `i2s_running` is set (format from the clip's audio entry in `ASSET LIST`), then `N underruns` for this play (red above zero) and `buffer min 3/4`, the fewest queued audio blocks out of the ring (`min_ring` and `BENCH INFO audio_ring`). Between plays both captions end in **· last play** and keep that play's figures; the audio state reads **Played 44.1 kHz stereo**, or **No audio** after a silent play (**Idle** before the first play). The buttons **Fan screen**, **Video** and **LVGL demo** sit under the columns. |
 | **Display link** | The SPI link to the panel, from the raw `spi_bytes` and `spi_busy` counters on `SYS t=`. The big number is the throughput of the last interval in decimal MB/s, next to **of 5.0 MB/s** (`BENCH INFO spi_hz` divided by 8, 5.0 MB/s at 40 MHz). The bar under it is filled to throughput over that maximum, with **NN % busy** (the bus busy share of the same interval) beside it. A 60 s chart on the same scale follows. New SPI errors appear in red in the card header, counted for the current play, or for the connection outside a play. On firmware without the counters the card keeps its place, greyed out with **Not reported by this image**. |
-| **Chip** | Total CPU and its chart use interval idle time from `SYS t=`. **Groups** shows the six CPU groups from `SYS TASKS`. **Threads** replaces the chart with one full-width list: friendly name, bar and right-aligned percent per thread, then **Other threads**. The number moves up beside the caption, with the idle share as **NN% free** next to it. It shows up to eight threads where the window is tall enough (1920x1080) and fewer at 1280x720 and 1366x768, where the hidden ones are added to **Other threads**; names are never shortened with an ellipsis. Values update every sample. The order is ranked using a five-second smoothing time and can change at most once every five seconds. |
+| **Chip** | Total CPU and its chart use interval idle time from `SYS t=`. **Groups** shows the six CPU groups from `SYS TASKS`. **Threads** replaces the chart with one full-width list: friendly name, bar and right-aligned percent per thread, then **Other threads**. The number moves up beside the caption, with the idle share as **NN% free** next to it. It shows up to eight threads where the window is tall enough (1920x1080) and fewer at 1280x720 and 1366x768, where the hidden ones are added to **Other threads**; names are never shortened with an ellipsis. With **Engineering** open on a small screen the page scrolls and the list keeps four rows. Values update every sample. The order is ranked using a five-second smoothing time and can change at most once every five seconds. |
 | **Fan** | `SYS t=` provides measured RPM and commanded duty. The dashed target line uses 4,900 RPM at 100% duty. The number and chart show the median of the last three readings. **Engineering → Fan raw** shows raw RPM, displayed RPM and duty. |
 
 On firmware that rejects `tasks`, the panel uses the plain `SYS LOG`
@@ -149,6 +154,28 @@ button is disabled during playback.
 
 The tooltip gives the board name. Other names appear as the board prints them.
 
+## Firmware update card
+
+Firmware and RAM pack progress use the board's `http_bytes` since the
+transfer began, capped at the file size. The displayed rate and ETA use
+the board's latest receive interval. The Download step advances to
+Authenticate when the count reaches the file size, and the result can
+arrive between stream samples. On an older image without the counter,
+the tooltip identifies PC send-queue progress.
+
+The Firmware update card is as tall as the Display card at 1280x720: the
+title row holds a compact capability pill, and the step strip is 45 px high.
+
+After a verify or install, the facts under the verdict (one line of 14 px
+text, wrapping to two on an install) show the file size,
+the board's transfer time (`ms_total` when reported), average receive rate
+(`kb_s`), and the sampled Wi-Fi + Update CPU average. They include dropped
+frames when playback overlapped the transfer. Install results include
+erase/start duration (`ms_start`, which includes the erase) and the longest
+write call (`max_write_us`) when the board reports them. A line wraps only
+between facts, never inside one. Example for a verify:
+`4.77 MB · 21.0 s · 227 KB/s avg · 18% CPU · 0 dropped`.
+
 ## CSV session log (Record)
 
 **Record** requests `SYS LOG 250 tasks` on the board worker. The button shows **Starting…** while
@@ -177,8 +204,9 @@ cumulative window after its last `SYS RESET` or boot. After a reset, a delta tha
 calculated stays empty.
 
 The Update and Network cards and the CSV `xfer_*` fields follow the board's receive rate
-for firmware updates and RAM packs. The PC limits its TCP send buffer so progress stays
-close to the board. Cross-check `xfer_kb_s` with `http_kb_s`, which uses the board's own HTTP byte count.
+for firmware updates and RAM packs. The host keeps a 32 KiB socket send buffer. Windows can
+still queue the body before it reaches the board. `xfer_pc_sent_bytes` records that PC-side
+count. On images without `http_bytes`, transfer columns use the PC-side reading.
 
 | Columns in file order | Units and coverage |
 |---|---|
@@ -189,7 +217,7 @@ close to the board. Cross-check `xfer_kb_s` with `http_kb_s`, which uses the boa
 | `cpu_total_pct`, `cpu_ui_pct`, `cpu_video_pct`, `cpu_wi_fi_pct`, `cpu_update_pct`, `cpu_idle_pct`, `cpu_other_pct`, `cpu_task_<name>_pct`, `cpu_window_ms`, `cpu_age_ms` | Interval percentages. Total comes from the board’s idle ticks and the stream interval. Groups and task columns use the task snapshot window in milliseconds, with the reading’s age in milliseconds. |
 | `fan_rpm_raw`, `fan_rpm`, `fan_duty_pct`, `fan_age_ms` | Sampled RPM, displayed median RPM, commanded duty in percent, and reading age in milliseconds |
 | `wifi_state`, `wifi_ssid`, `wifi_rssi_dbm`, `wifi_channel`, `wifi_link_uptime_ms`, `wifi_age_ms` | Held connection state, network name, RSSI in dBm, channel number, link uptime and reading age in milliseconds |
-| `xfer_kind`, `xfer_sent_bytes`, `xfer_total_bytes`, `xfer_kb_s`, `xfer_last_kb_s`, `session_bytes` | Transfer kind (`pack`, `verify`, `install`), current bytes sent and total, current and last completed transfer rates in decimal KB/s, and panel session bytes sent |
+| `xfer_kind`, `xfer_sent_bytes`, `xfer_pc_sent_bytes`, `xfer_total_bytes`, `xfer_kb_s`, `xfer_last_kb_s`, `session_bytes` | Transfer kind (`pack`, `verify`, `install`), current bytes received by the board, bytes queued on the PC, file size, current and last reported transfer rates in decimal KB/s, and the session total received for panel uploads |
 | `ota_mode`, `ota_running_slot`, `ota_trial`, `fw_version`, `ota_state` | OTA capability (`verify` or `install`), running slot, trial flag (0/1), firmware version, and panel OTA state |
 | `board_late`, `board_dropped`, `board_missed`, `board_spi_errors`, `board_over33`, `board_periods`, `board_http_bytes`, `http_kb_s` | Interval counts of late video frames, dropped video frames, display refreshes over 16 ms, SPI errors, frame periods over 33,333 µs, measured frame periods, board HTTP bytes, and board HTTP rate in decimal KB/s |
 | `spi_kb_s`, `spi_busy_pct` | Interval SPI throughput in decimal KB/s and bus busy time in percent. Both are empty on older firmware without the SPI counters or when the interval crosses a reset. |
@@ -204,7 +232,7 @@ The `event` cell joins multiple markers with `|`. Markers include `record_start`
 `play_start`, `play_end`, `play_stopped`, `update_start`, `update_result:ok`,
 `update_result:<reason>`, `reboot`, `wifi_lost`, `wifi_up`, `board_disconnected`,
 `board_connected`, `counters_reset`, and `new_task:<name>`. The `counters_reset` marker indicates
-either the board’s `SYS RESET` at the start of a highlight or an interval the panel discarded
+either the board’s `SYS RESET` at the start of any play or an interval the panel discarded
 when board counters went backwards. On disconnect, the file stays open and continues on reconnect.
 A file write error ends recording and appears in the status line.
 
@@ -228,16 +256,16 @@ py -3.14 -m unittest test_demo_gui test_demo_gui_offscreen test_demo_gui_recorde
 | State pill: **Connected**, **Connecting…**, **Lost**, **Offline** | `WIFI STATUS`, a `WIFI LOST` notice, and the panel's own join attempts. **Lost** also turns the header Wi-Fi pill red and disables everything that needs the network until the board rejoins (the panel rejoins by itself, or use **Reconnect**) |
 | Network | The saved profile's name from the credentials file (the password is never read into the display or logged). With a board that was already joined and several profiles, it shows the first |
 | IP address, signal bars and dBm, channel, link up-time | `WIFI STATUS`, polled every 2 s while the console is free. While a play holds the console the last values stay on screen and the up-time keeps counting |
-| Upload speed | Estimated board receive rate, sampled about every 0.25 s during pack and update transfers. Shows **live** during upload and **last transfer** afterward |
-| Sent | Session total for pack and update bytes, estimated from upload progress |
+| Board receive rate | Decimal KB/s from the board's `http_bytes` change over each stream interval. The chart continues to show actual traffic between transfers, usually 0. **Last transfer** gives the board's result rate. Legacy images use PC-side progress during transfers and identify it in the tooltip. |
+| Received | Session total for pack and update bytes from their progress, with the PC-side fallback on legacy images |
 
 ## Five-minute demo
 
 1. **0:00–0:30** — Show the connected indicators and board display side
    by side. Start **Video + audio + update**. The first run may show pack
    loading before the clip starts.
-2. **0:30–1:30** — Follow the frame rate, dropped frames, audio and CPU
-   while the upload speed appears on the Network card. Let playback finish to show the summary.
+2. **0:30–1:30** — Follow the frame timing, audio buffer, CPU and board receive rate.
+   Let playback finish to show the summary and transfer facts.
    On a clean replay the summary is **150 KB/s · 30.0 fps · 0 dropped · audio OK**.
 3. **1:30–2:30** — Run **Video + update**. Compare the CPU chart and show
    **audio off** in the second summary.
@@ -258,7 +286,8 @@ python -B tools/demo_gui.py --replay tests/fixtures/demo_gui/showcase.log
 ```
 
 Replay supplies synthetic UART records, asset pack progress and OTA
-results. Its task stream uses the task names and typical shares of the real board
+results. The simulated PC queues the whole upload immediately while the
+board counter grows on the transcript's transfer schedule. Its task stream uses the task names and typical shares of the real board
 (`lcd_console` about 2% idle and 30% during video, `lvgl` about 18% idle, `audio`, `tcpip_threa`,
 `http`, `cme`, `transport`, `eventThread`, `wifi`, `sys_log`, `input`, `Tmr_Svc`, `IDLE`). Both clip sources, both highlights, standalone verification and tamper rejection
 are available without the board or demo files. The automated replay tests
@@ -268,4 +297,5 @@ route and through the 404 fallback.
 The sample uses `> COMMAND` headers and optional `seconds|record` prefixes
 for timed replies. Its `HTTP` sections contain byte counts and result JSON.
 The offscreen test exercises both buttons and the dashboard layout
-(verify-only, lite and product install, at four window sizes) through Qt. CTest reports it as skipped if its Python cannot import PySide6.
+(verify-only, lite and product install, at four window sizes, with both Display
+tiles and the install facts line filled) through Qt. CTest reports it as skipped if its Python cannot import PySide6.

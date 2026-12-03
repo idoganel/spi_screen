@@ -18,8 +18,8 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 
-from demo_gui.settings import Settings, Update
-from demo_gui.workers import BoardWorker, Cancel
+from demo_gui.settings import Update
+from demo_gui.workers import Cancel, Http
 import siv_pack
 import siv_push
 
@@ -59,7 +59,7 @@ class SlowReceiver(BaseHTTPRequestHandler):
 
 
 class UploadProgressTests(unittest.TestCase):
-    def check_upload(self, filename, payload, route, result, event, upload):
+    def check_upload(self, filename, payload, route, result, upload):
         build = ROOT / 'build'
         build.mkdir(exist_ok=True)
         with TemporaryDirectory(dir=build) as directory, \
@@ -75,25 +75,14 @@ class UploadProgressTests(unittest.TestCase):
             thread = Thread(target=server.handle_request, daemon=True)
             thread.start()
 
-            callbacks, meter_ticks, session_totals = [], [], []
-
-            def observe(kind, value):
-                if kind == event:
-                    meter_ticks.append((value[0], worker.session.ota_state))
-                if kind == 'net':
-                    session_totals.append(value['session_bytes'])
-
-            worker = BoardWorker(Settings(), observe)
-            if event == 'progress':
-                worker.emit('update_start', False)
-            meter = worker.meter(event)
+            callbacks = []
 
             def progress(sent, total):
-                callbacks.append((sent, total, len(server.received)))
-                meter(sent, total)
+                if sent:
+                    callbacks.append((sent, total, len(server.received)))
 
             try:
-                self.assertEqual(upload(worker, path, server.server_address[1], progress), result)
+                self.assertEqual(upload(Http(), path, server.server_address[1], progress), result)
             finally:
                 thread.join(TIMEOUT)
 
@@ -109,13 +98,6 @@ class UploadProgressTests(unittest.TestCase):
             self.assertEqual(total, len(payload))
             self.assertLessEqual(sent - received, max_ahead,
                                  f'callback at {sent:,} bytes, receiver at {received:,}')
-        self.assertGreater(len(meter_ticks), 1)
-        self.assertEqual(session_totals, [sent for sent, _ in meter_ticks])
-        self.assertEqual(session_totals, sorted(set(session_totals)))
-        self.assertEqual(session_totals[-1], len(payload))
-        if event == 'progress':
-            self.assertEqual([state for _, state in meter_ticks],
-                             ['downloading'] * (len(meter_ticks) - 1) + ['authenticating'])
 
     def test_siv_progress(self):
         chunk = 4096
@@ -124,23 +106,24 @@ class UploadProgressTests(unittest.TestCase):
         payload = header + bytes(PAYLOAD_SIZE + count * siv_pack.BLOCK)
         result = {'ok': True, 'bytes': PAYLOAD_SIZE, 'chunks': count, 'kb_s': 2000}
 
-        def upload(worker, path, port, progress):
+        def upload(client, path, port, progress):
             cancel = Cancel()
 
             def watched_progress(sent, total):
-                self.assertIsNotNone(cancel.socket)
+                if sent:
+                    self.assertIsNotNone(cancel.socket)
                 progress(sent, total)
 
             # Keep the production address IPv4-only while using an unprivileged test port.
             with patch.object(http.client.HTTPConnection, 'default_port', port), \
                     patch.object(siv_push, 'TIMEOUT', TIMEOUT):
-                code, reply = worker.http.update('127.0.0.1', Update('fixture', str(path)),
-                                                 0, watched_progress, False, cancel)
+                code, reply = client.update('127.0.0.1', Update('fixture', str(path)),
+                                            0, watched_progress, False, cancel)
             self.assertEqual(code, 200)
             self.assertIsNone(cancel.socket)
             return reply
 
-        self.check_upload('fixture.siv', payload, '/ota/verify?rate=0', result, 'progress', upload)
+        self.check_upload('fixture.siv', payload, '/ota/verify?rate=0', result, upload)
 
     def test_pack_progress(self):
         payload = bytearray(b'SPASSET1' + struct.pack('<6I', 1, PAYLOAD_SIZE, 1, 80, 32, 0))
@@ -149,12 +132,12 @@ class UploadProgressTests(unittest.TestCase):
         struct.pack_into('<I', payload, 28, crc)
         result = {'ok': True, 'bytes': len(payload), 'crc32': f'{crc:08x}', 'entries': 1, 'kb_s': 2000}
 
-        def upload(worker, path, port, progress):
-            reply, rate = worker.http.pack(f'127.0.0.1:{port}', path, progress)
+        def upload(client, path, port, progress):
+            reply, rate = client.pack(f'127.0.0.1:{port}', path, progress)
             self.assertGreater(rate, 0)
             return reply
 
-        self.check_upload('fixture.bin', payload, '/pack', result, 'pack', upload)
+        self.check_upload('fixture.bin', payload, '/pack', result, upload)
 
 
 if __name__ == '__main__':

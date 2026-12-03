@@ -36,7 +36,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(line_kind('ASSET AV v_real frames=15'), 'reply')
         self.assertEqual(fan_status('FAN duty=50% rpm=2450'), (2450, 50))
         self.assertEqual(clip_info(['v_real type=VIDEO 240x240 fps=30/1 frames=150',
-                                    'v_real_audio type=AUDIO 1x1'], 'v_real'), (5, True))
+                                    'v_real_audio type=AUDIO 44100x2'], 'v_real'), (5, (44100, 2)))
         self.assertEqual(demos({'lvgl_demos': 'widgets,stress'}), ('widgets', 'stress'))
         self.assertEqual(demos({'lvgl_demos': 0}), ())
         self.assertEqual(demos({}), ())
@@ -61,6 +61,8 @@ class ProtocolTests(unittest.TestCase):
         row, = (data for kind, data in events if kind == 'sys')
         self.assertEqual((row['t'], row['spi_bytes'], row['spi_busy']), (500, 4294967295, 62500))
         self.assertNotIn(('log', 'FAN STATUS'), events)
+        self.assertTrue(any(kind == 'stream_line' and data.startswith('SYS t=') for kind, data in events))
+        self.assertFalse(any(kind == 'log' and data.startswith('SYS t=') for kind, data in events))
 
     def test_delta_intervals_and_reset(self):
         telemetry = Telemetry()
@@ -80,18 +82,22 @@ class ProtocolTests(unittest.TestCase):
     def test_spi_interval_wrap_reset_and_legacy_rows(self):
         telemetry = Telemetry()
         base = dict(frames=0, video_frames=0, over50=0, underruns=0, idle_ticks=0)
-        self.assertIsNone(telemetry.feed(dict(base, t=1000, spi_bytes=2**32 - 100, spi_busy=2**32 - 200)))
-        sample = telemetry.feed(dict(base, t=1500, spi_bytes=699900, spi_busy=17300))
+        self.assertIsNone(telemetry.feed(dict(base, t=1000, spi_bytes=2**32 - 100, spi_busy=2**32 - 200,
+                                             http_bytes=2**32 - 1000)))
+        sample = telemetry.feed(dict(base, t=1500, spi_bytes=699900, spi_busy=17300, http_bytes=74000))
         self.assertEqual((sample.spi_kb_s / 1000, sample.spi_busy_pct), (1.4, 28))
+        self.assertEqual(sample.http_kb_s, 150)
         # The timestamp alone marks a reset, even if the new raw values exceed the old ones.
-        reset = dict(base, t=250, spi_bytes=700000, spi_busy=17500)
+        reset = dict(base, t=250, spi_bytes=700000, spi_busy=17500, http_bytes=90000)
         self.assertIsNone(telemetry.feed(reset))
         self.assertTrue(telemetry.discarded)
-        sample = telemetry.feed(dict(reset, t=750, spi_bytes=1400000, spi_busy=35000))
+        sample = telemetry.feed(dict(reset, t=750, spi_bytes=1400000, spi_busy=35000, http_bytes=90000))
         self.assertEqual((sample.spi_kb_s, sample.spi_busy_pct), (1400, 28))
+        self.assertEqual(sample.http_kb_s, 0)
         legacy = telemetry.feed(dict(base, t=1250))
         self.assertIsNone(legacy.spi_kb_s)
         self.assertIsNone(legacy.spi_busy_pct)
+        self.assertIsNone(legacy.http_kb_s)
 
     def test_threads_refresh_values_without_changing_order_for_five_seconds(self):
         ranks = ThreadRanks()
@@ -236,7 +242,7 @@ class ClipSourceTests(unittest.TestCase):
                 self.worker.command.reset_mock()
                 self.worker.network.submit.reset_mock()
                 self.worker.command.side_effect = before_upload + [ok, loaded]
-                self.assertEqual(self.worker.ensure_clip('psram', 'v_real', True), 5)
+                self.assertEqual(self.worker.ensure_clip('psram', 'v_real', True), (5, (44100, 2)))
                 self.assertEqual(self.worker.command.call_args_list, expected_commands)
                 self.assertEqual(self.worker.network.submit.call_count, int(len(expected_commands) > 2))
 
@@ -251,7 +257,7 @@ class ClipSourceTests(unittest.TestCase):
                 self.assertEqual(self.worker.command.call_args_list, [call('ASSET SRC flash', 'ASSET OK'),
                                                                       call('ASSET LIST', 'ASSET OK', 15)])
         self.worker.command.side_effect = [('ASSET OK', []), ('ASSET OK', video)]
-        self.assertEqual(self.worker.ensure_clip('flash', 'v_new', False), 4)
+        self.assertEqual(self.worker.ensure_clip('flash', 'v_new', False), (4, None))
         self.worker.network.submit.assert_not_called()
 
 
@@ -267,7 +273,7 @@ class ResetFallbackTests(unittest.TestCase):
                 raise ConnectionResetError(10054, 'forcibly closed')
 
         worker.http = Http()
-        result = worker.transfer('192.0.2.1', Settings().updates[1], False, Cancel())
+        result = worker.transfer('192.0.2.1', Settings().updates[1], False, Cancel(), Mock())
         self.assertEqual(result, {'ok': False, 'reason': 'tag', 'chunks': 5})
 
         class Silent:
@@ -276,7 +282,7 @@ class ResetFallbackTests(unittest.TestCase):
 
         worker.http = Silent()
         began = time.monotonic()
-        self.assertEqual(worker.transfer('192.0.2.1', Settings().updates[0], False, Cancel()),
+        self.assertEqual(worker.transfer('192.0.2.1', Settings().updates[0], False, Cancel(), Mock()),
                          {'ok': False, 'reason': 'transfer_failed'})
         self.assertLess(time.monotonic() - began, 3)
 
@@ -373,8 +379,8 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(commands.count('HTTP pack'), 1)
         self.assertEqual(commands.count('ASSET PLAY v_real 1'), 2)
         play = commands.index('ASSET PLAY v_new 1')
-        self.assertEqual(commands[play - 3:play + 2], ['ASSET SRC flash', 'ASSET LIST', 'LV PAUSE',
-                                                      'ASSET PLAY v_new 1', 'LV RESUME'])
+        self.assertEqual(commands[play - 5:play + 2], ['ASSET SRC flash', 'ASSET LIST', 'SYS RESET',
+                                                      'SYS LOG 500 tasks', 'LV PAUSE', 'ASSET PLAY v_new 1', 'LV RESUME'])
         self.assertEqual(self.replay.asset_source, 'psram')
 
     def test_stop_during_verify_and_noaudio_rejection(self):
@@ -467,11 +473,56 @@ class ReplayTests(unittest.TestCase):
                          ('Tira-Guest', '192.0.2.28', -15, 12, 1000))
         self.assertEqual(net['profiles'], ('Tira-Guest', 'Lab-5GHz'))
         self.assertNotIn('never-shown', repr(net))
-        # The pack and the verify each count what the PC sent: 4,110,000 + 150,000 bytes.
+        # The pack and the verify each count what the board acknowledged.
         self.worker.submit('highlight', True)
+        pack = self.until('pack', lambda value: 0 < value.sent < value.total)
+        self.assertTrue(pack.board)
+        self.assertEqual(pack.pc_sent, pack.total)
         self.until('summary')
         final = self.until('net', lambda value: value['session_bytes'] == 4_260_000)
         self.assertEqual(final['state'], 'connected')
+
+    def test_board_rate_and_update_facts_during_buffered_upload(self):
+        self.replay.bench = 'install'
+        self.replay.loaded = True
+        self.replay.overlap_delay = 0.75
+        self.start()
+        self.worker.submit('highlight', True)
+        self.until('play_stats', lambda stats: stats['playing'])
+        reading = self.until('progress', lambda value: 0 < value.sent < value.total)
+        self.assertEqual((reading.pc_sent, reading.total, reading.board), (150000, 150000, True))
+        rate, board = self.until('receive_rate')
+        self.assertTrue(board)
+        self.assertEqual(rate, reading.kb_s)
+        self.assertGreater(rate, 0)
+        self.assertLessEqual(rate, 151)
+        facts = self.until('update_facts')
+        self.assertEqual(facts, '150 KB · 1.0 s · 150 KB/s avg · 15% CPU · 0 dropped')
+        self.until('summary')
+        self.assertEqual(self.until('receive_rate', lambda value: value == (0, True)), (0, True))
+        self.worker.submit('install', Settings().highlight_update)
+        self.assertEqual(self.until('update_facts'),
+                         '150 KB · 1.2 s · 119 KB/s avg · 5% CPU · erase/start 220 ms · max write 4.6 ms')
+
+    def test_plain_video_reports_current_and_last_play_smoothness(self):
+        self.start()
+        self.worker.submit('video', source='flash')
+        start = self.until('play_stats', lambda stats: stats['playing'])
+        self.assertEqual((start['p99_us'], start['late'], start['underruns']), (None, 0, 0))
+        stats = self.until('play_stats', lambda stats: stats['audio'])
+        self.assertEqual((stats['p99_us'], stats['late'], stats['dropped']), (25700, 0, 0))
+        self.assertEqual((stats['min_ring'], stats['ring'], stats['audio_format']), (3, 4, (44100, 2)))
+        last = self.until('play_stats', lambda stats: not stats['playing'])
+        self.assertEqual(last, dict(stats, playing=False, audio=False))
+
+    def test_old_image_falls_back_to_pc_progress(self):
+        self.replay.http_counters = False
+        self.start()
+        self.worker.submit('verify', Settings().highlight_update)
+        reading = self.until('progress', lambda value: 0 < value.sent < value.total)
+        self.assertEqual(reading.sent, reading.pc_sent)
+        self.assertFalse(reading.board)
+        self.assertTrue(self.until('result')['ok'])
 
     def test_wifi_lost_notice_rejoins_the_saved_network(self):
         self.start()

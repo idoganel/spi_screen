@@ -62,6 +62,8 @@ class Console(Board):
                 self.emit('tasknames', names)
             elif reading:
                 self.emit('tasks', reading)
+        elif line.startswith('SYS t='):
+            self.emit('stream_line', line)
         elif line:
             self.emit('log', wifi.mask(line, self.networks))
         else:
@@ -122,6 +124,11 @@ def counter_delta(previous, row, key):
     return None
 
 
+def http_counter(row):
+    count = row.get('http_bytes') if row else None
+    return count if type(count) is int and 0 <= count <= U32_MASK else None
+
+
 @dataclass(frozen=True)
 class Sample:
     seconds: float
@@ -133,9 +140,23 @@ class Sample:
     audio: bool
     spi_kb_s: float | None = None
     spi_busy_pct: float | None = None
+    http_bytes: int | None = None
 
     def fps(self, playing):
         return (self.video if playing else self.frames) / self.seconds
+
+    @property
+    def http_kb_s(self):
+        return self.http_bytes / (self.seconds * 1000) if self.http_bytes is not None else None
+
+
+@dataclass(frozen=True)
+class TransferProgress:
+    sent: int
+    total: int
+    kb_s: float
+    pc_sent: int
+    board: bool
 
 
 class Telemetry:
@@ -165,9 +186,11 @@ class Telemetry:
             spi_bytes, spi_busy = ((row[key] - previous[key]) & U32_MASK for key in SPI_COUNTERS)
             spi_kb_s = spi_bytes / ms
             spi_busy_pct = spi_busy * TICK_US / (ms * 10)
+        start_http, end_http = http_counter(previous), http_counter(row)
+        http_bytes = (end_http - start_http) & U32_MASK if None not in (start_http, end_http) else None
         return Sample(ms / 1000, frames, video, drops, audio,
                       min(100, max(0, 100 - 100 * idle / ms)), bool(row.get('i2s_running')),
-                      spi_kb_s, spi_busy_pct)
+                      spi_kb_s, spi_busy_pct, http_bytes)
 
 
 def task_names_line(line):
@@ -416,7 +439,14 @@ def update_version(path):
 
 
 def clip_info(lines, clip):
-    audio = any(line.startswith(clip + '_audio type=AUDIO ') for line in lines)
+    audio = None
+    prefix = clip + '_audio type=AUDIO '
+    for line in lines:
+        if line.startswith(prefix):
+            match = re.match(r'(\d+)x(\d+)\b', line[len(prefix):])
+            if match:
+                audio = tuple(map(int, match.groups()))
+            break
     for line in lines:
         if line.startswith(clip + ' type=VIDEO '):
             row = fields(line, clip + ' ', ('frames', 'fps'))
