@@ -19,6 +19,19 @@ drawn by the panel itself (60 s window, y scale from zero, 30 fps sits on
 the top grid line), so only PySide6 and pyserial are needed. Text uses
 Segoe UI.
 
+Under the **Highlights** strip the dashboard has two rows of cards:
+
+| Row | Cards | Role |
+|---|---|---|
+| 1, what the board is doing | **Display**, **Display link**, **Chip** | Picture, the SPI link to the panel, CPU |
+| 2, what the presenter operates | **Firmware update**, **Fan**, **Network** | Update controls, fan control, Wi-Fi |
+
+The Firmware update card is a third of the width: the picker, **Verify** and
+**Install** share the first row, **Send tampered file** and the trial buttons
+(**Reboot**, **Accept**, **Rollback**) the second, then the step strip, the
+progress bar and the verdict. The Fan card shows the RPM beside its caption,
+a small chart, the **Off/Low/Med/High** presets and the slider.
+
 Use **Engineering** to see the console, per-task CPU table, the raw fan
 readings, build info and last update result. **Copy log** copies the console
 text. The panel uses the
@@ -95,30 +108,63 @@ in Settings, such as `build/mb16/update-0.6.0.0.siv` when running `0.5.0.0`.
 | **Install** / **Reboot** | `POST /ota/install?rate=<cap>` stages the image. **Reboot** sends `POST /ota/reboot` to start its trial |
 | **Accept** / **Rollback** | `POST /ota/accept` or `POST /ota/reject`, followed by `POST /ota/reboot`. The panel reconnects over UART, rejoins Wi-Fi if needed and checks the running slot |
 
-The Display and Chip cards use 500 ms telemetry, or 250 ms during recording. A dropped frame is a
-video presentation gap over 50 ms. The Fan card uses `FAN STATUS` at 4 Hz
-while the console is free. Its dashed line shows the target at 4,900 RPM
-per 100%. The number and chart show the median of the last three readings,
-so one bad tach sample cannot spike them; the raw readings are in
-**Engineering**, tab **Fan raw**. Playback blocks console commands, so the
-fan reading pauses and queued commands run when the console returns.
+## Live dashboard
+
+The panel requests `SYS LOG 500 tasks` on connect and `SYS LOG 250 tasks`
+while recording. The console pane reports the chosen mode once per connection.
+The stream keeps updating the Display, Chip and Fan cards during playback,
+when the board's command console is busy.
+
+| Card | Source and readings |
+|---|---|
+| **Display** | `SYS t=` provides the frame rate, its 60 s chart, the dropped frames and the audio state. A dropped frame is a video presentation gap over 50 ms. |
+| **Display link** | The SPI link to the panel, from the raw `spi_bytes` and `spi_busy` counters on `SYS t=`. The big number is the throughput of the last interval in decimal MB/s, next to **of 5.0 MB/s** (`BENCH INFO spi_hz` divided by 8, 5.0 MB/s at 40 MHz). The bar under it is filled to throughput over that maximum, with **NN % busy** (the bus busy share of the same interval) beside it. A 60 s chart on the same scale follows. New SPI errors appear in red in the card header, counted for the current play, or for the connection outside a play. On firmware without the counters the card keeps its place, greyed out with **Not reported by this image**. |
+| **Chip** | Total CPU and its chart use interval idle time from `SYS t=`. **Groups** shows the six CPU groups from `SYS TASKS`. **Threads** replaces the chart with one full-width list: friendly name, bar and right-aligned percent per thread, then **Other threads**. The number moves up beside the caption, with the idle share as **NN% free** next to it. It shows up to eight threads where the window is tall enough (1920x1080) and fewer at 1280x720 and 1366x768, where the hidden ones are added to **Other threads**; names are never shortened with an ellipsis. Values update every sample. The order is ranked using a five-second smoothing time and can change at most once every five seconds. |
+| **Fan** | `SYS t=` provides measured RPM and commanded duty. The dashed target line uses 4,900 RPM at 100% duty. The number and chart show the median of the last three readings. **Engineering → Fan raw** shows raw RPM, displayed RPM and duty. |
+
+On firmware that rejects `tasks`, the panel uses the plain `SYS LOG`
+stream and polls `SYS CPU` once a second and `FAN STATUS` four times a second.
+During play, the two polls wait for the console. Total CPU and the Display
+card still update from `SYS t=`. The group and thread bars hold their last
+values, and the Fan card marks its reading as paused.
+
+**Engineering → SYS CPU** shows the per-thread percentages sorted by load.
+**Read SYS CPU** displays the board's cumulative report alongside them. The
+button is disabled during playback.
+
+| Board thread name | Chip label |
+|---|---|
+| `lcd_console` | Display + video |
+| `lvgl` | UI (LVGL) |
+| `audio` | Audio |
+| `tcpip_thread`, `tcpip_threa` | TCP/IP |
+| `http`, `http_accept` | HTTP |
+| `cme` | Wi-Fi manager |
+| `transport` | Wi-Fi transport |
+| `eventThread` | Wi-Fi events |
+| `wifi` | Wi-Fi |
+| `sys_log` | Telemetry |
+| `input` | Input |
+| `Tmr_Svc` | Timers |
+
+The tooltip gives the board name. Other names appear as the board prints them.
 
 ## CSV session log (Record)
 
 **Record** requests `SYS LOG 250 tasks` on the board worker. The button shows **Starting…** while
 the worker waits up to 1.5 s for the task names. The worker then opens the file and writes the
 metadata and `record_start` row. The button shows elapsed time as `mm:ss`. **Stop** saves the log
-and restores `SYS LOG 500`. When playback holds the console, the file can close immediately and
+and restores `SYS LOG 500 tasks`. When playback holds the console, the file can close immediately and
 the stream period is restored when the console becomes available. Closing the panel or saving
 Settings also saves the open recording. The status line reports `Saved N rows…` and **Logs** opens
 the folder.
 
 The board supplies about four samples per second, including during `ASSET PLAY`. Each task’s
 share is its run time divided by the board’s snapshot interval. The dashboard and CSV use that same
-task reading. They also share the median of three fan readings from the stream. Recording pauses
-the `SYS CPU` and `FAN STATUS` polls. An older board that rejects the request still records at 4 Hz
-and shows `This firmware has no per-task stream`. Task CPU and fan cells are empty when the board
-has no corresponding stream reading. Wi-Fi status is held with its age while the console is busy.
+task reading. They also share the median of three fan readings from the stream. In polling fallback,
+the panel requests plain `SYS LOG 250` and shows `This firmware has no per-task stream`.
+The CSV records the stream at 4 Hz. Task CPU and fan cells are empty when the board supplies
+no corresponding stream reading. Wi-Fi status is held with its age while the console is busy.
 
 Task columns come from the initial name table and stay fixed for the file. The panel adds shares
 that map to the same column. A task that appears later adds a `new_task:<name>` event and contributes
@@ -146,6 +192,7 @@ close to the board. Cross-check `xfer_kb_s` with `http_kb_s`, which uses the boa
 | `xfer_kind`, `xfer_sent_bytes`, `xfer_total_bytes`, `xfer_kb_s`, `xfer_last_kb_s`, `session_bytes` | Transfer kind (`pack`, `verify`, `install`), current bytes sent and total, current and last completed transfer rates in decimal KB/s, and panel session bytes sent |
 | `ota_mode`, `ota_running_slot`, `ota_trial`, `fw_version`, `ota_state` | OTA capability (`verify` or `install`), running slot, trial flag (0/1), firmware version, and panel OTA state |
 | `board_late`, `board_dropped`, `board_missed`, `board_spi_errors`, `board_over33`, `board_periods`, `board_http_bytes`, `http_kb_s` | Interval counts of late video frames, dropped video frames, display refreshes over 16 ms, SPI errors, frame periods over 33,333 µs, measured frame periods, board HTTP bytes, and board HTTP rate in decimal KB/s |
+| `spi_kb_s`, `spi_busy_pct` | Interval SPI throughput in decimal KB/s and bus busy time in percent. Both are empty on older firmware without the SPI counters or when the interval crosses a reset. |
 | `spi_pct_since_reset`, `spi_bps_since_reset` | SPI busy time in percent and throughput in **bytes/s**, averaged since reset |
 | `p50_us_since_reset`, `p95_ms_since_reset`, `p99_us_since_reset`, `max_us_since_reset` | Display frame-time percentiles and maximum since reset. The 95th percentile is in milliseconds and the others are in microseconds. |
 | `video_p50_us_since_reset`, `video_p95_us_since_reset`, `video_p99_us_since_reset`, `video_max_us_since_reset` | Video frame-time percentiles and maximum since reset in microseconds |
@@ -211,7 +258,9 @@ python -B tools/demo_gui.py --replay tests/fixtures/demo_gui/showcase.log
 ```
 
 Replay supplies synthetic UART records, asset pack progress and OTA
-results. Both clip sources, both highlights, standalone verification and tamper rejection
+results. Its task stream uses the task names and typical shares of the real board
+(`lcd_console` about 2% idle and 30% during video, `lvgl` about 18% idle, `audio`, `tcpip_threa`,
+`http`, `cme`, `transport`, `eventThread`, `wifi`, `sys_log`, `input`, `Tmr_Svc`, `IDLE`). Both clip sources, both highlights, standalone verification and tamper rejection
 are available without the board or demo files. The automated replay tests
 also exercise the lite and the product (`ota=install`) installation and
 reboot state sequences, `WIFI LOST` and reconnect, and Stop through the

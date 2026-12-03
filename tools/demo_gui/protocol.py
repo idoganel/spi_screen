@@ -3,6 +3,7 @@
 from collections import deque
 from dataclasses import dataclass
 from ipaddress import IPv4Address
+from math import exp
 import re
 
 from benchrun import Board, ERRORS, fields
@@ -105,6 +106,20 @@ class Console(Board):
 
 
 DELTA_KEYS = ('t', 'frames', 'video_frames', 'over50', 'underruns', 'idle_ticks')
+TICK_US = 8
+U32_MASK = (1 << 32) - 1
+SPI_COUNTERS = ('spi_bytes', 'spi_busy')
+
+
+def has_spi_counters(row):
+    return all(type(row.get(key)) is int and 0 <= row[key] <= U32_MASK for key in SPI_COUNTERS)
+
+
+def counter_delta(previous, row, key):
+    start, end = previous.get(key), row.get(key)
+    if type(start) is int and type(end) is int and 0 <= start <= end:
+        return end - start
+    return None
 
 
 @dataclass(frozen=True)
@@ -116,6 +131,8 @@ class Sample:
     underruns: int
     cpu: float
     audio: bool
+    spi_kb_s: float | None = None
+    spi_busy_pct: float | None = None
 
     def fps(self, playing):
         return (self.video if playing else self.frames) / self.seconds
@@ -143,8 +160,14 @@ class Telemetry:
         if ms <= 0 or min(frames, video, drops, audio, idle) < 0:
             self.discarded = True
             return None
+        spi_kb_s = spi_busy_pct = None
+        if has_spi_counters(previous) and has_spi_counters(row):
+            spi_bytes, spi_busy = ((row[key] - previous[key]) & U32_MASK for key in SPI_COUNTERS)
+            spi_kb_s = spi_bytes / ms
+            spi_busy_pct = spi_busy * TICK_US / (ms * 10)
         return Sample(ms / 1000, frames, video, drops, audio,
-                      min(100, max(0, 100 - 100 * idle / ms)), bool(row.get('i2s_running')))
+                      min(100, max(0, 100 - 100 * idle / ms)), bool(row.get('i2s_running')),
+                      spi_kb_s, spi_busy_pct)
 
 
 def task_names_line(line):
@@ -188,9 +211,6 @@ def task_line(line):
     return None
 
 
-TICK_US = 8
-
-
 class TaskStream:
     """Join the latest task interval with its name table."""
 
@@ -213,14 +233,12 @@ class TaskStream:
         if sample is None or not sample.ticks.keys() <= self.names.keys():
             return None
         self.pending = None
-        groups = dict.fromkeys((*CPU_GROUPS, 'Other'), 0.0)
         tasks = {}
         for number, ticks in sample.ticks.items():
             name = self.names[number]
             share = ticks * 100 / sample.dt
-            groups[cpu_group_of(name)] += share
             tasks[name] = tasks.get(name, 0.0) + share
-        return groups, tasks, sample.dt * TICK_US / 1000
+        return cpu_totals(tasks), tasks, sample.dt * TICK_US / 1000
 
 
 CPU_GROUPS = {
@@ -233,6 +251,50 @@ CPU_GROUPS = {
     'Idle': ('idle',),
 }
 
+THREAD_NAMES = {
+    'lcd_console': 'Display + video',
+    'lvgl': 'UI (LVGL)',
+    'audio': 'Audio',
+    'tcpip_thread': 'TCP/IP',
+    'tcpip_threa': 'TCP/IP',
+    'http': 'HTTP',
+    'http_accept': 'HTTP',
+    'cme': 'Wi-Fi manager',
+    'transport': 'Wi-Fi transport',
+    'eventThread': 'Wi-Fi events',
+    'wifi': 'Wi-Fi',
+    'sys_log': 'Telemetry',
+    'input': 'Input',
+    'Tmr_Svc': 'Timers',
+}
+
+THREAD_LIMIT = 8
+THREAD_RANK_MS = 5000
+
+
+class ThreadRanks:
+    """Keep the visible order fixed between rankings, even when the task set changes."""
+
+    def __init__(self):
+        self.scores = {}
+        self.order = None
+        self.elapsed_ms = 0
+
+    def feed(self, tasks, window_ms):
+        active = {name: pct for name, pct in tasks.items() if cpu_group_of(name) != 'Idle'}
+        weight = 1 - exp(-window_ms / THREAD_RANK_MS)
+        if self.order is None:
+            self.scores = active.copy()
+        else:
+            self.scores = {name: self.scores.get(name, 0) * (1 - weight) + pct * weight
+                           for name, pct in active.items()}
+            self.elapsed_ms += window_ms
+        if self.order is None or self.elapsed_ms >= THREAD_RANK_MS:
+            self.order = sorted(active, key=lambda name: (-self.scores[name], name))[:THREAD_LIMIT]
+            self.elapsed_ms = 0
+        rows = [(name, active.pop(name, 0)) for name in self.order]
+        return rows, sum(active.values())
+
 
 def cpu_group_of(name):
     name = name.lower()
@@ -241,16 +303,28 @@ def cpu_group_of(name):
 
 def cpu_groups(lines):
     """Cumulative share since the board's last SYS RESET (what SYS CPU reports)."""
-    totals = dict.fromkeys((*CPU_GROUPS, 'Other'), 0.0)
+    return cpu_totals(cpu_tasks(lines))
+
+
+def cpu_tasks(lines):
+    tasks = {}
     for line in lines:
         if line.startswith('SYS CPU task='):
             row = fields(line, 'SYS CPU ', ('task', 'pct'))
-            totals[cpu_group_of(str(row['task']))] += row['pct']
+            name = str(row['task'])
+            tasks[name] = tasks.get(name, 0.0) + row['pct']
+    return tasks
+
+
+def cpu_totals(tasks):
+    totals = dict.fromkeys((*CPU_GROUPS, 'Other'), 0.0)
+    for name, pct in tasks.items():
+        totals[cpu_group_of(name)] += pct
     return totals
 
 
 class CpuWindow:
-    """Per-interval group load from successive SYS CPU readings.
+    """Per-interval load from successive SYS CPU readings.
 
     SYS CPU is an average since the last SYS RESET, so after minutes of uptime a short burst such as an
     install barely moves it. Each row carries the task's cumulative runtime_us, so the difference between
@@ -279,13 +353,14 @@ class CpuWindow:
             # First reading, or the board reset its window: nothing to subtract yet.
             return None
         elapsed_us = (window_ms - previous[1]) * 1000
-        totals = dict.fromkeys((*CPU_GROUPS, 'Other'), 0.0)
+        tasks = {}
         for key, used in runtime.items():
             delta = used - previous[0].get(key, 0)
             if delta < 0:
                 return None
-            totals[cpu_group_of(key[0])] += 100.0 * delta / elapsed_us
-        return totals
+            name = key[0]
+            tasks[name] = tasks.get(name, 0.0) + 100.0 * delta / elapsed_us
+        return cpu_totals(tasks), tasks, elapsed_us / 1000
 
 
 def fan_status(line):

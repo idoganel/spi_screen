@@ -9,7 +9,7 @@ import re
 from string import Template
 import time
 
-from PySide6.QtCore import (QPointF, QRectF, QObject, QSignalBlocker, Qt, QTimer, QUrl, Signal, Slot)
+from PySide6.QtCore import (QEvent, QPointF, QRectF, QObject, QSignalBlocker, Qt, QTimer, QUrl, Signal, Slot)
 from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontMetricsF, QKeySequence, QLinearGradient, QPainter,
                            QPainterPath, QPen, QShortcut)
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QDialogButtonBox,
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, Q
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
     QSizePolicy, QSlider, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .protocol import CPU_GROUPS, RpmFilter, running_slot, update_version
+from .protocol import CPU_GROUPS, THREAD_LIMIT, THREAD_NAMES, RpmFilter, running_slot, update_version
 from .settings import file_path, save, validate
 from .workers import BoardWorker
 
@@ -92,6 +92,7 @@ QPushButton:hover, QComboBox:hover { border-color: $teal; background: #2a4356; }
 QPushButton:pressed { background: #1c2f3d; }
 QPushButton:disabled, QComboBox:disabled { color: #7f93a3; background: #16262f; border-color: #2a3e4d; }
 QPushButton:checked { border-color: $teal; color: $teal; }
+QPushButton[compact="true"] { padding: $p2 $p8; min-height: $p16; font-size: $p13; }
 QPushButton[primary="true"]:enabled { background: $teal; color: #0b1620; border: 1px solid $teal; font-weight: 700; }
 QPushButton[primary="true"]:enabled:hover { background: #72eadc; border-color: #72eadc; }
 QPushButton[primary="true"]:enabled:pressed { background: #3fc3b2; }
@@ -403,6 +404,10 @@ class Stepper(QWidget):
         left = (self.width() - width * count) / 2
         font = QFont(self.font())
         font.setPixelSize(max(9, round(14 * unit)))
+        # Six steps in a third-width card: shrink the labels (bold is the widest) until the longest fits its cell.
+        font.setBold(True)
+        while font.pixelSize() > 9 and max(QFontMetricsF(font).horizontalAdvance(n) for n in self.names) > width - 2 * unit:
+            font.setPixelSize(font.pixelSize() - 1)
         for i, (name, state) in enumerate(zip(self.names, self.states)):
             cx = left + (i + 0.5) * width
             if i:
@@ -552,7 +557,8 @@ class Metric(QFrame):
     def __init__(self, name, maximum=None, target=False, big=True, embed_chart=True, tile=False, step=None, inline=False):
         super().__init__()
         self.setProperty('metric', True)
-        self.big = big
+        self.big = self.default_big = big
+        self.shown = ('—', '', None)
         self.value = RichLabel()
         self.value.tight = True
         self.chart = Chart(maximum, target, step) if maximum else None
@@ -563,23 +569,38 @@ class Metric(QFrame):
         if tile:
             self.setProperty('tile', True)
             layout.setContentsMargins(14, 8, 14, 8)
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        head.addWidget(label(name, 'caption'))
-        head.addStretch()
-        head.addWidget(self.detail)
+        self.head = QHBoxLayout()
+        self.head.setSpacing(10)
+        self.head.addWidget(label(name, 'caption'))
+        self.head.addStretch()
+        self.head.addWidget(self.detail)
+        layout.addLayout(self.head)
+        layout.addWidget(self.value)
+        self.inline = False
         if inline:
-            # Caption left, number right on one row: the chart below keeps the height.
-            head.addWidget(self.value)
-        layout.addLayout(head)
-        if not inline:
-            layout.addWidget(self.value)
+            self.set_inline(True)
         if self.chart and embed_chart:
             layout.addSpacing(6)
             layout.addWidget(self.chart, 1)
         self.show_text('—', '')
 
+    def set_inline(self, inline):
+        """Caption left, number right on one row (smaller type): the rows below get the height."""
+        if inline == self.inline:
+            return
+        self.inline = inline
+        if inline:
+            self.layout().removeWidget(self.value)
+            self.head.addWidget(self.value)
+            self.big = False
+        else:
+            self.head.removeWidget(self.value)
+            self.layout().insertWidget(1, self.value)
+            self.big = self.default_big
+        self.show_text(*self.shown)
+
     def show_text(self, text, unit, color=None):
+        self.shown = (text, unit, color)
         color = color or (DIM if text == '—' else None)
         kind = 'big' if self.big else 'med'
         self.value.set_parts([(text, kind, color), ((' ' + unit) if unit else '', 'unit' if self.big else 'medunit')])
@@ -680,6 +701,7 @@ class Window(QMainWindow):
         self.busy = self.closing = self.restarting = False
         self.playing = False
         self.drops = self.gaps = 0
+        self.spi_errors = self.play_spi_errors = 0
         self.last_drag = -float('inf')
         self.stop_requested = False
         self.record_blocked = False
@@ -694,6 +716,12 @@ class Window(QMainWindow):
         self.link_clock = None
         self.rpm_filter = RpmFilter()
         self.rpm_rows = deque(maxlen=40)
+        self.free_text = ''
+        self.last_threads = None
+        self.thread_fit = QTimer(self)
+        self.thread_fit.setSingleShot(True)
+        self.thread_fit.setInterval(0)
+        self.thread_fit.timeout.connect(self.fit_threads)
         self.build()
         self.apply_scale(1.0)
         self.refresh_controls()
@@ -778,15 +806,17 @@ class Window(QMainWindow):
 
         cards = QHBoxLayout()
         cards.setSpacing(10)
-        cards.addWidget(self.display_card(), 46)
-        cards.addWidget(self.chip_card(), 27)
-        cards.addWidget(self.fan_card(), 27)
+        # Row 1 is what the board does (picture, display link, CPU); row 2 is what the presenter operates.
+        cards.addWidget(self.display_card(), 38)
+        cards.addWidget(self.link_card(), 26)
+        cards.addWidget(self.chip_card(), 36)
         outer.addLayout(cards, 10)
         lower = QHBoxLayout()
         lower.setSpacing(10)
-        lower.addWidget(self.update_card(), 63)
-        lower.addWidget(self.network_card(), 37)
-        outer.addLayout(lower, 8)
+        lower.addWidget(self.update_card(), 38)
+        lower.addWidget(self.fan_card(), 24)
+        lower.addWidget(self.network_card(), 38)
+        outer.addLayout(lower, 9)
 
         self.engineering = self.engineering_panel()
         self.engineering.hide()
@@ -809,8 +839,8 @@ class Window(QMainWindow):
         self.dropped = Metric('Dropped frames', big=False, tile=True)
         self.audio = Metric('Audio', big=False, tile=True)
         top.addWidget(self.fps, 1)
-        top.addWidget(self.dropped, 0, Qt.AlignmentFlag.AlignTop)
-        top.addWidget(self.audio, 0, Qt.AlignmentFlag.AlignTop)
+        for metric in (self.dropped, self.audio):
+            top.addWidget(metric, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(top)
         layout.addWidget(self.fps.chart, 1)
         actions = QHBoxLayout()
@@ -825,12 +855,44 @@ class Window(QMainWindow):
         layout.addLayout(actions)
         return card
 
+    def link_card(self):
+        """The SPI link to the panel: throughput against the maximum, how busy it is, and its history."""
+        card, layout = panel('Display link')
+        self.link_errors = label('', 'caption')
+        self.link_errors.setStyleSheet(f'color: {RED}; font-weight: 600;')
+        card.head.addWidget(self.link_errors)
+        self.display_link = Metric('Throughput', 1, embed_chart=False)
+        layout.addWidget(self.display_link)
+        usage = QHBoxLayout()
+        usage.setSpacing(10)
+        self.link_bar = meter()
+        self.link_bar.setProperty('thick', True)
+        self.link_busy = label('', 'fact')
+        usage.addWidget(self.link_bar, 1)
+        usage.addWidget(self.link_busy)
+        layout.addLayout(usage)
+        layout.addSpacing(4)
+        layout.addWidget(self.display_link.chart, 1)
+        self.show_display_link(None)
+        return card
+
     def chip_card(self):
         card, layout = panel('Chip')
+        self.chip = card
+        self.cpu_view = QButtonGroup(self)
+        for index, caption in enumerate(('Groups', 'Threads')):
+            toggle = QPushButton(caption)
+            toggle.setProperty('compact', True)
+            toggle.setCheckable(True)
+            self.cpu_view.addButton(toggle, index)
+            card.head.addWidget(toggle)
+            toggle.setChecked(index == 0)
         self.cpu = Metric('CPU load', 100)
         layout.addWidget(self.cpu, 1)
         self.groups = {}
-        group_layout = QGridLayout()
+        self.group_view = QWidget()
+        group_layout = QGridLayout(self.group_view)
+        group_layout.setContentsMargins(0, 0, 0, 0)
         group_layout.setHorizontalSpacing(8)
         group_layout.setVerticalSpacing(1)
         # Two groups per row: three short rows leave the CPU chart more height than six.
@@ -845,12 +907,41 @@ class Window(QMainWindow):
         group_layout.setColumnStretch(1, 1)
         group_layout.setColumnStretch(5, 1)
         group_layout.setColumnMinimumWidth(3, 12)
-        layout.addLayout(group_layout)
+        layout.addWidget(self.group_view)
+
+        # One full-width column, so the friendly names never need shortening. The CPU chart gives way to it
+        # (see show_cpu_view): eight rows and the chart do not fit in the card at 1280x720.
+        self.thread_view = QWidget()
+        thread_layout = QGridLayout(self.thread_view)
+        thread_layout.setContentsMargins(0, 0, 0, 0)
+        thread_layout.setHorizontalSpacing(10)
+        thread_layout.setVerticalSpacing(2)
+        self.thread_grid = thread_layout
+        self.thread_rows = []
+        self.thread_limit = THREAD_LIMIT
+        for i in range(THREAD_LIMIT + 1):
+            name, bar, result = Elided('group'), meter(), label('0%', 'group')
+            result.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            for column, widget in enumerate((name, bar, result)):
+                thread_layout.addWidget(widget, i, column)
+            if i < THREAD_LIMIT:
+                for widget in (name, bar, result):
+                    widget.hide()
+                self.thread_rows.append((name, bar, result))
+            else:
+                name.set_full('Other threads')
+                self.other_threads = bar, result
+        thread_layout.setColumnStretch(1, 1)
+        # The idle share rides on the CPU header line, not on a row of its own, so it can never collide with a value.
+        self.cpu_free = self.cpu.detail
+        layout.addWidget(self.thread_view)
+        self.thread_view.hide()
+        self.cpu_view.idToggled.connect(self.show_cpu_view)
         return card
 
     def fan_card(self):
         card, layout = panel('Fan')
-        self.rpm = Metric('Fan speed', 5200, target=True)
+        self.rpm = Metric('Fan speed', 5200, target=True, big=False, inline=True)
         self.rpm.detail.setText('Target —')
         self.rpm.detail.setStyleSheet(f'color: {AMBER};')
         layout.addWidget(self.rpm, 1)
@@ -872,9 +963,11 @@ class Window(QMainWindow):
         return card
 
     def update_card(self):
-        card, layout = panel('Firmware update', 'AES-SIV over Wi-Fi')
-        # Right of the title: what the running image is, then what it can do.
+        card, layout = panel('Firmware update', 'AES-SIV')
+        # Right of the title: what the image can do. What it is runs in the header pill, so `running` stays
+        # hidden: this card is a third of the screen wide and has no room for both.
         self.running = label('', 'muted')
+        self.running.hide()
         self.capability = Pill('', 'idle')
         self.capability.hide()
         card.head.addWidget(self.running)
@@ -888,15 +981,21 @@ class Window(QMainWindow):
         self.reboot = button('Reboot', lambda: self.request('reboot'))
         self.accept = button('Accept', lambda: self.request('accept'))
         self.rollback = button('Rollback', lambda: self.request('rollback'))
+        # Two rows: the card is narrow. Choose and send on the first, the trial steps and the tampered file on the second.
         controls = QHBoxLayout()
         controls.setSpacing(8)
-        for item in (self.updates, self.verify, self.install, self.tampered):
-            controls.addWidget(item)
-        controls.addStretch(1)
-        # The trial controls follow the install on the step strip below: reboot, trial, accepted.
-        for item in (self.reboot, self.accept, self.rollback):
+        controls.addWidget(self.updates, 1)
+        for item in (self.verify, self.install):
             controls.addWidget(item)
         layout.addLayout(controls)
+        trial = QHBoxLayout()
+        trial.setSpacing(8)
+        trial.addWidget(self.tampered)
+        trial.addStretch(1)
+        # The trial controls follow the install on the step strip below: reboot, trial, accepted.
+        for item in (self.reboot, self.accept, self.rollback):
+            trial.addWidget(item)
+        layout.addLayout(trial)
         self.steps = Stepper(VERIFY_STEPS)
         layout.addWidget(self.steps)
         self.progress = meter()
@@ -960,10 +1059,24 @@ class Window(QMainWindow):
         tabs = Tabs()
         self.raw, self.cpu_text, self.bench, self.result_text, self.fan_text = (QPlainTextEdit() for _ in range(5))
         self.raw.setMaximumBlockCount(2000)
-        for widget, name in ((self.raw, 'Console'), (self.cpu_text, 'SYS CPU'), (self.fan_text, 'Fan raw'),
+        cpu_tab = QWidget()
+        cpu_box = QHBoxLayout(cpu_tab)
+        cpu_box.setContentsMargins(0, 0, 0, 0)
+        self.cpu_report = QPlainTextEdit()
+        for text in (self.cpu_text, self.cpu_report):
+            text.setReadOnly(True)
+            text.setMinimumHeight(64)
+            cpu_box.addWidget(text, 1)
+        self.cpu_text.setPlaceholderText('Waiting for thread load…')
+        self.cpu_report.setPlaceholderText('Cumulative board report')
+        self.cpu_report.hide()
+        self.read_cpu = button('Read SYS CPU', lambda: self.request('read_cpu'))
+        cpu_box.addWidget(self.read_cpu, 0, Qt.AlignmentFlag.AlignTop)
+        for widget, name in ((self.raw, 'Console'), (cpu_tab, 'SYS CPU'), (self.fan_text, 'Fan raw'),
                              (self.bench, 'BENCH INFO'), (self.result_text, 'Last result JSON')):
-            widget.setReadOnly(True)
-            widget.setMinimumHeight(64)
+            if widget is not cpu_tab:
+                widget.setReadOnly(True)
+                widget.setMinimumHeight(64)
             tabs.addTab(widget, name)
         layout.addWidget(tabs, 1)
         commands = QHBoxLayout()
@@ -996,8 +1109,15 @@ class Window(QMainWindow):
         self.steps.set_scale(scale)
         self.slider.setMinimumHeight(round(26 * scale))
         self.progress.setFixedHeight(max(8, round(14 * scale)))
-        for bar, _ in self.groups.values():
+        for bar, _ in (*self.groups.values(), *(row[1:] for row in self.thread_rows), self.other_threads):
             bar.setFixedHeight(max(6, round(8 * scale)))
+        self.link_bar.setFixedHeight(max(8, round(14 * scale)))
+        # Thread rows: a name column as wide as the longest friendly name, and a percent column for "100%".
+        sample = self.thread_rows[0][0]
+        sample.ensurePolished()
+        names = {*THREAD_NAMES.values(), 'Other threads'}
+        self.thread_grid.setColumnMinimumWidth(0, max(sample.fontMetrics().horizontalAdvance(n) for n in names) + 4)
+        self.thread_grid.setColumnMinimumWidth(2, sample.fontMetrics().horizontalAdvance('100%') + 2)
         for text in self.findChildren(Elided):
             text.fit()
 
@@ -1010,6 +1130,7 @@ class Window(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.fit_scale()
+        self.thread_fit.start()
 
     def start_worker(self):
         self.worker = BoardWorker(self.settings, self.events.received.emit, self.replay)
@@ -1076,15 +1197,20 @@ class Window(QMainWindow):
         self.reconnect.setEnabled(bool(connected and ready and self.net.get('profiles')))
         self.profile.setEnabled(bool(ready))
         self.command.setEnabled(bool(connected))
+        self.read_cpu.setEnabled(bool(product and ready and not self.playing))
         self.refresh_record()
 
     def set_fan(self, value):
         self.saved_notice_timer.stop()
         with QSignalBlocker(self.slider):
             self.slider.setValue(value)
-        self.rpm.detail.setText(f'Target {value}% · paused' if self.playing else f'Target {value}%')
+        self.show_fan_target(value)
         if self.worker:
             self.worker.fan(value)
+
+    def show_fan_target(self, duty):
+        paused = self.playing and not self.connection.get('tasklog')
+        self.rpm.detail.setText(f'Target {duty}%' + (' · paused' if paused else ''))
 
     def drag_fan(self, value):
         now = time.monotonic()
@@ -1224,6 +1350,9 @@ class Window(QMainWindow):
 
     @Slot(str, object)
     def receive(self, event, value):
+        if event in ('connection', 'summary', 'net', 'result'):
+            # These change what is on screen (buttons, a wrapped summary), so how many thread rows fit.
+            self.thread_fit.start()
         if event == 'connection':
             self.connection = value
             self.board.set('Board online' if value['board'] else 'Board offline', 'ok' if value['board'] else 'warn')
@@ -1243,37 +1372,56 @@ class Window(QMainWindow):
                 self.demo.setCurrentIndex(-1)
             if not value['board']:
                 self.show_net(dict(self.net, state='offline', ip='', rssi=None, channel=None, uptime_ms=None))
+                self.spi_errors = self.play_spi_errors = 0
+                self.display_link.chart.samples.clear()
+                self.show_display_link(None)
+                self.cpu_report.clear()
+                self.cpu_report.hide()
+            spi_hz = value.get('spi_hz')
+            self.display_link.chart.minimum_max = spi_hz / 8_000_000 if spi_hz else 1
             self.show_link()
             self.refresh_controls()
         elif event == 'net':
             self.show_net(value)
         elif event == 'metrics':
             self.show_metrics(*value)
+        elif event == 'display_link':
+            self.show_display_link(value)
         elif event in ('fan', 'fan_stream'):
             raw, duty = value[:2]
             if not self.slider.isSliderDown():
                 with QSignalBlocker(self.slider):
                     self.slider.setValue(duty)
-            self.rpm.detail.setText(f'Target {duty}%')
+            self.show_fan_target(duty)
             # A single bad tach sample (twice the real speed) must not spike the chart: show the median of three.
             rpm = value[2] if event == 'fan_stream' else self.rpm_filter.push(raw)
             self.rpm.set(f'{rpm:,}', rpm, duty * 49, unit='RPM')
             self.rpm_rows.append(f'raw {raw:>6,} RPM   shown {rpm:>6,} RPM   duty {duty}%')
             self.fan_text.setPlainText('\n'.join(reversed(self.rpm_rows)))
         elif event == 'play':
-            self.playing, _ = value
-            self.refresh_record()
-            self.rpm_filter.clear()
-            if self.playing:
-                self.drops = self.gaps = 0
-                if self.recording_since is None:
-                    self.rpm.detail.setText(f'Target {self.slider.value()}% · paused')
+            playing, _ = value
+            if playing != self.playing:
+                self.playing = playing
+                self.refresh_controls()
+                self.rpm_filter.clear()
+                if playing:
+                    self.drops = self.gaps = self.play_spi_errors = 0
+                self.show_fan_target(self.slider.value())
+                self.show_spi_errors()
         elif event == 'cpu':
             totals, raw = value
-            self.cpu_text.setPlainText(raw)
+            if raw != self.cpu_text.toPlainText():
+                scroll = self.cpu_text.verticalScrollBar()
+                position = scroll.value()
+                self.cpu_text.setPlainText(raw)
+                scroll.setValue(position)
             for group, (bar, result) in self.groups.items():
-                bar.setValue(min(1000, round(totals[group] * 10)))
-                result.setText(f'{totals[group]:.0f}%')
+                self.show_cpu_bar(bar, result, totals[group])
+        elif event == 'threads':
+            self.show_threads(*value)
+        elif event == 'cpu_report':
+            self.cpu_report.setPlainText(value)
+            self.cpu_report.show()
         elif event == 'busy':
             self.busy = value
             if not self.busy:
@@ -1399,6 +1547,97 @@ class Window(QMainWindow):
         else:
             self.audio.set('Idle', 0, color=DIM)
 
+    def show_display_link(self, reading):
+        """Display link card. Without counters (older image, or no board) it stays in place but greyed."""
+        supported = reading is not None
+        sample, errors = reading if supported else (None, 0)
+        if errors:
+            self.spi_errors += errors
+            if self.playing:
+                self.play_spi_errors += errors
+        self.show_spi_errors()
+        spi_hz = self.connection.get('spi_hz')
+        maximum = spi_hz / 8_000_000 if spi_hz else 0
+        if not supported:
+            hint = 'Not reported by this image' if self.connection.get('board') else ''
+            self.display_link.detail.setText(hint)
+        else:
+            self.display_link.detail.setText(f'of {maximum:.1f} MB/s' if maximum else '')
+        if sample is None or sample.spi_kb_s is None:
+            self.display_link.show_text('—', 'MB/s')
+            self.link_bar.setValue(0)
+            self.link_busy.setText('—' if supported else '')
+            return
+        rate = sample.spi_kb_s / 1000
+        self.display_link.set(f'{rate:.2f}', rate, unit='MB/s')
+        self.link_bar.setValue(round(1000 * min(1.0, rate / maximum)) if maximum else 0)
+        self.link_busy.setText(f'{sample.spi_busy_pct:.0f} % busy')
+
+    def show_spi_errors(self):
+        errors = self.play_spi_errors if self.playing else self.spi_errors
+        unit = 'error' if errors == 1 else 'errors'
+        self.link_errors.setText(f'{errors} SPI {unit}' if errors else '')
+
+    def show_cpu_view(self, index, checked):
+        if not checked:
+            return
+        threads = index == 1
+        self.group_view.setVisible(not threads)
+        self.thread_view.setVisible(threads)
+        # Threads view: the number moves up beside the caption and the chart makes room for the rows.
+        self.cpu.set_inline(threads)
+        self.cpu.chart.setVisible(not threads)
+        self.thread_fit.start()
+        if not threads:
+            self.cpu_free.setText('')
+        elif self.free_text:
+            self.cpu_free.setText(self.free_text)
+
+    @staticmethod
+    def show_cpu_bar(bar, result, pct):
+        bar.setValue(max(0, min(1000, round(pct * 10))))
+        result.setText(f'{pct:.0f}%')
+
+    def fit_threads(self):
+        """Show as many thread rows as the screen holds without scrolling: all 8 where there is room, fewer
+        (the rest folded into Other) at 1280x720. Names are never elided to make room."""
+        if self.cpu_view.checkedId() != 1:
+            return
+        scroll = self.centralWidget()
+        main = scroll.widget().layout()
+        for limit in range(THREAD_LIMIT, 0, -1):
+            self.thread_limit = limit
+            if self.last_threads:
+                self.show_threads(*self.last_threads)
+            # Layout caches only drop when the geometry change is propagated and the layout request delivered.
+            self.thread_view.updateGeometry()
+            QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+            # Wrapped text (the summary, the update verdict) needs more height at a narrow width.
+            needed = max(main.minimumSize().height(), main.minimumHeightForWidth(scroll.viewport().width()))
+            if needed <= scroll.viewport().height():
+                break
+
+    def show_threads(self, rows, other, free):
+        """The busiest threads; rows past `thread_limit` are folded into Other so the bars still add up."""
+        self.last_threads = (rows, other, free)
+        shown = rows[:self.thread_limit]
+        other += sum(pct for _, pct in rows[self.thread_limit:])
+        for i, widgets in enumerate(self.thread_rows):
+            visible = i < len(shown)
+            for widget in widgets:
+                widget.setVisible(visible)
+            if visible:
+                name, pct = shown[i]
+                caption, bar, result = widgets
+                caption.set_full(THREAD_NAMES.get(name, name))
+                # The board's own task name is the tooltip; set_full only adds one for long texts.
+                caption.setToolTip(name)
+                self.show_cpu_bar(bar, result, pct)
+        self.show_cpu_bar(*self.other_threads, other)
+        self.free_text = f'{free:.0f}% free'
+        if self.cpu_view.checkedId() == 1:
+            self.cpu_free.setText(self.free_text)
+
     def show_result(self, result):
         self.result_text.setPlainText(json.dumps(result, indent=2))
         reason = result.get('reason', 'unknown')
@@ -1441,7 +1680,7 @@ class Window(QMainWindow):
 
     def refresh(self):
         now = time.monotonic()
-        for metric in (self.fps, self.cpu, self.rpm, self.speed):
+        for metric in (self.fps, self.display_link, self.cpu, self.rpm, self.speed):
             metric.chart.refresh(now)
         self.show_uptime(now)
         if self.recording_since is not None:
