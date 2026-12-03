@@ -1,0 +1,59 @@
+# Task GUI6: board-side upload speed, smoothness tile, update facts, quiet console
+
+**Starting point:** latest commit (after GUI5). Read first: `AGENTS.md`, `docs/tasks/GUI5.md`, `docs/tasks/GUI4c.md`, `docs/demo-gui.md`, `tools/demo_gui/` (all of it), `tests/test_demo_gui*.py`, `common/sys_metrics.c` (the `SYS t=` fields and which are cumulative since `SYS RESET`).
+
+## Why
+
+These are the remaining items from the 2026-12-03 panel review that the owner accepted. The customer wants to judge the chip: throughput, smoothness and OTA state, not only fps. The values are already on the board's stream, and the dashboard doesn't show them.
+
+## Deliverables
+
+1. **Network card: the board's receive rate.**
+   - The Upload speed chart and number come from the stream's `http_bytes` delta per interval (decimal KB/s), labelled **Board receive rate**.
+   - During a transfer, the PC-side rate (fixed in GUI4c) stays only as a tooltip.
+   - Outside transfers the chart shows the real traffic, which is usually 0.
+   - "last transfer" keeps the board's result `kb_s`.
+2. **Display card: smoothness.** Add a tile (or extend the Dropped frames tile, whichever fits 1366×768 better) with:
+   - **frame time p99** for the current play, from `video_p99_us`;
+   - **late frames**, from the `late` delta;
+   - **audio buffer** low-water mark, from `min_ring` as a share of the ring, next to Audio OK. Read `AUDIO_I2S_RING` and how the build reports it. If the ring size isn't on `BENCH INFO`, add it to `BENCH INFO` (`audio_ring=<n>`), which is a one-line firmware change.
+
+   The percentiles on the stream count since the last `SYS RESET`, and today only highlights reset. **Send `SYS RESET` before every play** (the plain Video button too), with the `counters_reset` event in the CSV as for highlights, so "this play" is what the tile shows. Between plays the tile shows the last play's values, marked as such.
+3. **Firmware update card: result facts.** After a verify or install, in the card's empty space, one line built from the result, the transfer and the stream:
+   - file size, transfer time, average rate;
+   - board CPU during the transfer (the Wi-Fi + Update groups' average);
+   - dropped frames during the transfer if a video was playing;
+   - for an install, the board's erase/write times if the result JSON carries them (check `siv_push`/`/ota` result fields). Don't invent any.
+4. **Engineering console: stream lines hidden by default.** `SYS t=`, `SYS TASKS` and `SYS TASKNAMES` lines don't go to the console pane. A **Show stream** checkbox shows `SYS t=` rows again, rate-limited to 1 per second. **Copy log** copies what is shown.
+5. **Replay and tests:**
+   - a play starts with `SYS RESET`;
+   - the smoothness values match the stream;
+   - the receive-rate chart follows `http_bytes`;
+   - the update facts line text for verify and install;
+   - stream lines are absent from the console pane until the checkbox is on;
+   - everything fits at both sizes.
+6. **Docs:** `docs/demo-gui.md` for each item.
+
+## Boundaries
+
+AGENTS.md rules: one task, no git writes, no hardware, COM ports, flashing or network. Never open `secrets/` or Wi-Fi credential files. `third_party/`, doom_cc35 and `C:/ti` are read-only. Don't edit `docs/ROADMAP.md`, other task files or `.theia/`. If deliverable 2 needs the `BENCH INFO` line, build unsigned: `scripts/build-fw.ps1 -Unsigned -MakeVariables 'CC35_FLASH_MB=16 CC35_DEMO=1 VERSION=0.5.0.3'`.
+
+## Acceptance criteria
+
+- [ ] `scripts/check.ps1` passes. List every **skipped** test.
+- [ ] `py -3.14 -m unittest test_demo_gui test_demo_gui_recorder` from `tests/` passes 3 times in a row.
+- [ ] If the firmware changed: the 16 MB demo build has 0 warnings in our files.
+
+## Board steps for the reviewer
+
+1. Highlight with update: Board receive rate about 180–250 KB/s during the transfer; smoothness tile shows p99 about 26 ms, late 0, and the audio buffer level. After the result, the facts line shows size, time, rate, CPU and drops.
+2. Plain Video: the tile resets at the start of the play.
+3. Engineering: no stream lines in the console; **Show stream** shows 1 per second.
+
+## Final message format
+
+1. Files changed
+2. What each card shows, with one example line of the update facts
+3. Commands run, with results and skipped tests
+4. Board steps and what to expect
+5. Risks
