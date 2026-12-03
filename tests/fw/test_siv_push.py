@@ -5,6 +5,7 @@ import http.client
 import io
 import json
 from pathlib import Path
+import socket
 import sys
 import tempfile
 from unittest.mock import patch
@@ -12,6 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 import siv_pack
 import siv_push
+from upload_http import UPLOAD_SEND_BUFFER
 
 
 class FakeServer:
@@ -24,6 +26,12 @@ class FakeServer:
         self.closed = False
         self.stall = 0
         self.timeout = 0
+        self.send_buffer = None
+
+    def setsockopt(self, level, option, value):
+        assert self.request is None and self.send_buffer is None
+        assert (level, option) == (socket.SOL_SOCKET, socket.SO_SNDBUF)
+        self.send_buffer = value
 
     def sendall(self, data):
         if self.request is None:
@@ -81,6 +89,7 @@ def invoke(path, code, data, command, *flags):
           patch.object(siv_push.select, 'select', readable), redirect_stdout(out), redirect_stderr(err)):
         status = siv_push.main(['192.0.2.17', *([str(path)] if path else []), f'--{command}', *flags])
     assert server.closed
+    assert server.send_buffer == (UPLOAD_SEND_BUFFER if path else None)
     if code in (200, 202):
         assert status == 0 and json.loads(out.getvalue())['ok'] is True
         if path:
