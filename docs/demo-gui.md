@@ -130,6 +130,10 @@ interval reported by `SYS TASKS`. Fields marked **since reset** describe the boa
 cumulative window after its last `SYS RESET` or boot. After a reset, a delta that cannot be
 calculated stays empty.
 
+The Update and Network cards and the CSV `xfer_*` fields follow the board's receive rate
+for firmware updates and RAM packs. The PC limits its TCP send buffer so progress stays
+close to the board. Cross-check `xfer_kb_s` with `http_kb_s`, which uses the board's own HTTP byte count.
+
 | Columns in file order | Units and coverage |
 |---|---|
 | `wall_time`, `t_s`, `board_t_ms`, `interval_ms` | Local ISO 8601 with milliseconds, seconds since Record, milliseconds since the board’s last reset, and milliseconds in the stream interval |
@@ -177,8 +181,8 @@ py -3.14 -m unittest test_demo_gui test_demo_gui_offscreen test_demo_gui_recorde
 | State pill: **Connected**, **Connecting…**, **Lost**, **Offline** | `WIFI STATUS`, a `WIFI LOST` notice, and the panel's own join attempts. **Lost** also turns the header Wi-Fi pill red and disables everything that needs the network until the board rejoins (the panel rejoins by itself, or use **Reconnect**) |
 | Network | The saved profile's name from the credentials file (the password is never read into the display or logged). With a board that was already joined and several profiles, it shows the first |
 | IP address, signal bars and dBm, channel, link up-time | `WIFI STATUS`, polled every 2 s while the console is free. While a play holds the console the last values stay on screen and the up-time keeps counting |
-| Upload speed | PC-side bytes sent, about every 0.25 s, during pack and update transfers: **live** while sending, then **last transfer** |
-| Sent | PC-side total of all pack and update bytes this session |
+| Upload speed | Estimated board receive rate, sampled about every 0.25 s during pack and update transfers. Shows **live** during upload and **last transfer** afterward |
+| Sent | Session total for pack and update bytes, estimated from upload progress |
 
 ## Five-minute demo
 

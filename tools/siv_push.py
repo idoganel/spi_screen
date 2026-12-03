@@ -9,9 +9,9 @@ from pathlib import Path
 import select
 from contextlib import nullcontext
 import sys
-import time
 
 from siv_pack import HEADER, parse
+from upload_http import UPLOAD_CHUNK_SIZE, cli_progress, connect_upload
 
 TIMEOUT = 120  # Slot erase and failure cleanup can each stall TCP.
 
@@ -52,13 +52,14 @@ def push(address, path, rate=None, progress=None, *, install=False, socket_conte
         connection = http.client.HTTPConnection(address, timeout=TIMEOUT)
         sent = 0
         try:
+            connect_upload(connection)
             connection.putrequest('POST', route)
             connection.putheader('Content-Type', 'application/octet-stream')
             connection.putheader('Content-Length', str(length))
             connection.endheaders()
             with socket_context(connection.sock) if socket_context else nullcontext():
                 while sent < length and not select.select([connection.sock], [], [], 0)[0]:
-                    chunk = stream.read(min(16384, length - sent))
+                    chunk = stream.read(min(UPLOAD_CHUNK_SIZE, length - sent))
                     if not chunk:
                         raise ValueError('container changed during upload')
                     try:
@@ -107,15 +108,6 @@ def main(argv=None):
         parser.error('supply an IPv4 address and container, or a container with --dry-run')
     if args.rate is not None and not 0 <= args.rate <= 0xffffffff:
         parser.error('--rate must be 0..4294967295 KB/s')
-    last = -float('inf')
-
-    def progress(sent, length):
-        nonlocal last
-        now = time.monotonic()
-        if now - last >= 1 or sent == length:
-            print(f'Sent {sent}/{length} bytes ({100 * sent // length}%)', file=sys.stderr)
-            last = now
-
     try:
         if args.dry_run:
             with checked_path(args.file).open('rb') as stream:
@@ -126,7 +118,7 @@ def main(argv=None):
             print(f'Dry run: {length} bytes, {info.count} chunks, rate_cap={args.rate if args.rate is not None else "board default"}')
             return 0
         if upload:
-            code, result = push(args.ip, args.file, args.rate, progress, install=args.command == 'install')
+            code, result = push(args.ip, args.file, args.rate, cli_progress(), install=args.command == 'install')
         else:
             code, result = control(args.ip, args.command)
         print(json.dumps(result))

@@ -9,6 +9,8 @@ import time
 from urllib.parse import urlencode
 import zlib
 
+from upload_http import UPLOAD_CHUNK_SIZE, cli_progress, connect_upload
+
 CAPACITY = 8 * 1024 * 1024 - 4096 - 327680
 
 
@@ -47,13 +49,14 @@ def push(address, path, timeout=120, *, progress=None):
     connection = http.client.HTTPConnection(address, timeout=timeout)
     began = time.monotonic()
     try:
+        connect_upload(connection)
         connection.putrequest('POST', '/pack')
         connection.putheader('Content-Type', 'application/octet-stream')
         connection.putheader('Content-Length', str(size))
         connection.endheaders()
         sent = 0
         with path.open('rb') as stream:
-            while chunk := stream.read(65536):
+            while chunk := stream.read(UPLOAD_CHUNK_SIZE):
                 connection.send(chunk)
                 sent += len(chunk)
                 if progress:
@@ -177,7 +180,7 @@ def main(argv=None):
         parser.error('IP, positive timeout/polls and loops 1..1000 required')
     try:
         if args.pack:
-            result, rate = push(args.ip, args.pack, args.timeout)
+            result, rate = push(args.ip, args.pack, args.timeout, progress=cli_progress())
             print(json.dumps(result), f'host_kb_s={rate:.1f}')
         if args.play:
             print(json.dumps(play(args.ip, args.play, args.loops)))
