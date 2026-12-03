@@ -719,3 +719,23 @@ Board check, 2026-11-28: `LV SCENE music` 28.6 fps, `render_us` 11,397 (was 48,8
 `task_busy_pct` 35.8 (was 93), `pool_high` 9,020, `errors=0`. The look still needs the owner's
 eyes (the direct draw assumes synchronous LVGL draw dispatch). The picture is the same purple-to-pink
 rotating ring; bar tips and the disc edge are slightly less smooth than the masked triangles.
+
+## GUI4b: cost of the CSV log's telemetry (board #2X, 2026-12-03)
+
+Question (owner): does recording change what it measures? Same image (`0.5.0.1`, `f0b4d5d`,
+`tasklog=1`), modes switched at runtime and interleaved round by round, 3 rounds,
+`tools/telemetry_cost.py --runs 3 --clip v_real --loops 6`. Full table and method in
+[firmware.md, SYS TASKS](firmware.md#sys-tasks-cc35_sys_tasklog1).
+
+| Mode | CPU idle | CPU in 30 s A/V play | Snapshot suspend (play) |
+|---|---:|---:|---:|
+| `SYS LOG 1000` | 0.43 % | 29.42 % | |
+| `SYS LOG 250` | 0.77 % | 30.09 % | |
+| `SYS LOG 250 tasks` (GUI4b) | 1.21 % | 30.37 % | 36 µs |
+| `SYS LOG 250 tasks=scan` (aa7701c) | 1.91 % | 30.93 % | 1,682 µs |
+| `SYS CPU` at 4 Hz (GUI4) | 2.55 % | n/a | |
+
+Result: no mode changed frames (900/900), drops, late/missed frames, audio underruns or
+video p99 beyond noise. The GUI4b recording mode costs about 1 percentage point over a 1 s
+stream and 0.3 points over the plain 4 Hz stream; the cheap snapshot cut the scheduler
+suspension 47×. Kept as the recording mode.

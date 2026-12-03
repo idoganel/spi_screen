@@ -79,7 +79,7 @@ def clip_seconds(board, clip):
     return entry['frames'] * denominator / numerator
 
 
-def measure(board, mode, scenario, clip, duration, idle_seconds=10):
+def measure(board, mode, scenario, clip, duration, idle_seconds=10, loops=1):
     board.command('SYS LOG off', 'SYS LOG OK')
     if scenario == 'play':
         board.command('LV PAUSE', 'LV OK')
@@ -90,7 +90,7 @@ def measure(board, mode, scenario, clip, duration, idle_seconds=10):
         log_on = True
         board.command('SYS LOG ' + MODES[mode], 'SYS LOG OK')
         if scenario == 'play':
-            _, lines = board.command(f'ASSET PLAY {clip} 1', 'ASSET OK', duration * 2 + 15)
+            _, lines = board.command(f'ASSET PLAY {clip} {loops}', 'ASSET OK', duration * loops * 2 + 15)
             av = next((line for line in lines if line.startswith(f'ASSET AV {clip} ')), '')
             if not av or fields(av, 'ASSET AV ').get('interrupted'):
                 raise ValueError('Playback did not finish with an audio/video result.')
@@ -184,7 +184,7 @@ def run(port, args):
                     continue
                 print(f'{scenario} {mode} {number}/{args.runs}', flush=True)
                 results.append(dict(scenario=scenario, mode=mode, run=number,
-                                    **measure(board, mode, scenario, args.clip, duration)))
+                                    **measure(board, mode, scenario, args.clip, duration, loops=args.loops)))
     results.sort(key=lambda row: (row['scenario'], tuple(MODES).index(row['mode']), row['run']))
     report(ROOT / 'build/telemetry_cost', info, args.clip, args.baud, results)
 
@@ -196,9 +196,11 @@ def main(argv=None):
     source.add_argument('--replay', type=Path, help='run against a synthetic demo transcript')
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--clip', default='v_real')
+    # v_real is 5 s; 6 loops give the 30 s, 900-frame play the earlier A/B used.
+    parser.add_argument('--loops', type=int, default=1, help='ASSET PLAY loop count per play run')
     add_baud_option(parser)
     args = parser.parse_args(argv)
-    if args.runs < 1 or not re.fullmatch(r'[A-Za-z0-9_]+', args.clip):
+    if args.runs < 1 or args.loops < 1 or not re.fullmatch(r'[A-Za-z0-9_]+', args.clip):
         parser.error('Specify a positive run count and an asset ID.')
     try:
         if args.replay:

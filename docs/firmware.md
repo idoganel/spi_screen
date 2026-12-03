@@ -1614,11 +1614,43 @@ The unsigned 16 MB demo link at `VERSION=0.5.0.1` adds 1,184 B of main FLASH,
 temporary storage within the existing 4 KiB logger stack.
 [Linker map comparison](memory-map.md#gui4b-per-task-telemetry)
 
-Run `py -3.14 tools/telemetry_cost.py --port COM17 --runs 3 --clip v_real` after
-selecting the pack that contains `v_real` and `v_real_audio`. The script runs
-each mode for 10 s idle and one full clip with audio. The GUI4 `syscpu4hz`
-polling mode is idle-only because playback holds the console. The reviewer’s
-run supplies the new board timing and playback results.
+Run `py -3.14 tools/telemetry_cost.py --port <COM> --runs 3 --clip v_real --loops 6`
+after `ASSET SRC psram` with the pack that contains `v_real` and `v_real_audio`
+(`tools/packload.py <COM> build/demo-real-av.bin`). `v_real` is 5 s, so `--loops 6`
+gives the 30 s, 900-frame play. The script runs each mode for 10 s idle and one play,
+modes interleaved round by round. The GUI4 `syscpu4hz` polling mode is idle-only
+because playback holds the console.
+
+### Board result (2026-12-03)
+
+Board #2X (16 MB W25Q12PW, probe `LS420DOM` on COM25), signed `0.5.0.1` built from
+`f0b4d5d`, 4 Mbaud, `v_real` with audio, 6 loops (900 frames), 3 interleaved rounds.
+CPU is 100 % minus the per-interval idle share; values are means of the 3 runs (spread
+in brackets where it matters).
+
+| Mode | CPU idle board | CPU during play | `sys_log` task | Scheduler suspended per snapshot, play (max) | video p99 |
+|---|---:|---:|---:|---:|---:|
+| `SYS LOG 1000` (reference) | 0.43 % | 29.42 % | | | 25.65 ms |
+| `SYS LOG 250` | 0.77 % | 30.09 % | | | 25.75 ms |
+| `SYS LOG 250 tasks` | 1.21 % | 30.37 % [30.15–30.55] | 1.19 % | 36 µs (51 µs) | 25.72 ms |
+| `SYS LOG 250 tasks=scan` (aa7701c method) | 1.91 % | 30.93 % [30.88–30.98] | 1.80 % | 1,682 µs (1,705 µs) | 25.90 ms |
+| `SYS LOG 250` + `SYS CPU` at 4 Hz (GUI4) | 2.55 % | (console blocked) | | | |
+
+- Every mode played 900/900 frames with `over50`, `late`, `missed`, `dropped` and
+  audio underruns at 0, and `min_ring` 3. `over33` was 375–382 in every mode (a
+  property of the clip's 30 fps pacing, not of logging).
+- The per-task line costs about 0.3 percentage points of CPU during a play over
+  `SYS LOG 250` and keeps the scheduler suspended for 36 µs. The stack-scanning
+  snapshot suspends it for 1.7 ms, 47 times longer, at 4 Hz during video. That is the
+  difference that matters for latency: a media wake-up inside the window waits for it.
+- Most of the logger's own 1.2 % is formatting and UART output of the two lines, not
+  the snapshot (4 × 36 µs = 0.014 % of the time).
+- The stream interval during a play averages 268 ms (max 302 ms) in all 250 ms modes,
+  because `sys_log` runs at low priority while media is busy; it is the same without
+  the task line.
+- A panel recording on the same board (idle, then one RAM play) wrote 4 rows per
+  second (median `interval_ms` 250) with group CPU, per-task CPU and fan filled in
+  every idle and play row.
 
 ### Previous format (aa7701c)
 
