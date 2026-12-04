@@ -193,9 +193,9 @@ PSRAM type is unchanged.
   on the default product). The boot banner prints `flash=W25Q12PW`, `SPI SCREEN version=<v> flash_mb=16`, and
   `OTA TRIAL version=<v>` when a trial boots.
 - During the slot erase the audio is paused (O1b2), the A/V player cannot start audio until the erase ends, and
-  video stalls on the frozen audio clock. Expect the erase to take about 42 s at the IS25WJ032F's measured rate and
-  possibly up to 75 s on the Winbond
-  ([chip-limits #14](chip-limits.md#14-whole-slot-erase-time-grows-with-the-16-mb-vendor-slot-o1c-board-pending)).
+  video stalls on the frozen audio clock. On the W25Q12PW the whole-slot erase takes 17 s (board #2X, 2026-12-04),
+  so the picture holds for 17 s. An install into a slot erased beforehand writes with no visible disturbance
+  ([chip-limits #14](chip-limits.md#14-whole-slot-erase-stops-the-video-for-17-s-o1c)).
   `siv_push.py` waits up to 120 s per socket operation.
 - The product does not save Wi-Fi credentials (the lite image's `WIFI SAVE` profile is not in the product): join
   again with `WIFI JOIN`, `tools/wifi.py` or the panel after every reboot.

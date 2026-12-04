@@ -765,3 +765,59 @@ All play runs: 900/900 frames, `over50`, `late` and underruns 0.
   snapshot avoids.
 - The snapshot cost scales with the task count: 28 → 70 µs (cheap) and 1.1 → 3.8 ms (scan) going from 7
   to 14 tasks.
+
+## Install while a video plays: erase in the video vs pre-erased slot (board #2X, 2026-12-04)
+
+The clients want to see the update **written** while the video plays. Until now the panel's highlight
+only verified (nothing written), and the panel does not start Video during Install. This run measures both
+ways of doing it with the existing app and firmware, before any change.
+
+**Setup.** `0.5.0.3` (`eef099c`, 16 MB demo image, W25Q12PW), `v_real` from PSRAM with audio, 24 loops
+(120 s). The play is started the panel's way (`SYS RESET`, `SYS LOG 250 tasks`, `LV PAUSE`,
+`ASSET PLAY`). After 5 s of video, `update-0.6.0.0.siv` (4,750,176 B) is installed over Wi-Fi at the
+panel's 250 KB/s cap. Raw data per run (console log with host timestamps, per-frame board trace,
+summary) and the script: `build/bench/install-av-2026-12-04/` (`install_av.py`).
+
+- **Erase in the video (`full`):** slot 2 holds the previous image (`FAILED` after a reject), so the
+  install erases the whole 6.75 MB slot during the video.
+- **Pre-erased (`pre`):** before the video, `update-0.6.0.0-tampered-late.siv` (bad tag in chunk 1) is
+  installed. The board erases the slot, rejects chunk 1 and cleans the slot to `READY`. The real
+  install then starts with `ms_start=0`. No code change was needed for this.
+
+Between runs: reboot into the staged trial, `OTA REJECT`, `OTA REBOOT`, rejoin Wi-Fi (the PSRAM pack
+survives, `restored=1`).
+
+| Run | Erase in the video | Still picture | Install total | fps while writing | Frame p99 / worst (excl. freeze) | Late / dropped / underruns | Longest write | Data KB/s |
+|---|---:|---:|---:|---:|---:|---|---:|---:|
+| full1 | 17.0 s | **17.0 s** | 40.1 s | 29.97 | 34.7 / 46.1 ms | 0 / 0 / 0 | 41.7 ms | 205 |
+| full2 | 17.0 s | **17.0 s** | 42.1 s | 29.96 | 34.8 / 35.2 ms | 0 / 0 / 0 | 65.3 ms | 189 |
+| full4 | 17.1 s | **17.1 s** | 40.8 s | 29.95 | 34.8 / 46.7 ms | 0 / 0 / 0 | 37.9 ms | 200 |
+| pre1 | 0 | 0 | 33.5 s | 29.99 | 34.7 / 49.3 ms | 0 / 0 / 0 | 43.8 ms | 141 |
+| pre2b | 0 | 0 | 24.8 s | 29.98 | 34.8 / 49.2 ms | 0 / 0 / 0 | 58.4 ms | 191 |
+| pre3 | 0 | 0 | 33.5 s | 29.99 | 34.7 / 49.3 ms | 0 / 0 / 0 | 55.2 ms | 141 |
+
+Frame times are from the board trace's RTC timestamps. The one 46–49 ms frame per run falls where the
+install starts writing. The pre-erase itself (no video) took 17.0 s of erase and 18.6 s in total.
+
+- **Erase in the video freezes it for 17 s.** The install pauses audio for the slot erase (O1b2), the
+  video waits on the stopped audio clock, then both resume where they stopped (the play ends 17 s later).
+  Every 4 KiB sector erase masks interrupts, so the picture cannot be kept moving through it without
+  the FE1 work.
+- **The write phase is clean in both modes.** 30 fps, frame p99 34.8 ms, no late or dropped frames, no
+  underruns, although single flash writes take up to 65 ms (the A/V player's buffering covers them).
+- **Pre-erasing the slot gives an install with no visible disturbance.** This is the owner's preferred
+  direction (2026-12-04), to be verified before it goes into the demo flow.
+- **The W25Q12PW erases the 1,649-sector slot in 17.0–17.1 s** (about 10.3 ms per sector, 5 runs), not
+  the 42–75 s extrapolated in [chip-limits #14](chip-limits.md#14-whole-slot-erase-stops-the-video-for-17-s-o1c).
+  Yesterday's panel install reported `ms_start=5,626` and a 272 ms longest write. That slot state is unknown.
+- **Unexplained 4.8 s receive pauses.** pre1 and pre3 (real install started 2 s after the tampered
+  upload) each had one 4.8 s gap in the board's HTTP reads mid-transfer, which made them 9 s slower.
+  pre2b (started minutes after its pre-erase) had none. The video was unaffected. Cause not determined.
+- **The board's frame-gap counter misses the freeze.** It reported `gap_us_max` 1.88 s for the 17 s
+  still picture (and `over50=1`). The gap is timed with `prof_cycles()` (`av_player.c`), not the RTC.
+  Likely cause, not yet confirmed on the board: if the time base is the SysTick fallback
+  (`TIMEBASE source=2` at boot), it loses the ticks masked by each sector erase, and the missing 15 s
+  matches about 9 ms × 1,649 sectors. The trace's RTC timestamps are correct. A second, smaller trace
+  issue: the trace stores frame 2 of every loop 25 ms later than the stamp its period uses (probably a
+  SKIP-only frame, which the period stamps at the previous frame's latency), so trace timestamps show a
+  58 ms gap there where the board period (33 ms) shows none.
