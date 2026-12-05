@@ -9,6 +9,7 @@ import socket
 from threading import Event, Lock, Thread
 import time
 
+import bench_trace
 from benchrun import fields
 import packpush
 from serial_config import detect_baud
@@ -20,8 +21,9 @@ from pathlib import Path
 from .protocol import (Console, CpuWindow, Rejected, TaskStream, Telemetry, ThreadRanks, clip_info,
                        TransferProgress, U32_MASK, counter_delta, cpu_tasks, cpu_totals, demos,
                        fan_status, has_spi_counters, http_counter, running_slot, wifi_address, wifi_status)
-from .recorder import BOARD_COUNTERS, Recorder, stream_values
-from .session import SessionLog
+from .recorder import Recorder
+from .report import build_report
+from .session import BOARD_COUNTERS, SessionLog
 from .settings import file_path
 
 # Console poll for the Network card; WIFI STATUS is cheap but the console is shared with playback.
@@ -31,6 +33,7 @@ WIFI_POLL_SECONDS = 2
 CPU_POLL_SECONDS = 1
 # Board stream periods (SYS LOG, ms).
 LOG_MS, RECORD_LOG_MS = 500, 250
+PANEL_VERSION = 'GUI7'
 # POST /asset/stop is dropped if the board has not started the play yet, so ask again for a while.
 STOP_TRIES, STOP_RETRY_SECONDS = 12, 0.25
 
@@ -141,7 +144,7 @@ class NetworkWorker(Thread):
 
 
 class Upload:
-    """The HTTP thread publishes PC bytes. The board thread owns dashboard and CSV progress."""
+    """The HTTP thread publishes PC bytes. The board thread owns reported progress."""
 
     def __init__(self, kind, board, baseline):
         self.kind = kind
@@ -168,9 +171,12 @@ class BoardWorker(Thread):
         super().__init__(name='demo-board', daemon=True)
         self.settings, self.ui_emit, self.replay = settings, emit, replay
         self.http = replay.http if replay else Http()
-        # CSV session log. `emit` feeds every event to it before the window sees it.
         self.recorder = Recorder(file_path(settings.log_dir))
-        self.session = SessionLog(self.recorder, self.stop_requested_now)
+        self.session = SessionLog(self.recorder)
+        self.report_thread = None
+        self.timebase = None
+        self.capture_trace = False
+        self.trace_enabled = False
         self.restore_log = False
         self.tasklog = None
         self.bench_line = ''
@@ -219,70 +225,52 @@ class BoardWorker(Thread):
         self.fan_pending = None
 
     def emit(self, kind, value):
-        """Every event goes to the CSV log first, then to the window."""
-        self.session.observe(kind, value)
         self.ui_emit(kind, value)
 
-    def stop_requested_now(self):
-        return self.stop_requested.is_set()
-
     def start_recording(self):
-        """Negotiate the stream and fix the file's task columns on the board thread."""
+        """Negotiate the board's recording stream before opening the journal."""
         if not (self.product and self.console is not None):
             raise Rejected('Connect the board to record.')
+        if self.report_thread and self.report_thread.is_alive():
+            raise Rejected('The previous report is still building.')
         self.restore_log = True
         self.set_log_period(recording=True)
-        if self.tasklog:
-            until = time.monotonic() + 1.5
-            while not self.task_stream.names and time.monotonic() < until and not self.quit.is_set():
-                self.console.read()
         if self.quit.is_set():
             return
         settings = self.settings
         clip = settings.flash_clip if settings.source == 'flash' else settings.clip
-        meta = {'firmware': self.version, 'bench_info': self.bench_line,
+        meta = {'panel_version': PANEL_VERSION, 'firmware': self.version, 'bench_info': self.bench_line,
+                'slot': running_slot(self.ota).get('slot'), 'timebase': self.timebase,
                 'clip': clip, 'update_file': Path(settings.highlight_update.path).name,
-                'rate_cap_kb_s': settings.rate, 'sample_rate_hz': 1000 // RECORD_LOG_MS, 'baud': settings.baud}
-        with self.session.lock:
-            path = self.recorder.start(meta, self.task_stream.names.values() if self.tasklog else ())
-            self.session.begin()
+                'rate_cap_kb_s': settings.rate, 'stream_period_ms': RECORD_LOG_MS,
+                'baud': getattr(self.console.port, 'baudrate', settings.baud),
+                'trace_supported': self.info.get('trace') == 1, 'task_stream': bool(self.tasklog)}
+        path = self.session.start(meta)
         if not self.report_record_error():
-            note = ('This firmware has no per-task stream' if not self.tasklog else
-                    'Task names did not arrive in time' if not self.task_stream.names else '')
+            note = 'This firmware has no per-task stream' if not self.tasklog else ''
             self.emit('record_started', (path, self.recorder.started, note))
 
     def stop_recording(self):
-        """Save even if the console disconnected before its stream could be restored."""
-        with self.session.lock:
-            done = self.recorder.stop()
-        if done:
-            self.emit('record_saved', done)
+        path = self.recorder.stop()
+        if path:
+            self.emit('record_building', path)
+            self.report_thread = Thread(target=self.write_report, args=(path,), name='demo-report')
+            self.report_thread.start()
         self.report_record_error()
+
+    def write_report(self, path):
+        try:
+            result = build_report(path)
+        except (OSError, ValueError) as error:
+            self.emit('record_error', f'{error}. Journal saved to {path}.')
+        else:
+            self.emit('record_saved', result)
 
     def report_record_error(self):
         error = self.recorder.take_error()
         if error:
             self.emit('record_error', error)
         return bool(error)
-
-    def log_sample(self, row, previous, sample):
-        values = stream_values(row, previous, sample)
-        values['playing'] = self.playing
-        if sample is not None:
-            values.update(interval_ms=round(sample.seconds * 1000), fps=sample.fps(self.playing),
-                frames=sample.frames, video_frames=sample.video, dropped=sample.dropped,
-                underruns=sample.underruns, audio_running=sample.audio, cpu_total_pct=sample.cpu)
-        if self.task_sample is not None:
-            self.session.observe('cpu_load', self.task_load)
-            values.update(telemetry_susp_us=self.task_sample.susp_us,
-                          telemetry_susp_max_us=self.task_sample.susp_max_us)
-        if self.telemetry.discarded:
-            self.recorder.gap(values)
-        else:
-            self.recorder.sample(values)
-        self.recorder.clear('cpu')
-        self.recorder.clear('fan')
-        self.report_record_error()
 
     def set_log_period(self, recording=None):
         if recording is None:
@@ -326,7 +314,7 @@ class BoardWorker(Thread):
 
     def tick(self):
         self.poll_upload()
-        if self.record_stop_requested.is_set():
+        if self.record_stop_requested.is_set() and not self.capture_trace:
             self.record_stop_requested.clear()
             self.stop_recording()
         if not self.stop_requested.is_set():
@@ -366,9 +354,13 @@ class BoardWorker(Thread):
     def receive(self, kind, value):
         if kind == 'tasknames':
             if self.tasklog:
+                self.recorder.append('task_names', values={str(key): name for key, name in value.items()})
+                pending = self.task_stream.pending
                 load = self.task_stream.feed_names(value)
                 if load:
-                    self.task_load = load
+                    self.session.task_sample(pending, load)
+                    if self.task_sample is pending:
+                        self.task_load = load
                     self.show_task_load(load)
             return
         if kind == 'tasks':
@@ -376,6 +368,7 @@ class BoardWorker(Thread):
                 self.task_sample = value
                 self.task_load = self.task_stream.feed(value)
                 if self.task_load:
+                    self.session.task_sample(value, self.task_load)
                     self.show_task_load(self.task_load)
             return
         if kind == 'log' and isinstance(value, str):
@@ -383,11 +376,24 @@ class BoardWorker(Thread):
                 try:
                     self.ota_notice = json.loads(value[value.index('{'):])
                     self.ota_notice_seen.set()
+                    if self.session.update is not None:
+                        self.recorder.event('update_uart', self.ota_notice.get('reason', ''),
+                                            update=self.session.update, values=self.ota_notice)
                 except ValueError:
                     pass
             elif value.startswith('WIFI LOST') and not self.joining:
                 self.emit_net(state='lost', rssi=None, uptime_ms=None)
                 self.next_wifi = 0
+            elif value.startswith('TIMEBASE source='):
+                self.timebase = fields(value, 'TIMEBASE ').get('source')
+                self.recorder.facts(timebase=self.timebase)
+            elif (self.recorder.active and self.play_active and 'frames=' in value
+                  and value.startswith(('ASSET AV ', 'ASSET PLAY '))):
+                try:
+                    result = fields(value, '')
+                except ValueError:
+                    result = {}
+                self.recorder.event('play_result', value, play=self.session.play, values=result)
         if kind != 'sys':
             self.emit(kind, value)
             return
@@ -405,7 +411,9 @@ class BoardWorker(Thread):
                 if self.tasklog:
                     self.emit('fan_stream', fan)
         if self.recorder.active:
-            self.log_sample(value, previous, sample)
+            self.session.sample(value, previous, sample, self.task_load[0] if self.task_load else {},
+                                self.telemetry.discarded, self.playing)
+        self.report_record_error()
         self.task_sample = self.task_load = None
         errors = counter_delta(previous, value, 'spi_errors') if sample else None
         self.emit('display_link', (sample, errors) if has_spi_counters(value) else None)
@@ -430,7 +438,13 @@ class BoardWorker(Thread):
 
     def emit_net(self, **changes):
         """The Network card's data; each event carries the whole picture (SSID and profile names only, no secrets)."""
+        previous = self.net['state']
         self.net.update(changes)
+        state = self.net['state']
+        if previous != state:
+            self.session.hold_wifi(self.net)
+            if state in ('lost', 'connected'):
+                self.recorder.event('wifi_lost' if state == 'lost' else 'wifi_up')
         self.emit('net', dict(self.net))
 
     def check_link(self):
@@ -446,22 +460,25 @@ class BoardWorker(Thread):
             self.emit_net(state='lost' if self.link_was_up else 'offline', ip='', rssi=None,
                           channel=None, uptime_ms=None)
         if status:
-            self.session.observe('wifi_read', dict(self.net))
+            self.session.hold_wifi(self.net)
         return wifi_address(line)
 
     def snapshot(self, connected=True):
         if not connected:
             self.cpu_window.reset()
+            self.session.disconnect()
         # `ota_mode` is the board's own claim (BENCH INFO ota=). Older firmware doesn't say, so fall back to
         # what the image has shown it can do: a running-slot status (lite SIV) means install.
         mode = self.ota_mode or ('install' if running_slot(self.ota) or self.ota.get('supported')
                                  else 'verify' if self.product else '')
-        self.emit('connection', dict(board=connected, ip=self.ip if connected else '',
+        connection = dict(board=connected, ip=self.ip if connected else '',
                   product=connected and self.product, demos=demos(self.info) if connected else (),
                   version=self.version if connected else '', ota=self.ota if connected else {},
                   ota_mode=mode if connected else '', flash_mb=self.flash_mb if connected else 0,
                   noaudio=self.noaudio, tasklog=connected and self.tasklog,
-                  spi_hz=self.info.get('spi_hz') if connected else None))
+                  spi_hz=self.info.get('spi_hz') if connected else None)
+        self.session.connection(connection, self.bench_line)
+        self.emit('connection', connection)
 
     def wait(self, future):
         while True:
@@ -498,6 +515,10 @@ class BoardWorker(Thread):
 
     def connect(self, port, networks):
         self.console = Console(port, self.receive, self.tick, networks)
+        self.recorder.redactions = tuple(
+            text for profile in (self.replay.networks if self.replay else networks)
+            for text in (profile.ssid, profile.password, profile.password.encode().hex(),
+                         profile.password.encode().hex().upper()) if text)
         self.info, self.ota, self.version, self.ip = {}, {}, '', ''
         self.ota_mode, self.flash_mb = '', 0
         self.telemetry.reset()
@@ -534,8 +555,14 @@ class BoardWorker(Thread):
             if self.resume_needed:
                 self.command('LV RESUME')
                 self.resume_needed = False
+            if self.trace_enabled:
+                if self.info.get('trace') == 1:
+                    self.try_disable_trace()
+                else:
+                    self.trace_enabled = False
             self.set_log_period()
         self.snapshot()
+        self.recorder.event('board_connected')
         try:
             self.ip = self.check_link()
             if not self.ip and (networks or self.replay):
@@ -627,6 +654,8 @@ class BoardWorker(Thread):
             self.stop_recording()
             self.network.jobs.put(None)
             self.network.join()
+            if self.report_thread:
+                self.report_thread.join()
 
     def poll(self, now):
         if self.product and self.restore_log and not self.recorder.active:
@@ -635,7 +664,10 @@ class BoardWorker(Thread):
         if polling and now >= self.next_fan:
             self.next_fan = now + 0.25
             line, _ = self.command('FAN STATUS', 'FAN duty=')
-            self.emit('fan', fan_status(line))
+            fan = fan_status(line)
+            if self.recorder.active:
+                self.recorder.append('held', group='fan', values=dict(zip(('fan_rpm_raw', 'fan_duty_pct'), fan)))
+            self.emit('fan', fan)
         if polling and now >= self.next_cpu:
             self.read_cpu()
         if now >= self.next_wifi:
@@ -660,6 +692,9 @@ class BoardWorker(Thread):
         if load is None:
             tasks = cpu_tasks(lines)
             load = cpu_totals(tasks), tasks, CPU_POLL_SECONDS * 1000
+        elif self.recorder.active:
+            groups, tasks, ms = load
+            self.recorder.append('held', group='cpu', groups=groups, window_ms=ms, values=tasks)
         self.show_task_load(load)
 
     def idle(self):
@@ -767,6 +802,7 @@ class BoardWorker(Thread):
         return duration, audio_format
 
     def start_update(self, update, install=False):
+        self.session.update_start('install' if install else 'verify', Path(update.path).name)
         self.emit('update_start', install)
         return self.start_upload('install' if install else 'verify', self.transfer,
                                  self.ip, update, install, self.cancel)
@@ -781,6 +817,10 @@ class BoardWorker(Thread):
         upload = self.upload
         sent = min(sent, total)
         event = 'pack' if upload.kind == 'pack' else 'progress'
+        if event == 'progress':
+            self.session.ota_state = 'authenticating' if sent == total else 'downloading'
+        self.recorder.append('upload', kind=upload.kind, sent_bytes=sent, size_bytes=total,
+                             receive_kb_s=rate, pc_sent_bytes=pc_sent, board=bool(upload.board))
         self.emit(event, TransferProgress(sent, total, rate, pc_sent, bool(upload.board)))
         if sent != upload.shown:
             self.emit_net(session_bytes=self.net['session_bytes'] + sent - upload.shown)
@@ -826,8 +866,9 @@ class BoardWorker(Thread):
         self.emit('transfer_done', (result.get('kb_s'), kind == 'pack' and bool(result.get('ok'))))
         if kind != 'pack':
             cpu = upload.cpu_sum / upload.cpu_seconds if upload.cpu_seconds else None
-            self.emit('update_facts', update_facts(result, total, time.monotonic() - upload.began,
-                                                cpu, upload.drops, kind == 'install'))
+            elapsed = time.monotonic() - upload.began
+            self.session.update_result(result, total, elapsed, cpu)
+            self.emit('update_facts', update_facts(result, total, elapsed, cpu, upload.drops, kind == 'install'))
             self.emit('result', result)
         self.upload = None
 
@@ -837,6 +878,7 @@ class BoardWorker(Thread):
         try:
             code, result = self.http.update(ip, update, self.settings.rate, progress, install, cancel)
             if code != 200 and result.get('ok'):
+                self.recorder.event('update_http', f'HTTP {code}', update=self.session.update, values=result)
                 result = {'ok': False, 'reason': f'HTTP {code}'}
         except (OSError, ValueError, RuntimeError, HTTPException):
             # The board worker thread keeps reading the UART; give its verdict a moment.
@@ -845,8 +887,58 @@ class BoardWorker(Thread):
             else:
                 result = {'ok': False, 'reason': 'transfer_failed'}
         if cancel.event.is_set() and not result.get('ok'):
+            if result.get('reason') not in ('cancelled', 'transfer_failed'):
+                self.recorder.event('update_http', 'Result before cancellation', update=self.session.update,
+                                    values=result)
             result = {'ok': False, 'reason': 'cancelled'}
         return result
+
+    def start_trace(self):
+        if not self.recorder.active or self.info.get('trace') != 1:
+            return False
+        try:
+            self.command('TRACE RESET', 'TRACE OK')
+            if not self.recorder.active:
+                return False
+            self.trace_enabled = True
+            self.command('TRACE ON', 'TRACE OK')
+        except (Rejected, TimeoutError) as error:
+            self.recorder.event('trace_error', f'Could not start the board trace ({error}).')
+            if self.trace_enabled:
+                self.try_disable_trace()
+            return False
+        return True
+
+    def disable_trace(self):
+        self.command('TRACE OFF', 'TRACE OK')
+        self.trace_enabled = False
+
+    def try_disable_trace(self):
+        try:
+            self.disable_trace()
+        except (Rejected, TimeoutError) as error:
+            self.recorder.event('trace_error', f'Could not turn off the board trace ({error}).')
+
+    def stop_trace(self, play):
+        self.capture_trace = True
+        try:
+            self.disable_trace()
+            _, lines = self.command('TRACE DUMP', 'TRACE END', 120)
+            if self.recorder.active:
+                meta, records = bench_trace.decode(lines)
+                self.recorder.append('trace_info', play=play, values=meta)
+                if meta['written'] > meta['retained']:
+                    self.recorder.event('trace_truncated',
+                                        f'Play {play} exceeded the trace buffer. Its early frames are missing '
+                                        'and its time alignment is approximate.', play=play)
+                for elapsed_us, event, value, *flags in records:
+                    self.recorder.append('trace', play=play, elapsed_us=elapsed_us,
+                                         event=event, value=value, capped=bool(flags and flags[0]))
+        except (ValueError, Rejected, TimeoutError) as error:
+            self.recorder.event('trace_error', f'Could not collect the trace for play {play} ({error}).', play=play)
+        finally:
+            self.capture_trace = False
+            self.tick()
 
     def play(self, highlight, source):
         # None means one ordinary playback. The highlight variants carry an
@@ -863,6 +955,7 @@ class BoardWorker(Thread):
         seconds = frames = 0
         paused = False
         waiting_for_play = False
+        traced = False
 
         def advance(sample):
             nonlocal pending, first_frame_at, seconds, frames
@@ -902,20 +995,22 @@ class BoardWorker(Thread):
             paused = True
             self.resume_needed = True
             self.command('LV PAUSE')
+            traced = self.start_trace()
             self.playing, self.play_sample = True, advance
             self.play_stats = dict(playing=True, audio=False, p99_us=None, late=0, dropped=0, underruns=0,
                                    min_ring=None, ring=self.info.get('audio_ring'),
                                    audio_format=audio_format if highlight is not False else None)
             self.emit('play_stats', dict(self.play_stats))
-            self.session.source = source
             self.emit('play', (True, highlight))
             self.emit('status', 'Playing video from flash…' if from_flash else 'Playing video…')
             argument = ' noaudio' if highlight is False else ''
             waiting_for_play = True
             self.stop_sent = False
             self.play_active = True
+            command = f'ASSET PLAY {clip} {loops}{argument}'
+            self.session.play_start(highlight, clip, source, command, traced)
             try:
-                ack, lines = self.command(f'ASSET PLAY {clip} {loops}{argument}',
+                ack, lines = self.command(command,
                                           ('ASSET OK', 'ASSET ERROR'), seconds_per_loop * loops * 2 + 15)
             except Rejected:
                 waiting_for_play = False
@@ -926,12 +1021,17 @@ class BoardWorker(Thread):
             self.play_sample = None
             self.playing = False
             self.finish_play_stats()
-            self.command('LV RESUME')
-            paused = self.resume_needed = False
-            self.emit('play', (False, highlight))
+            play = self.session.play
             result_line = next((line for line in lines if line.startswith(('ASSET AV ', 'ASSET PLAY '))), '')
             # PS1: a play ended by POST /asset/stop reports interrupted=1 (and may answer ASSET ERROR).
             stopped = self.stop_requested.is_set() and 'interrupted=1' in result_line
+            self.command('LV RESUME')
+            paused = self.resume_needed = False
+            self.session.play_end(stopped)
+            if traced:
+                traced = False
+                self.stop_trace(play)
+            self.emit('play', (False, highlight))
             if not stopped and (ack.startswith('ASSET ERROR')
                                 or (highlight is False and result_line.startswith('ASSET AV '))):
                 unsupported = (first_frame_at is None and 'invalid command' in ack
@@ -980,7 +1080,10 @@ class BoardWorker(Thread):
                 if paused and not waiting_for_play:
                     self.command('LV RESUME')
                     self.resume_needed = False
+                if traced and not waiting_for_play:
+                    self.stop_trace(self.session.play)
             finally:
+                self.session.play_end(self.stop_requested.is_set())
                 self.emit('play', (False, highlight))
                 cancel, self.cancel = self.cancel, None
                 if pending and not pending.done():
@@ -1004,6 +1107,8 @@ class BoardWorker(Thread):
             self.control(request, 200)
         self.control('reboot', 202)
         self.pending_reboot = action
+        self.session.ota_state = 'rebooting'
+        self.recorder.event('reboot', action)
         self.emit('reboot', 'Rebooting…')
         self.emit('status', 'Rebooting…')
 
@@ -1023,16 +1128,24 @@ class BoardWorker(Thread):
             return
         action, self.pending_reboot = self.pending_reboot, ''
         version = slot.get('version', '')
+        state = 'idle'
         if self.ota.get('trial'):
             status = f'Trial {version}'
+            state = 'trial'
         elif action == 'accept':
             status = ('Accepted' if slot.get('primary') and slot.get('slot') == self.expected_slot
                       else 'Acceptance could not be confirmed.')
+            if status == 'Accepted':
+                state = 'accepted'
         elif action == 'rollback':
             status = (f'Rolled back to {version}' if slot.get('slot') == self.expected_slot
                       else 'Rollback could not be confirmed.')
+            if slot.get('slot') == self.expected_slot:
+                state = 'rolled_back'
         else:
             status = f'Running {version} · trial unavailable'
+        self.session.ota_state = state
+        self.recorder.event('reboot_result', status)
         self.emit('reboot', status)
         self.emit('status', status)
         self.emit('busy', False)

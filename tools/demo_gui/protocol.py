@@ -64,6 +64,10 @@ class Console(Board):
                 self.emit('tasks', reading)
         elif line.startswith('SYS t='):
             self.emit('stream_line', line)
+        elif line.startswith(('TRACE BEGIN ', 'TRACE DATA ', 'TRACE END')):
+            # The dump goes to the command waiting for it. Thousands of data
+            # rows would crowd out the diagnostics in the Engineering pane.
+            pass
         elif line:
             self.emit('log', wifi.mask(line, self.networks))
         else:
@@ -163,7 +167,7 @@ class Telemetry:
     def __init__(self):
         self.previous = None
         # True when the last row was dropped because the board's counters went backwards (a SYS RESET or a
-        # reboot), as opposed to being the first row. The CSV log records that as an event.
+        # reboot), as opposed to being the first row. The journal records that as an event.
         self.discarded = False
 
     def reset(self, zero=False, extra_counters=()):
