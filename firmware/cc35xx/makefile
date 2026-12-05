@@ -489,10 +489,17 @@ source_cflags = $(if $(filter $(1),$(ID_SOURCES)),$(BUILD_ID_FLAG))$(call consol
 c_command = $(if $(filter $(1),$(APP_SOURCE)),set "SOURCE_DATE_EPOCH=$(APP_EPOCH)" && )$(CC) $(CFLAGS) $(call source_cflags,$(1)) -MMD -MP -MF "$(2).d" -MQ "$(2)" -c "$(1)" -o "$(2)"
 asset_command = $(CC) -mcpu=cortex-m33 -c "$(BUILD_DIR)/asset_blob.s" -o "$(BUILD_DIR)/asset_blob.obj"
 
+# The 4 MB product's console uses fixed-point fields with LV_PROF off. Keep
+# unused float conversions out of that image to preserve signed slot headroom.
+ifeq ($(CC35_FLASH_MB),4)
+ifeq ($(filter 1,$(CC35_OTA_LITE) $(CC35_SIV_OTA) $(CC35_LVGL_DEMOS) $(LV_PROF)),)
+PRINTF_LINK := -Wl,--symbol_map=__TI_printfi=__TI_printfi_nofloat
+endif
+endif
 LINK_CMD = $(CC) -mcpu=cortex-m33 -mfloat-abi=hard -mfpu=fpv5-sp-d16 -Wl,-u,_c_int00 $(filter-out $(BUILD_DIR)/lvgl_%,$(OBJECTS)) $(if $(BUILD_LVGL),"$(BUILD_DIR)/lvgl_link.cmd") \
     -L"$(SIMPLELINK_WIFI_SDK_INSTALL_DIR)/source" -L"$(BUILD_DIR)/syscfg" \
     $(WIFI_LINK_FLAGS) "$(BUILD_DIR)/syscfg/ti_utils_build_linker.cmd.genlibs" -Wl,--define=CC35_WIFI=$(CC35_WIFI) -Wl,--define=CC35_XFLASH=$(CC35_XFLASH) -Wl,--define=CC35_DMA_TRACE=$(CC35_DMA_TRACE) -Wl,--define=CC35_HSM_I2S_TEST=$(CC35_HSM_I2S_TEST) $(OTA_LITE_LINK) $(MB16_LINK) $(SIV_LINK_FLAGS) "$(FW_DIR)/cc35xx_freertos.cmd" \
-    -Wl,-m,"$(BUILD_DIR)/spi_screen.map" -Wl,--rom_model -Wl,--warn_sections \
+    $(PRINTF_LINK) -Wl,-m,"$(BUILD_DIR)/spi_screen.map" -Wl,--rom_model -Wl,--warn_sections \
     -L"$(TICLANG_ARMCOMPILER)/lib" -llibc.a -o "$(BUILD_DIR)/spi_screen.out"
 
 define newline

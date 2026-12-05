@@ -1591,14 +1591,21 @@ same time read. An added task contributes its full counter and a deleted task
 is absent. All task names printed by `SYS CPU`, `SYS MEM` and `SYS TASKNAMES`
 replace whitespace, `=` and `:` with `_`. The regular `SYS t=` row includes
 `fan_rpm` (cached 100 ms tach reading) and `fan_duty` (commanded percent).
-It also ends with `spi_bytes` and `spi_busy`. They contain the low 32 bits of
+`spi_bytes` and `spi_busy` contain the low 32 bits of
 the cumulative display bytes sent and the cumulative SPI busy time in 8 µs
 run-time ticks since `SYS RESET`. `spi_busy` includes the elapsed time of
 any transfer in progress at the sample. Clients subtract consecutive
 counters modulo 2³² and skip intervals where `t` goes backwards. The
 `spi_bps` and `spi_pct` fields retain their since-reset averages.
-At the maximum field widths, the row is at most 781 bytes including CRLF,
-leaving at least 242 bytes free in the 1,024-byte buffer after the terminator.
+The final three fields are `vgap_max_us`, the largest RTC video frame period
+since the previous periodic line, `video_age_ms`, the RTC time since the last
+video completion during a play, and `erase_ms`, cumulative time in completed
+OTA slot preparation and cleanup brackets since `SYS RESET`. `SYS STATS`
+reports the pending maximum without consuming it. Only a periodic `SYS LOG`
+sample consumes it. Video age is zero outside a play and initially measures
+from play start. See [the benchmark timeline](hardware-profile.md#d9b-media-and-ota-timeline)
+for the wire format. The row fits in the 1,024-byte buffer with over 170 bytes
+to spare at maximum field widths.
 
 The cheap snapshot calls `vTaskGetInfo(handle, ..., pdFALSE, eInvalid)` for
 registered live tasks with the scheduler suspended. This skips stack scans.

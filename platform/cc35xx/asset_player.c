@@ -19,6 +19,7 @@
 #include "lvport.h"
 #include "prof.h"
 #include "idle.h"
+#include "sys_metrics.h"
 #include "sys_stats.h"
 #include "st7789.h"
 #include "ui_assets.h"
@@ -38,8 +39,8 @@
 
 #define ASSET_FRAME_CAPACITY (120U * 120U * 3U)
 #define ASSET_LOAD_MAX_BAUD 4000000U
-/* Both play modes have one console owner and leave room for the xflash fields. */
-static char asset_player_play_text[896] __attribute__((section(".internalRAM.bss.assets")));
+/* Leave room for the xflash fields and the play statistics at full counter widths. */
+static char asset_player_play_text[1024] __attribute__((section(".internalRAM.bss.assets")));
 extern const uint8_t asset_flash_begin[], asset_flash_end[];
 /* Both PSRAM objects live in NOINIT linker sections (cc35xx_freertos.cmd): the C
  * runtime must never clear them or a soft reset would lose the retained pack.
@@ -377,12 +378,13 @@ int asset_player_video_command(const char *line)
 }
 #endif
 
-static void asset_player_frame_stats(uint32_t frames, uint32_t *completion, uint32_t now,
+static void asset_player_frame_stats(uint32_t frames, uint32_t *completion, uint32_t stamp_us,
                                      uint32_t work, uint32_t decode, unsigned late)
 {
-    uint32_t period = frames > 1 ? prof_cycles_to_us(now - *completion) : 0u;
-    sys_stats_video(prof_cycles_to_us(work), prof_cycles_to_us(decode), late, 0, period);
-    *completion = now;
+    uint32_t period = frames > 1 ? stamp_us - *completion : 0u;
+    /* Work, decode and SPI-wait cycles can under-read if erase masks IRQs inside a frame. */
+    sys_stats_video(prof_cycles_to_us(work), prof_cycles_to_us(decode), late, 0, stamp_us, period);
+    *completion = stamp_us;
 }
 
 #if CC35_PLAY_STOP
@@ -450,7 +452,6 @@ static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
     cc35_console_write("ASSET XFER hdr32=probe-only effective=host8\r\n");
 #endif
     asset_entry_t audio;
-    sys_stats_play_begin();
     if (!noaudio && !stream && !asset_audio_find(asset_player_pack(), &e, &audio)) {
         int result = av_player_play(&e, &audio, loops, &io, asset_player_play_text,
                                      sizeof(asset_player_play_text));
@@ -463,6 +464,8 @@ static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
         lcd_buffers_release(LCD_BUFFERS_BENCH);
         return result;
     }
+    sys_stats_play_begin();
+    uint32_t latency_us = 0;
     for (uint32_t loop = 0; loop < loops && !errors; ++loop) {
         asset_video_t video;
         asset_video_begin(&video, &e);
@@ -479,6 +482,7 @@ static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
                 goto playback_done;
             }
 #endif
+            uint32_t frame_start_us = sys_stats_now_us();
             uint32_t frame_start = prof_cycles();
 #if CC35_XFLASH
             asset_entry_t view;
@@ -491,6 +495,7 @@ static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
 #endif
             asset_playback_frame_t stats;
             if (asset_playback_frame(&video, &pipeline, &io, &stats)) { ++errors; }
+            uint32_t done_us = sys_stats_now_us();
 #if CC35_XFLASH
             if (stream) { asset_xflash_play_release(); }
 #endif
@@ -499,6 +504,7 @@ static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
             if (stats.decode > maximum) { maximum = stats.decode; }
             if (errors) { break; }
             ++frames;
+            uint32_t stamp_us = sys_video_frame_stamp(frame_start_us, done_us, stats.sent != 0, &latency_us);
             uint32_t now = prof_cycles();
             clock += (uint32_t)(now - previous); previous = now;
             uint64_t deadline = asset_frame_deadline(frames, e.fps_num, e.fps_den);
@@ -506,9 +512,8 @@ static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
             uint32_t work = now - frame_start;
             unsigned frame_late = elapsed > deadline;
             late += frame_late;
-            int presented = asset_frame_presented(stats.sent, elapsed, deadline);
-            if (presented) {
-                asset_player_frame_stats(frames, &completion, now, work, stats.decode, frame_late);
+            if (stats.sent) {
+                asset_player_frame_stats(frames, &completion, stamp_us, work, stats.decode, frame_late);
             }
             while (elapsed < deadline) {
                 uint64_t remaining = deadline - elapsed;
@@ -524,8 +529,12 @@ static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
                 now = prof_cycles(); clock += (uint32_t)(now - previous); previous = now;
                 elapsed = asset_player_us(clock);
             }
-            if (!presented) {
-                asset_player_frame_stats(frames, &completion, now, work, stats.decode, frame_late);
+            if (!stats.sent) {
+                /* Catch-up playback may already be past the deadline. The synthetic stamp
+                 * must not extend past the start of the next frame. */
+                uint32_t now_us = sys_stats_now_us();
+                if (stamp_us - now_us <= latency_us) { stamp_us = now_us; }
+                asset_player_frame_stats(frames, &completion, stamp_us, work, stats.decode, frame_late);
             }
 #if CC35_VIDEO_PROFILE
             video_profile_record(stats.profile);

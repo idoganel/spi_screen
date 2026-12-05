@@ -821,3 +821,4 @@ install starts writing. The pre-erase itself (no video) took 17.0 s of erase and
   issue: the trace stores frame 2 of every loop 25 ms later than the stamp its period uses (probably a
   SKIP-only frame, which the period stamps at the previous frame's latency), so trace timestamps show a
   58 ms gap there where the board period (33 ms) shows none.
+  Fixed in GAP1 (board result pending)

@@ -10,13 +10,9 @@
 #include <task.h>
 #include <queue.h>
 #include <ti/drivers/dpl/HwiP.h>
-#if CC35_BENCH_TRACE || CC35_SYS_TASKLOG
 #include <ti/devices/cc35xx/inc/hw_memmap.h>
 #include <ti/devices/cc35xx/inc/hw_types.h>
-#endif
-#if CC35_BENCH_TRACE
 #include <ti/devices/cc35xx/inc/hw_rtc.h>
-#endif
 #if CC35_SYS_TASKLOG
 #include <ti/devices/cc35xx/inc/hw_systim.h>
 #endif
@@ -61,6 +57,14 @@ static uint32_t sys_audio_underruns, sys_audio_min;
 static int sys_have_refresh;
 static int sys_continuous_refresh;
 static sys_periods_t sys_frame_periods;
+static sys_video_stream_t sys_video_stream SYS_RAM;
+#if CC35_OTA_INSTALL
+static struct {
+    uint64_t total_us;
+    uint32_t start_us, count_from_us;
+    int active;
+} sys_erase SYS_RAM;
+#endif
 static TickType_t sys_fan_at;
 #define SYS_TIMELINE_ITEMS 65536U
 static struct {
@@ -74,25 +78,61 @@ _Static_assert(((sizeof(sys_gaps_t) + 31u) & ~31u) == ASSET_PSRAM_GAPS_RESERVE,
 _Static_assert(sizeof(sys_bench) == ASSET_PSRAM_BENCH_RESERVE, "Benchmark PSRAM reservation");
 static uint32_t sys_play_start, sys_play_end;
 
+uint32_t sys_stats_now_us(void)
+{
+    return HWREG(RTC_BASE + RTC_O_TIME1U);
+}
+
 #if CC35_BENCH_TRACE
 static uint32_t sys_timeline_written, sys_timeline_enabled;
 
 /* Call with IRQs masked so task and I2S callback producers share one order. */
-static void sys_timeline_store(unsigned type, uint32_t value)
+static void sys_timeline_store(unsigned type, uint32_t value, uint32_t stamp_us)
 {
     if (!sys_timeline_enabled) { return; }
     if (value > 0xffffffu) { value = 0xffffffu; }
-    uint32_t now = HWREG(RTC_BASE + RTC_O_TIME1U);
     uint32_t packed = (value << 8) | type;
     uint64_t *slot = &sys_bench.records[sys_timeline_written++ & (SYS_TIMELINE_ITEMS - 1u)];
     /* TI Clang splits a C uint64_t assignment into two stores here. */
-    __asm volatile("strd %1, %2, [%0]" : : "r"(slot), "r"(now), "r"(packed) : "memory");
+    __asm volatile("strd %1, %2, [%0]" : : "r"(slot), "r"(stamp_us), "r"(packed) : "memory");
+}
+
+static void sys_timeline_store_now(unsigned type, uint32_t value)
+{
+    if (sys_timeline_enabled) { sys_timeline_store(type, value, sys_stats_now_us()); }
 }
 
 void sys_timeline_event(unsigned type, uint32_t value)
 {
     uintptr_t key = HwiP_disable();
-    sys_timeline_store(type, value);
+    sys_timeline_store_now(type, value);
+    HwiP_restore(key);
+}
+#endif
+
+#if CC35_OTA_INSTALL
+void sys_stats_erase_begin(void)
+{
+    uintptr_t key = HwiP_disable();
+    uint32_t now = sys_stats_now_us();
+    sys_erase.start_us = now;
+    sys_erase.count_from_us = now;
+    sys_erase.active = 1;
+#if CC35_BENCH_TRACE
+    sys_timeline_store(SYS_TIMELINE_ERASE_START, 0, now);
+#endif
+    HwiP_restore(key);
+}
+
+void sys_stats_erase_end(void)
+{
+    uintptr_t key = HwiP_disable();
+    uint32_t now = sys_stats_now_us();
+    sys_erase.total_us += (uint32_t)(now - sys_erase.count_from_us);
+    sys_erase.active = 0;
+#if CC35_BENCH_TRACE
+    sys_timeline_store(SYS_TIMELINE_ERASE_END, (now - sys_erase.start_us) / 1000u, now);
+#endif
     HwiP_restore(key);
 }
 #endif
@@ -108,11 +148,18 @@ void sys_stats_play_begin(void)
      * is needed, and NOINIT avoids clearing PSRAM on every boot. */
     memset(&sys_bench.gaps.stats, 0, sizeof(sys_bench.gaps.stats));
     sys_play_start = sys_stats_elapsed_ms();
+    taskENTER_CRITICAL();
+    sys_video_stream.last_us = sys_stats_now_us();
+    sys_video_stream.playing = 1;
+    taskEXIT_CRITICAL();
 }
 
 void sys_stats_play_end(void)
 {
     sys_play_end = sys_stats_elapsed_ms();
+    taskENTER_CRITICAL();
+    sys_video_stream.playing = 0;
+    taskEXIT_CRITICAL();
 }
 
 void sys_stats_play_format(char *out, size_t capacity)
@@ -121,13 +168,14 @@ void sys_stats_play_format(char *out, size_t capacity)
     const sys_periods_t *p = &g->periods;
     snprintf(out, capacity, " over33=%lu periods=%lu over50=%lu gap_us_min=%lu gap_us_avg=%lu"
         " gap_us_p50=%lu gap_us_p95=%lu gap_us_p99=%lu gap_us_max=%lu gap_us_sd=%lu over66=%lu"
-        " gap_sq_overflow=%u play_t_ms=%lu/%lu\r\n",
+        " gap_sq_overflow=%u play_t_ms=%lu/%lu held_ms=%llu\r\n",
         (unsigned long)p->over33, (unsigned long)p->count, (unsigned long)p->over50,
         (unsigned long)g->min, (unsigned long)(p->count ? g->sum / p->count : 0),
         (unsigned long)sys_gaps_percentile(g, 50), (unsigned long)sys_gaps_percentile(g, 95),
         (unsigned long)sys_gaps_percentile(g, 99), (unsigned long)g->max,
         (unsigned long)sys_gaps_sd(g), (unsigned long)g->over66, (unsigned)(g->sum_sq == UINT64_MAX),
-        (unsigned long)sys_play_start, (unsigned long)sys_play_end);
+        (unsigned long)sys_play_start, (unsigned long)sys_play_end,
+        (unsigned long long)(g->held_us / 1000u));
 }
 
 #if CC35_BENCH_TRACE
@@ -167,7 +215,7 @@ static void sys_timeline_dump(uint32_t written)
     uint32_t retained = written < SYS_TIMELINE_ITEMS ? written : SYS_TIMELINE_ITEMS;
     uint32_t first = written - retained;
     uint32_t prev = retained ? (uint32_t)sys_bench.records[first & (SYS_TIMELINE_ITEMS - 1u)] : 0;
-    snprintf(line, sizeof(line), "TRACE BEGIN us=%lu written=%lu retained=%lu\r\n",
+    snprintf(line, sizeof(line), "TRACE BEGIN us=%lu written=%lu retained=%lu order=stamp\r\n",
         (unsigned long)prev, (unsigned long)written, (unsigned long)retained);
     cc35_console_write(line);
     for (uint32_t i = 0; i < retained;) {
@@ -177,7 +225,9 @@ static void sys_timeline_dump(uint32_t written)
             uint64_t item = sys_bench.records[(first + i) & (SYS_TIMELINE_ITEMS - 1u)];
             uint32_t now = (uint32_t)item, packed = (uint32_t)(item >> 32);
             n += sys_timeline_varint(data + n, now - prev);
-            n += sys_timeline_varint(data + n, ((packed >> 8) << 3) | (packed & 7u));
+            /* Keep the old 24-bit value at bits 3..26 and extend the type at bit 27. */
+            uint32_t wire = ((packed >> 8) << 3) | (packed & 7u) | ((packed & 8u) << 24);
+            n += sys_timeline_varint(data + n, wire);
             prev = now;
         }
         int prefix = snprintf(line, sizeof(line), "TRACE DATA %lu %08lx ",
@@ -269,12 +319,13 @@ void sys_stats_refresh_pause(void)
 }
 
 void sys_stats_video(uint32_t frame_us, uint32_t decode_us, uint32_t late, uint32_t dropped,
-                     uint32_t period_us)
+                     uint32_t stamp_us, uint32_t period_us)
 {
     uintptr_t key = HwiP_disable();
 #if CC35_BENCH_TRACE
-    sys_timeline_store(late ? SYS_TIMELINE_LATE_FRAME : SYS_TIMELINE_FRAME, period_us);
+    sys_timeline_store(late ? SYS_TIMELINE_LATE_FRAME : SYS_TIMELINE_FRAME, period_us, stamp_us);
 #endif
+    sys_video_stream_frame(&sys_video_stream, stamp_us, period_us);
     sys_hist_add(&sys_video_hist, frame_us); sys_hist_add(&sys_decode_hist, decode_us);
     sys_late += late; sys_dropped += dropped;
     if (period_us) { sys_period_add(&sys_frame_periods, period_us); }
@@ -317,7 +368,7 @@ void sys_stats_http(uint32_t bytes)
     uintptr_t key = HwiP_disable();
     sys_http_bytes += bytes;
 #if CC35_BENCH_TRACE
-    sys_timeline_store(SYS_TIMELINE_HTTP, bytes);
+    sys_timeline_store_now(SYS_TIMELINE_HTTP, bytes);
 #endif
     HwiP_restore(key);
 }
@@ -326,7 +377,7 @@ void sys_stats_audio(uint32_t underruns, uint32_t fill)
     uintptr_t key = HwiP_disable();
     sys_audio_underruns += underruns;
 #if CC35_BENCH_TRACE
-    if (underruns) { sys_timeline_store(SYS_TIMELINE_AUDIO, underruns); }
+    if (underruns) { sys_timeline_store_now(SYS_TIMELINE_AUDIO, underruns); }
 #endif
     if (fill < sys_audio_min) { sys_audio_min = fill; }
     HwiP_restore(key);
@@ -372,6 +423,10 @@ static void sys_reset(void)
     sys_origin = prof_runtime_ticks(); sys_spi_ticks = sys_spi_bytes = 0;
     if (sys_spi_pending) { sys_spi_start = sys_origin; }
     sys_spi_errors = sys_http_bytes = sys_missed = sys_gap = sys_late = sys_dropped = 0;
+#if CC35_OTA_INSTALL
+    sys_erase.total_us = 0;
+    if (sys_erase.active) { sys_erase.count_from_us = sys_stats_now_us(); }
+#endif
     sys_audio_underruns = 0; sys_audio_min = AUDIO_I2S_RING;
     sys_have_refresh = sys_continuous_refresh = 0; sys_idle_origin = cc35_idle_ticks();
     sys_frame_periods = (sys_periods_t){0};
@@ -567,7 +622,7 @@ static void sys_tasks_line(void)
 }
 #endif
 
-static void sys_stats_line(void)
+static void sys_stats_line(int periodic)
 {
     sys_line_t s = {0};
     taskENTER_CRITICAL();
@@ -598,6 +653,11 @@ static void sys_stats_line(void)
     s.underruns = sys_audio_underruns; s.min_ring = sys_audio_min;
     s.over33 = sys_frame_periods.over33; s.periods = sys_frame_periods.count;
     s.over50 = sys_frame_periods.over50;
+    sys_video_stream_sample(&sys_video_stream, sys_video_stream.playing ? sys_stats_now_us() : 0u,
+                            periodic, &s);
+#if CC35_OTA_INSTALL
+    s.erase_ms = (uint32_t)(sys_erase.total_us / 1000u);
+#endif
     taskEXIT_CRITICAL();
     audio_i2s_stats_t audio; audio_i2s_stats(&audio);
     s.i2s_running = audio.running; s.heap_min = (uint32_t)xPortGetMinimumEverFreeHeapSize();
@@ -656,7 +716,7 @@ static void sys_task(void *arg)
             if (request == 0) { sys_reset(); }
             else if (request == 1) { sys_cpu(); }
             else if (request == 2) { sys_mem(); }
-            else if (request == 3) { sys_stats_line(); }
+            else if (request == 3) { sys_stats_line(0); }
 #if LV_TRACE
             else if (request >= 4 && request <= 6) { sys_trace_control(request - 4); }
 #endif
@@ -692,7 +752,7 @@ static void sys_task(void *arg)
              * Only the periodic stream: SYS STATS on demand stays exactly as it was. */
             if (sys_log_mode != SYS_LOG_OFF) { sys_tasks_line(); }
 #endif
-            sys_stats_line();
+            sys_stats_line(1);
         }
         (void)prof_runtime_ticks();
     }

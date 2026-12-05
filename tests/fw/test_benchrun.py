@@ -2,6 +2,7 @@
 
 import base64
 from collections import deque
+import csv
 import json
 from pathlib import Path
 import subprocess
@@ -51,7 +52,7 @@ VERIFY = {'ok': True, 'reason': 'none', 'chunks': 74, 'bytes': 300000, 'ms_total
           'rate_cap': 250, 'stalls': 1}
 
 
-def trace_lines(rows, first=1000):
+def trace_lines(rows, first=1000, stamp_order=False):
     def varint(n):
         out = bytearray()
         while n >= 128:
@@ -60,9 +61,10 @@ def trace_lines(rows, first=1000):
         out.append(n)
         return out
 
-    yield f'TRACE BEGIN us={first} written={len(rows)} retained={len(rows)}'
+    order = ' order=stamp' if stamp_order else ''
+    yield f'TRACE BEGIN us={first} written={len(rows)} retained={len(rows)}{order}'
     for start in range(0, len(rows), 16):
-        data = b''.join(varint(delta) + varint(value * 8 + kind)
+        data = b''.join(varint(delta & 0xffffffff) + varint((value << 3) | (kind & 7) | ((kind & 8) << 24))
                         for delta, kind, value in rows[start:start+16])
         yield f'TRACE DATA {start} {zlib.crc32(data):08x} {base64.b64encode(data).decode()}'
     yield 'TRACE END'
@@ -356,6 +358,26 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(benchrun.video_second_rates(snapshots, [{'started_s': 1.5, 'host_s': 5.1}]), [31.0])
         self.assertEqual(benchrun.video_second_rates(snapshots, [{'play_t_ms': '1500/3000'}]), [])
         self.assertEqual(benchrun.video_second_rates(snapshots, [{'play_t_ms': '1500/3001'}]), [31.0])
+
+    def test_trace_stamp_order_and_erase(self):
+        lines = trace_lines([(0, 0, 0), (33000, 0, 33000), (-23000, 7, 0),
+                             (0, 4, 1000), (17000000, 8, 17000), (23000, 1, 0xffffff)],
+                            first=0xfffffff0, stamp_order=True)
+        _, records = bench_trace.decode(lines)
+        self.assertEqual(records, [(0, 'frame_done', 0), (10000, 'erase_start', 0),
+                                  (10000, 'http_read', 1000), (33000, 'frame_done', 33000),
+                                  (17010000, 'erase_end', 17000), (17033000, 'late_frame', 17000000),
+                                  (17033000, 'frame_done', 17000000)])
+        self.assertEqual(bench_trace.gap_context(records), [
+            {'at_us': 17033000, 'gap_us': 17000000, 'counts': {'erase_end': 1}}])
+        BUILD.mkdir(exist_ok=True, parents=True)
+        with TemporaryDirectory(dir=BUILD) as scratch:
+            path = Path(scratch) / 'trace.csv'
+            bench_trace.write_csv(path, records)
+            with path.open(newline='', encoding='utf-8') as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual([row['capped'] for row in rows], ['0'] * 5 + ['1', '1'])
+            self.assertEqual(rows[-1]['value'], '17000000')
 
     def test_ab_dry_run_and_audit_exception(self):
         ab = Path(bench_ab.__file__)

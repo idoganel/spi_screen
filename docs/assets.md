@@ -387,7 +387,7 @@ Late frames are retained to preserve VIDEO SKIP dependencies. No output or
 allocation occurs in VIDEO frame paths. PLAY's end record is shaped as:
 
 ```text
-ASSET PLAY v_motion src=psram frames=150 target_fps=30/1 achieved_fps=... late=... decode_us_avg=... decode_us_max=... spi_wait_us/frame=... decoded_bytes/frame=... sent_bytes/frame=... compressed_bytes/frame=... elapsed_us=... errors=0 ... over33=... periods=... over50=... gap_us_min=... gap_us_avg=... gap_us_p50=... gap_us_p95=... gap_us_p99=... gap_us_max=... gap_us_sd=... over66=... gap_sq_overflow=0 play_t_ms=.../...
+ASSET PLAY v_motion src=psram frames=150 target_fps=30/1 achieved_fps=... late=... decode_us_avg=... decode_us_max=... spi_wait_us/frame=... decoded_bytes/frame=... sent_bytes/frame=... compressed_bytes/frame=... elapsed_us=... errors=0 ... over33=... periods=... over50=... gap_us_min=... gap_us_avg=... gap_us_p50=... gap_us_p95=... gap_us_p99=... gap_us_max=... gap_us_sd=... over66=... gap_sq_overflow=0 play_t_ms=.../... held_ms=...
 ```
 
 `late` counts frames that finished after their cumulative 30 fps deadline,
@@ -405,9 +405,10 @@ samples share one bin and a percentile landing above the range reports
 the play maximum. This resolves 33 ms from 34 ms without a division in
 the update path. `over66` counts gaps strictly above 66,667 µs.
 `gap_sq_overflow=1` means the sum of squares saturated and SD is
-unavailable. `play_t_ms` gives start/end on the `SYS t` clock.
-`ASSET AV` appends the same fields and measures gaps within each
-audio-clocked loop. A zero-period play reports zero gap statistics.
+unavailable. `play_t_ms` gives start/end on the `SYS t` clock. `held_ms` sums
+full frame periods strictly above 100 ms and converts the sum to milliseconds.
+`ASSET AV` appends the same fields. Both players measure periods across loop
+boundaries using RTC `TIME1U`. A zero-period play reports zero gap statistics.
 
 ### Benchmark a section of a local clip
 
