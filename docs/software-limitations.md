@@ -745,3 +745,18 @@ no code depends on it.
   setting, the timing of the create/delete hooks and the semantics of
   self-deletion in the single-core kernel. Check `tasklog_fallbacks` during
   task churn and compare the two snapshot modes with `tools/telemetry_cost.py`.
+
+## 29. Integer console formatting in the 4 MB product (GAP1)
+
+- **Runtime behaviour.** TI Clang 4.0.4 LTS links the full `__TI_printfi`
+  formatter by default, including floating-point conversions used only by the
+  optional LVGL profiler in this app.
+- **What we do.** `firmware/cc35xx/makefile` maps that symbol to the TI-supplied
+  `__TI_printfi_nofloat` for the 4 MB product without SIV, demos or `LV_PROF`.
+  The standard integer formats, including `%llu`, keep the same behaviour.
+- **Why.** The default product uses fixed-point console fields, and omitting
+  the unused conversions leaves room for the new telemetry within the 64 KiB
+  signed-slot headroom floor.
+- **Upgrade check.** Check the linked formatter and slot budget in the default
+  map. Recheck the product's linked format strings after an SDK upgrade or
+  when adding console fields that use C floating-point conversions.

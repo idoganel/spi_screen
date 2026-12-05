@@ -5,6 +5,7 @@
 #include "bringup.h"
 #include "idle.h"
 #include "sys_stats.h"
+#include "sys_metrics.h"
 #include "prof.h"
 #include "st7789.h"
 #include "video_profile.h"
@@ -120,11 +121,12 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
     source.fade = 0;
 #endif
     asset_audio_begin(&source.decoder, track, 0);
+    sys_stats_play_begin();
     if (audio_i2s_start(track->width, source.limit, av_player_audio, &source)) { error = -1; }
     /* Frame timestamps for the gap metric. A frame that sends no pixels has no SPI completion, so
      * it is stamped as if it had taken as long as the last frame that did (see below). */
     uint32_t completion = 0, latency = 0;
-    int stamped = 0;
+    int previous_skip = 0;
     for (uint32_t loop = 0; loop < loops && !error && !interrupted; ++loop) {
         /* Audio runs on across loops; each loop's video clock starts at its own base sample. */
         uint32_t base = loop * total, next = 0;
@@ -156,7 +158,8 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
                 continue;
             }
             uint32_t frame = (uint32_t)due, frame_decode = 0, buffer_index = 0, sent = 0;
-            uint32_t frame_start = prof_cycles(), late_before = av.late;
+            uint32_t frame_start_us = sys_stats_now_us();
+            uint32_t work_start = prof_cycles(), late_before = av.late;
 #if CC35_VIDEO_PROFILE
             uint32_t profile[ASSET_PROFILE_COUNT] = {0};
             profile[ASSET_PROFILE_SLEEP] = sleep;
@@ -222,6 +225,7 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
             uint32_t wait_start = prof_cycles();
             if (io->wait(io->context)) { error = -1; }
             uint32_t tail = prof_cycles() - wait_start;
+            uint32_t now_us = sys_stats_now_us();
             wait += tail;
 #if CC35_VIDEO_PREFETCH
             if (io->finish) { io->finish(); }
@@ -232,19 +236,25 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
 #endif
             decode += frame_decode;
             if (frame_decode > maximum) { maximum = frame_decode; }
-            if (!error) { asset_av_present(&av, frame, audio_i2s_position() - base); }
             if (!error) {
-                uint32_t now = prof_cycles(), stamp = now;
+                asset_av_present(&av, frame, audio_i2s_position() - base);
                 /* Pixel frames complete after decode and SPI (~25 ms for a full frame), but a frame
                  * with only SKIP bands completes at once, which made the gap before it
                  * ~33 ms + latency and the gap after it ~33 ms - latency: a false >50 ms gap once
                  * per held frame. Stamp it where a frame with the previous latency would have
                  * completed. Gaps across the loop wrap are recorded like any other. */
-                if (sent) { latency = now - frame_start; } else { stamp = frame_start + latency; }
-                sys_stats_video(prof_cycles_to_us(now - frame_start), prof_cycles_to_us(frame_decode),
+                uint32_t stamp = sys_video_frame_stamp(frame_start_us, now_us, sent != 0, &latency);
+                /* A SKIP that is already late can be followed immediately by the next frame. */
+                if (!sent && av.late != late_before && stamp - now_us <= latency) { stamp = now_us; }
+                /* A prediction can still overlap a quick catch-up frame. Keep its successor
+                 * at the same stamp rather than turning that overlap into an RTC wrap. */
+                if (previous_skip && completion - stamp <= SYS_FRAME_HELD_US) { stamp = completion; }
+                /* Work, decode and SPI-wait cycles can under-read if erase masks IRQs inside a frame. */
+                sys_stats_video(prof_cycles_to_us(prof_cycles() - work_start), prof_cycles_to_us(frame_decode),
                     av.late - late_before, av.dropped - dropped_before,
-                    stamped ? prof_cycles_to_us(stamp - completion) : 0u);
-                completion = stamp; stamped = 1;
+                    stamp, av.presented > 1 ? stamp - completion : 0u);
+                completion = stamp;
+                previous_skip = !sent;
             }
             next = frame + 1U;
         }

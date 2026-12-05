@@ -24,6 +24,13 @@ static void test_gaps(void)
     CHECK(g.periods.count == 8 && g.periods.over50 == 5 && g.over66 == 3);
     CHECK(sys_gaps_percentile(&g, 1) == 16383 && sys_gaps_percentile(&g, 99) == 81920);
     memset(&g, 0, sizeof(g));
+    sys_gaps_add(&g, 100000);
+    sys_gaps_add(&g, 17000000);
+    CHECK(g.bins[SYS_GAP_BINS - 1] == 2 && g.max == 17000000);
+    CHECK(g.sum == 17100000 && g.held_us == 17000000);
+    CHECK(g.sum_sq == UINT64_C(289010000000000) && sys_gaps_sd(&g) == 8450000);
+    CHECK(sys_gaps_percentile(&g, 99) == 17000000);
+    memset(&g, 0, sizeof(g));
     sys_gaps_add(&g, 10); sys_gaps_add(&g, 11);
     CHECK(sys_gaps_sd(&g) == 0);
     sys_gaps_add(&g, 13);
@@ -52,10 +59,34 @@ static void test_tasks(void)
     CHECK(strcmp(name, "Tmr_Svc____X") == 0);
 }
 
+static void test_video_stream(void)
+{
+    sys_line_t line = {0};
+    sys_video_stream_t video = {0};
+    sys_video_stream_sample(&video, 500000, 1, &line);
+    CHECK(line.vgap_max_us == 0 && line.video_age_ms == 0);
+    video.playing = 1;
+    sys_video_stream_frame(&video, UINT32_MAX - 999u, 17000000);
+    sys_video_stream_frame(&video, 4000, 5000);
+    sys_video_stream_sample(&video, 2000, 0, &line);
+    CHECK(line.vgap_max_us == 17000000 && line.video_age_ms == 0);
+    sys_video_stream_sample(&video, 16004000, 0, &line);
+    CHECK(line.vgap_max_us == 17000000 && line.video_age_ms == 16000);
+    sys_video_stream_sample(&video, 17004000, 1, &line);
+    CHECK(line.vgap_max_us == 17000000 && line.video_age_ms == 17000);
+    video.playing = 0;
+    sys_video_stream_sample(&video, 17005000, 1, &line);
+    CHECK(line.vgap_max_us == 0 && line.video_age_ms == 0);
+    sys_video_stream_frame(&video, 17037000, 33000);
+    sys_video_stream_sample(&video, 17037000, 1, &line);
+    CHECK(line.vgap_max_us == 33000);
+}
+
 int main(void)
 {
     test_gaps();
     test_tasks();
+    test_video_stream();
     sys_counter_t c = {UINT32_MAX - 3U, 123};
     CHECK(sys_counter_extend(&c, 2) == 129);
     CHECK(sys_counter_extend(&c, 2) == 129);
@@ -87,11 +118,14 @@ int main(void)
     s.heap_min = UINT32_MAX; s.http_bytes = 123; s.over33 = 1; s.periods = 3; s.idle_ticks = 1540;
     s.over50 = 2; s.fan_rpm = 2450; s.fan_duty = 50;
     s.spi_bytes = UINT32_MAX; s.spi_busy = 62500;
+    s.vgap_max_us = 17000000; s.video_age_ms = 33; s.erase_ms = 16966;
     size_t n = sys_line_format(text, sizeof(text), &s);
     CHECK(n == strlen(text) && strstr(text, "SYS t=2000 cpu_idle=77 fps=62.500 p95_ms=12.345 ") == text);
     CHECK(strstr(text, "heap_min=4294967295") &&
           strstr(text, "http_bytes=123 video_fps=0.000 over33=1 periods=3 idle_ticks=1540 over50=2 fan_rpm=2450 fan_duty=50 "
-                       "spi_bytes=4294967295 spi_busy=62500\r\n"));
+                       "spi_bytes=4294967295 spi_busy=62500 "));
+    const char *suffix = strstr(text, "vgap_max_us=");
+    CHECK(suffix && strcmp(suffix, "vgap_max_us=17000000 video_age_ms=33 erase_ms=16966\r\n") == 0);
     CHECK(!sys_line_format(tiny, sizeof(tiny), &s) && tiny[0] == 0);
     CHECK(!sys_line_format(NULL, 0, &s));
     memset(&s, 0xff, sizeof(s));

@@ -39,6 +39,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[-1]['future_field'], 7)
         self.assertEqual(rows[0]['fps'], 61.0)
+        row = perfrun.parse_line('SYS t=1000 cpu_idle=50 fps=0.000 p95_ms=0.000 spi_pct=0 heap_min=1000 '
+                                 'spi_bytes=0 spi_busy=0 vgap_max_us=17000000 video_age_ms=33 erase_ms=16966')
+        self.assertEqual((row['vgap_max_us'], row['video_age_ms'], row['erase_ms']), (17000000, 33, 16966))
         for line in ('SYS t=1 cpu_idle=2', 'SYS t=x', 'SYS t=1 t=2', 'SYS t=nan'):
             with self.assertRaises(ValueError):
                 perfrun.parse_line(line)

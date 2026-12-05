@@ -1,7 +1,4 @@
-/* The real A/V player (platform/cc35xx/av_player.c) on a simulated clock: a fake I2S stream that
- * calls the audio source like the DMA service, a fake SPI with decode/transfer time, and the
- * real gap histogram. Reproduces the board's 6-loop `ASSET PLAY v_real 6` (2026-11-28): one
- * false >50 ms gap per loop, 5 gaps never recorded, and an audio restart at every loop wrap. */
+/* The real A/V player with fake I2S/SPI and separate RTC and cycle clocks. */
 #include "asset_encode.h"
 #include "sys_metrics.h"
 #include <stdio.h>
@@ -23,19 +20,22 @@
 /* A full frame is eight bands: 8 * (0.3 + 2.8) ms, about the 25 ms measured on the board. */
 #define DECODE_US 300U
 #define XFER_US 2800U
+#define ERASE_US 17000000U
 
 static uint64_t t_us;
 static uint64_t dma_end;
-static unsigned waits, stall_at, sends, stop_at;
+static uint32_t erase_us, rtc_offset;
+static unsigned waits, stall_at, sends, stop_at, erase_after_frame, erase_at_wait;
 static void fake_pump(void);
+static void fake_erase(void) { t_us += ERASE_US; erase_us += ERASE_US; }
 
 /* --- RTOS, profiler and console fakes --- */
-uint32_t xTaskGetTickCount(void) { return (uint32_t)(t_us / 1000U); }
+uint32_t xTaskGetTickCount(void) { return (uint32_t)((t_us - erase_us) / 1000U); }
 void vTaskDelay(TickType_t ticks) { t_us = (t_us / 1000U + ticks) * 1000U; CHECK(t_us < 120000000U); fake_pump(); }
 /* PS1: the stop request (a flag the HTTP task sets) and the upload flag. */
 volatile int asset_service_stop_flag, asset_service_play_flag;
 int asset_service_upload_pending(void) { return 0; }
-uint32_t prof_cycles(void) { return (uint32_t)(t_us * 160U); }
+uint32_t prof_cycles(void) { return (uint32_t)((t_us - erase_us) * 160U); }
 uint32_t prof_cycles_to_us(uint32_t delta) { return delta / 160U; }
 uint32_t prof_hz(void) { return 160000000U; }
 uint32_t cc35_idle_ticks(void) { return 0; }
@@ -45,17 +45,32 @@ st7789_window_stats_t st7789_window_stats(void) { st7789_window_stats_t s = {0, 
 /* --- statistics, exactly the target's recording rule (sys_stats.c: sys_stats_video) --- */
 static sys_gaps_t gaps;
 static uint32_t period_log[4 * FRAMES * 8U], periods_logged, video_calls;
-void sys_stats_video(uint32_t frame_us, uint32_t decode_us, uint32_t late, uint32_t dropped, uint32_t period_us)
+static uint32_t last_stamp;
+static int playing;
+uint32_t sys_stats_now_us(void) { return (uint32_t)t_us + rtc_offset; }
+void sys_stats_video(uint32_t frame_us, uint32_t decode_us, uint32_t late, uint32_t dropped,
+                     uint32_t stamp_us, uint32_t period_us)
 {
     (void)frame_us; (void)decode_us; (void)late; (void)dropped;
+    CHECK(playing);
+    CHECK(period_us == (video_calls ? stamp_us - last_stamp : 0u));
+    last_stamp = stamp_us;
     ++video_calls;
     if (period_us) {
         CHECK(periods_logged < sizeof(period_log) / sizeof(period_log[0]));
         period_log[periods_logged++] = period_us;
         sys_gaps_add(&gaps, period_us);
     }
+    if (video_calls == erase_after_frame) { fake_erase(); }
 }
-void sys_stats_play_end(void) {}
+void sys_stats_play_begin(void)
+{
+    CHECK(!playing);
+    playing = 1;
+    gaps = (sys_gaps_t){0};
+    periods_logged = video_calls = 0;
+}
+void sys_stats_play_end(void) { CHECK(playing); playing = 0; }
 void sys_stats_play_format(char *out, size_t capacity) { CHECK(capacity); out[0] = 0; }
 
 /* --- I2S stream: positions follow the clock; blocks are requested like the DMA service does --- */
@@ -72,7 +87,7 @@ static int16_t *captured;
 static uint32_t captured_frames;
 static uint32_t fake_elapsed(void)
 {
-    return fake.running ? (uint32_t)((t_us - fake.start_us) * RATE / 1000000U) : fake.stopped_at;
+    return fake.running ? (uint32_t)((t_us - erase_us - fake.start_us) * RATE / 1000000U) : fake.stopped_at;
 }
 static uint32_t fake_padded(void) { return (fake.limit + BLOCK - 1U) / BLOCK * BLOCK; }
 static uint32_t fake_completed(void)
@@ -96,7 +111,7 @@ int audio_i2s_start(uint32_t rate, uint32_t samples, audio_i2s_source_t source, 
 {
     CHECK(rate == RATE && samples && source);
     ++fake.starts;
-    fake.running = 1; fake.limit = samples; fake.filled = 0; fake.start_us = t_us;
+    fake.running = 1; fake.limit = samples; fake.filled = 0; fake.start_us = t_us - erase_us;
     fake.source = source; fake.context = context;
     fake_pump(); /* Prime the ring. */
     return 0;
@@ -129,8 +144,10 @@ void audio_i2s_stats(audio_i2s_stats_t *stats)
 static int io_wait(void *context)
 {
     (void)context;
-    if (++waits == stall_at) { t_us += 60000U; } /* One SPI stall: a genuinely late frame. */
+    ++waits;
+    if (waits == stall_at) { t_us += 60000U; } /* One SPI stall: a genuinely late frame. */
     if (t_us < dma_end) { t_us = dma_end; }
+    if (waits == erase_at_wait) { fake_erase(); }
     return 0;
 }
 static int io_send(void *context, unsigned band, const void *pixels, uint32_t bytes)
@@ -189,7 +206,7 @@ static void reset_run(uint32_t loops, unsigned stall)
     captured = calloc((size_t)captured_frames * 2U, sizeof(*captured));
     CHECK(captured);
     t_us = 1234567U; dma_end = 0; waits = 0; sends = 0; stall_at = stall;
-    periods_logged = 0; video_calls = 0;
+    erase_us = rtc_offset = erase_after_frame = erase_at_wait = 0;
 }
 
 int main(void)
@@ -238,9 +255,30 @@ int main(void)
     /* 2. A genuinely late frame must still count. */
     reset_run(3, 30);
     CHECK(!av_player_play(&video, &audio, 3, &io, text, sizeof(text)));
-    CHECK(gaps.max >= 60000U);
+    CHECK(gaps.max >= 60000U && gaps.max < 100000U);
     CHECK(gaps.periods.over50 >= 1 && gaps.periods.over50 <= 3);
     CHECK(fake.starts == 1);
+
+    /* Pause after frame 2 (SKIP-only). The RTC crosses wrap during the erase. */
+    reset_run(1, 0);
+    erase_after_frame = 2;
+    rtc_offset = UINT32_MAX - (uint32_t)t_us - 100000U;
+    CHECK(!av_player_play(&video, &audio, 1, &io, text, sizeof(text)));
+    CHECK(gaps.periods.over50 == 1 && gaps.periods.count == FRAMES - 1);
+    CHECK(gaps.max == period_log[1] && gaps.held_us == gaps.max);
+    CHECK(period_log[0] >= 32000U && period_log[0] <= 35000U);
+    CHECK(period_log[1] >= ERASE_US + 32000U && period_log[1] <= ERASE_US + 35000U);
+    CHECK(period_log[2] >= 32000U && period_log[2] <= 35000U);
+    CHECK(gaps.sum_sq != UINT64_MAX);
+    printf("RTC wrap and 17 s erase: preceding=%u erase_gap=%u following=%u us\n",
+        period_log[0], period_log[1], period_log[2]);
+
+    /* Erase in frame 3's last SPI wait must not be projected onto the following SKIP. */
+    reset_run(1, 0);
+    erase_at_wait = 19;
+    CHECK(!av_player_play(&video, &audio, 1, &io, text, sizeof(text)));
+    CHECK(gaps.periods.over50 == 1 && gaps.max >= ERASE_US + 32000U);
+    CHECK(period_log[2] >= 32000U && period_log[2] <= 35000U);
 
     /* 3. One loop and a second play restart the audio cleanly. */
     reset_run(1, 0);

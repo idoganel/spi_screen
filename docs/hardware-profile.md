@@ -244,7 +244,7 @@ heap/pool free, useful stack margins, nonzero stack sizes and overflow=0.
 STATS does not reset counts. LV MEM shows/hides the memory overlay.
 
 D9 appends `over33`, `periods`, `idle_ticks` and `over50` to the existing
-SYS line, in that order. `ASSET PLAY` report lines also end with
+SYS line, in that order. `ASSET PLAY` report lines also include
 `over33= periods= over50=`.
 
 - `periods` counts completion gaps between successive LVGL frames or video
@@ -262,6 +262,15 @@ SYS line, in that order. `ASSET PLAY` report lines also end with
 - Existing `missed` keeps counting LVGL refresh work above 16 ms.
 - The benchmark uses differences of cumulative one-millisecond idle ticks to
   estimate peak load in one-second intervals.
+- `vgap_max_us` is the longest video period completed since the previous
+  periodic `SYS LOG` sample, or zero if none. On-demand `SYS STATS` leaves it
+  pending for the next periodic sample.
+- `video_age_ms` measures from the last video completion while playing, or
+  from play start before the first frame. It reads zero outside playback.
+- `erase_ms` accumulates time in completed OTA slot preparation and cleanup
+  brackets since `SYS RESET`, including builds that keep audio running.
+- `held_ms` at the end of the play result sums full video periods strictly
+  above 100 ms, then converts that sum to milliseconds.
 
 D9b runs `sys_log` at priority 4 in both scheduler variants, above audio
 and media. The task waits on its queue up to the 100 ms fan deadline
@@ -293,20 +302,37 @@ timeline enabled, an additional 524,288 B for 65,536 × 8-byte records.
 The CPU owns this region and the linker keeps it out of boot
 initialization. Lite omits the product benchmark commands and reservation.
 
-An in-memory record holds the low 32 bits of RTC microseconds, an 8-bit
-type and a 24-bit value. One frame record carries gap µs and marks
-lateness in its type. One fully assembled chunk record represents both
+An in-memory record holds the low 32 bits of RTC `TIME1U` microseconds, an 8-bit
+type and a 24-bit value. Both video players compute periods from these same
+completion stamps. A SKIP-only frame uses its RTC start plus the preceding
+pixel frame's latency, excluding latencies over 100 ms so that an erase
+inside a frame is counted once. Catch-up playback keeps stamps in frame order.
+Unsigned subtraction handles RTC wrap at
+about 71.6 minutes. Work, decode and SPI wait still use the cycle profiler,
+which can under-read with the SysTick fallback when an erase masks interrupts.
+
+One frame record carries gap µs and marks lateness in its type. One fully
+assembled chunk record represents both
 receive and verify start, with the chunk size as its value. Verify end
 records elapsed µs. Other values are HTTP receive bytes, audio
-underruns or the LCD timeout count. Trace values above 0xFFFFFF saturate.
+underruns or the LCD timeout count. `erase_start` (type 7) carries zero and
+`erase_end` (type 8) carries elapsed milliseconds for one OTA slot bracket.
+Trace values saturate at `0xFFFFFF`. For a frame period this means at least
+16.777215 s. The decoder recovers the period from consecutive frame stamps
+when both are retained and sets `capped=1` in the CSV. The play summary and
+stream use the full period.
 The first video frame of a timing segment has gap zero. The trace capacity
 covers 60 s at 30 fps with an average budget of about 1,060 additional
 records per second. A faster stream of events overwrites older records.
 
-The dump opens with `TRACE BEGIN us=… written=… retained=…`.
+The dump opens with `TRACE BEGIN us=… written=… retained=… order=stamp`.
 Each `TRACE DATA` line carries a zero-based record index, CRC32 and
-base64. The payload is pairs of unsigned varints for the modulo-32-bit
-RTC delta and `(value << 3) | type`. Up to 16 records share a line.
+base64. Each record uses two unsigned varints. The first contains the
+modulo-32-bit RTC delta. With `order=stamp`, the decoder interprets it as
+signed because a predicted SKIP stamp can be ahead of the next recorded
+event, then stably sorts by the unwrapped stamps. Adjacent records must be
+less than half an RTC wrap apart. The second varint stores the type in
+bits 0–2 and 27 and the value in bits 3–26. Up to 16 records share a line.
 `TRACE END` closes the dump. At 115,200 baud with 8N1 the wire carries
 11,520 bytes/s. Estimated wire time for 60 s of 30 fps video alone is
 1.5 s. With 250 KB/s OTA, three reads per chunk and typical varint sizes,

@@ -64,6 +64,7 @@ void sys_gaps_add(sys_gaps_t *g, uint32_t us)
     sys_period_add(&g->periods, us);
     g->over66 += us > SYS_FRAME_LONG_US;
     g->sum += us;
+    if (us > SYS_FRAME_HELD_US) { g->held_us += us; }
     uint64_t square = (uint64_t)us * us;
     uint64_t sum = g->sum_sq + square;
     g->sum_sq = sum >= g->sum_sq ? sum : UINT64_MAX;
@@ -102,6 +103,16 @@ uint32_t sys_gaps_sd(const sys_gaps_t *g)
     return root;
 }
 
+void sys_video_stream_sample(sys_video_stream_t *video, uint32_t now_us, int periodic,
+                             sys_line_t *line)
+{
+    uint32_t age_us = now_us - video->last_us;
+    /* A SKIP-only stamp can still be in the future. */
+    line->video_age_ms = video->playing && age_us <= INT32_MAX ? age_us / 1000u : 0u;
+    line->vgap_max_us = video->max_us;
+    if (periodic) { video->max_us = 0; }
+}
+
 size_t sys_line_format(char *out, size_t capacity, const sys_line_t *s)
 {
     uint32_t fps = s->t ? (uint32_t)((uint64_t)s->frames * 1000000U / s->t) : 0;
@@ -113,7 +124,7 @@ size_t sys_line_format(char *out, size_t capacity, const sys_line_t *s)
         "decode_p50_us=%lu decode_p95_us=%lu decode_p99_us=%lu decode_max_us=%lu "
         "late=%lu dropped=%lu underruns=%lu min_ring=%lu i2s_running=%lu http_bytes=%lu video_fps=%lu.%03lu "
         "over33=%lu periods=%lu idle_ticks=%lu over50=%lu fan_rpm=%lu fan_duty=%lu "
-        "spi_bytes=%lu spi_busy=%lu\r\n",
+        "spi_bytes=%lu spi_busy=%lu vgap_max_us=%lu video_age_ms=%lu erase_ms=%lu\r\n",
         (unsigned long)s->t, (unsigned long)s->cpu_idle, (unsigned long)(fps / 1000), (unsigned long)(fps % 1000),
         (unsigned long)(s->p95_us / 1000), (unsigned long)(s->p95_us % 1000),
         (unsigned long)s->spi_pct, (unsigned long)s->heap_min, (unsigned long)s->frames,
@@ -127,7 +138,8 @@ size_t sys_line_format(char *out, size_t capacity, const sys_line_t *s)
         (unsigned long)(video_fps / 1000), (unsigned long)(video_fps % 1000),
         (unsigned long)s->over33, (unsigned long)s->periods, (unsigned long)s->idle_ticks,
         (unsigned long)s->over50, (unsigned long)s->fan_rpm, (unsigned long)s->fan_duty,
-        (unsigned long)s->spi_bytes, (unsigned long)s->spi_busy);
+        (unsigned long)s->spi_bytes, (unsigned long)s->spi_busy,
+        (unsigned long)s->vgap_max_us, (unsigned long)s->video_age_ms, (unsigned long)s->erase_ms);
     if (n < 0 || (size_t)n >= capacity) { if (capacity) { out[0] = 0; } return 0; }
     return (size_t)n;
 }

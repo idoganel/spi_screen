@@ -1,4 +1,9 @@
-"""Decode the board's checksummed, delta-encoded benchmark trace."""
+"""Decode the board's checksummed, delta-encoded benchmark trace.
+
+Unwrap RTC deltas, then stably sort by timestamp before recovering capped
+periods or analyzing gaps. A SKIP-only frame may be written before an event
+with an earlier timestamp.
+"""
 
 import base64
 from collections import Counter, deque
@@ -8,8 +13,9 @@ import zlib
 
 
 TYPES = ('frame_done', 'frame_done', 'verify_start', 'verify_end',
-         'http_read', 'audio_underrun', 'lcd_timeout')
+         'http_read', 'audio_underrun', 'lcd_timeout', 'erase_start', 'erase_end')
 MAX_RECORDS = 65536
+MAX_VALUE = 0xffffff
 
 
 def read_varint(data, offset):
@@ -32,10 +38,11 @@ def decode(lines):
         if not line.startswith('TRACE '):
             continue
         if header is None:
-            header = re.fullmatch(r'TRACE BEGIN us=(\d+) written=(\d+) retained=(\d+)', line)
+            header = re.fullmatch(r'TRACE BEGIN us=(\d+) written=(\d+) retained=(\d+)( order=stamp)?', line)
             if not header:
                 raise ValueError('invalid TRACE header')
-            first, written, retained = map(int, header.groups())
+            first, written, retained = map(int, header.groups()[:3])
+            stamp_order = header[4] is not None
             if first > 0xffffffff or retained != min(written, MAX_RECORDS):
                 raise ValueError('invalid TRACE record count')
         elif line.startswith('TRACE DATA ') and footer is None:
@@ -49,17 +56,15 @@ def decode(lines):
             while offset < len(data):
                 delta, offset = read_varint(data, offset)
                 packed, offset = read_varint(data, offset)
-                kind, value = packed & 7, packed >> 3
-                if kind >= len(TYPES) or value > 0xffffff or count >= retained:
+                # Bit 27 extends the original three type bits without shifting the value.
+                kind = (packed & 7) | ((packed >> 24) & 8) if stamp_order else packed & 7
+                value = (packed >> 3) & MAX_VALUE
+                if kind >= len(TYPES) or packed >> (28 if stamp_order else 27) or count >= retained:
                     raise ValueError('invalid TRACE record')
                 if count == 0 and delta:
                     raise ValueError('invalid first TRACE timestamp')
-                elapsed += delta
-                if kind == 1:
-                    records.append((elapsed, 'late_frame', 1))
-                if kind == 2:
-                    records.append((elapsed, 'chunk_received', value))
-                records.append((elapsed, TYPES[kind], value))
+                elapsed += delta - (1 << 32) if stamp_order and delta >= (1 << 31) else delta
+                records.append((elapsed, kind, value))
                 count += 1
         elif line == 'TRACE END':
             footer = line
@@ -67,14 +72,28 @@ def decode(lines):
             raise ValueError('unexpected TRACE line')
     if not header or not footer or count != retained:
         raise ValueError('incomplete TRACE dump')
-    return {'first_us': first, 'written': written, 'retained': retained}, records
+    records.sort(key=lambda record: record[0])
+    previous, events = None, []
+    for at, kind, value in records:
+        if kind in (0, 1):
+            if value == MAX_VALUE and previous is not None:
+                # Keep the lower bound if an older dump's call stamps disagree with the period.
+                value = max(MAX_VALUE, at - previous)
+            previous = at
+        if kind == 1:
+            events.append((at, 'late_frame', value if stamp_order else 1))
+        if kind == 2:
+            events.append((at, 'chunk_received', value))
+        events.append((at, TYPES[kind], value))
+    return {'first_us': first, 'written': written, 'retained': retained}, events
 
 
 def write_csv(path, records):
     with path.open('w', newline='', encoding='utf-8') as stream:
         writer = csv.writer(stream)
-        writer.writerow(('elapsed_us', 'event', 'value'))
-        writer.writerows(records)
+        writer.writerow(('elapsed_us', 'event', 'value', 'capped'))
+        writer.writerows((at, event, value, int(event in ('frame_done', 'late_frame') and value >= MAX_VALUE))
+                         for at, event, value in records)
 
 
 def gap_context(records):

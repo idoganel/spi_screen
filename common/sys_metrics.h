@@ -22,6 +22,16 @@ uint32_t sys_hist_percentile(const sys_hist_t *hist, unsigned percent);
  * matrix, 2026-11-27: B2 with 0 late frames counted ~70/149). Owner decision 2026-11-27. */
 #define SYS_FRAME_DROP_US 50000u
 #define SYS_FRAME_LONG_US 66667u
+#define SYS_FRAME_HELD_US 100000u
+static inline uint32_t sys_video_frame_stamp(uint32_t start_us, uint32_t now_us, int sent,
+                                             uint32_t *latency_us)
+{
+    if (!sent) { return start_us + *latency_us; }
+    /* A stall inside a pixel frame belongs to that period only. */
+    uint32_t elapsed = now_us - start_us;
+    if (elapsed <= SYS_FRAME_HELD_US) { *latency_us = elapsed; }
+    return now_us;
+}
 typedef struct { uint32_t count, over33, over50; } sys_periods_t;
 static inline void sys_period_add(sys_periods_t *periods, uint32_t us)
 {
@@ -35,7 +45,7 @@ typedef struct {
     uint32_t bins[SYS_GAP_BINS];
     sys_periods_t periods;
     uint32_t min, max, over66;
-    uint64_t sum, sum_sq;
+    uint64_t sum, sum_sq, held_us;
 } sys_gaps_t;
 void sys_gaps_add(sys_gaps_t *gaps, uint32_t us);
 uint32_t sys_gaps_percentile(const sys_gaps_t *gaps, unsigned percent);
@@ -49,7 +59,20 @@ typedef struct {
     uint32_t late, dropped, underruns, min_ring, i2s_running, http_bytes;
     uint32_t over33, periods, idle_ticks, over50, fan_rpm, fan_duty;
     uint32_t spi_bytes, spi_busy;
+    uint32_t vgap_max_us, video_age_ms, erase_ms;
 } sys_line_t;
+typedef struct {
+    uint32_t max_us, last_us;
+    int playing;
+} sys_video_stream_t;
+static inline void sys_video_stream_frame(sys_video_stream_t *video, uint32_t stamp_us,
+                                          uint32_t period_us)
+{
+    video->last_us = stamp_us;
+    if (period_us > video->max_us) { video->max_us = period_us; }
+}
+void sys_video_stream_sample(sys_video_stream_t *video, uint32_t now_us, int periodic,
+                             sys_line_t *line);
 /* Returns zero on truncation; the caller must never emit a partial line. */
 size_t sys_line_format(char *out, size_t capacity, const sys_line_t *s);
 #endif
