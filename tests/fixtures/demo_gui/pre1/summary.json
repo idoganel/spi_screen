@@ -1,0 +1,165 @@
+{
+  "mode": "pre",
+  "clip": "v_real",
+  "loops": 24,
+  "rate_kb_s": 250,
+  "update": "build/mb16/update-0.6.0.0.siv",
+  "before": {
+    "SYS VERSION": null,
+    "BENCH INFO": "BENCH build=eef099c variant=product-siv spi_hz=40000000 hsm=polling prio=media-high trace=1 hif=cpu ota=install flash_mb=16 version=0.5.0.3 video_profile=0 lz4_fast=2 video_prefetch=0 video_xfer=host8 tasklog=1 lvgl_demos=widgets,benchmark,music,stress audio_ring=4",
+    "OTA STATUS": "OTA STATUS {\"ok\":true,\"slots\":[{\"slot\":1,\"state\":\"UPDATED\",\"version\":\"0.5.0.3\",\"primary\":true,\"running\":true},{\"slot\":2,\"state\":\"FAILED\",\"version\":\"0.6.0.0\",\"primary\":false,\"running\":false}],\"running_slot\":1,\"trial\":false,\"accept\":false,\"accept_reason\":\"no_trial\",\"reboot_pending\":false,\"active\":false,\"rate_cap\":250,\"active_rate_cap\":0,\"state\":\"idle\",\"progress_bytes\":0,\"progress_total\":0,\"percent\":0,\"data_kb_s\":0,\"http_stack_free\":10024,\"listener_stack_free\":3688,\"last\":null}",
+    "WIFI STATUS": "WIFI UP ip=192.0.2.10 rssi=-69 channel=12 uptime_ms=25624 heap_free=142768 heap_min=138384 reason=0"
+  },
+  "pre_erase": {
+    "http": 422,
+    "result": {
+      "ok": false,
+      "reason": "tag",
+      "chunks": 1,
+      "bytes": 4096,
+      "ms_total": 18564,
+      "ms_recv": 19,
+      "ms_crypto": 13,
+      "slowest_chunk_us": 16985755,
+      "kb_s": 0,
+      "rate_cap": 250,
+      "mode": "install",
+      "staged": false,
+      "ms_start": 16972,
+      "ms_fwu": 18530,
+      "max_write_us": 3789,
+      "data_kb_s": 2,
+      "stalls": 2
+    },
+    "wall_s": 18.69
+  },
+  "after_pre_erase": "OTA STATUS {\"ok\":true,\"slots\":[{\"slot\":1,\"state\":\"UPDATED\",\"version\":\"0.5.0.3\",\"primary\":true,\"running\":true},{\"slot\":2,\"state\":\"READY\",\"version\":\"0.0.0.0\",\"primary\":false,\"running\":false}],\"running_slot\":1,\"trial\":false,\"accept\":false,\"accept_reason\":\"no_trial\",\"reboot_pending\":false,\"active\":false,\"rate_cap\":250,\"active_rate_cap\":0,\"state\":\"failed\",\"progress_bytes\":4096,\"progress_total\":4750176,\"percent\":0,\"data_kb_s\":2,\"http_stack_free\":8232,\"listener_stack_free\":3688,\"last\":{\"ok\":false,\"reason\":\"tag\",\"chunks\":1,\"bytes\":4096,\"ms_total\":18564,\"ms_recv\":19,\"ms_crypto\":13,\"slowest_chunk_us\":16985755,\"kb_s\":0,\"rate_cap\":250,\"mode\":\"install\",\"staged\":false,\"ms_start\":16972,\"ms_fwu\":18530,\"max_write_us\":3789,\"data_kb_s\":2,\"stalls\":2}}",
+  "transfer": {
+    "start_s": 31.699012099998072,
+    "http": 200,
+    "result": {
+      "ok": true,
+      "reason": "none",
+      "chunks": 1160,
+      "bytes": 4750176,
+      "ms_total": 33454,
+      "ms_recv": 16078,
+      "ms_crypto": 9074,
+      "slowest_chunk_us": 56589,
+      "kb_s": 141,
+      "rate_cap": 250,
+      "mode": "install",
+      "staged": true,
+      "ms_start": 0,
+      "ms_fwu": 7185,
+      "max_write_us": 43786,
+      "data_kb_s": 141,
+      "stalls": 87
+    },
+    "end_s": 65.27924740011804
+  },
+  "play": {
+    "sent_s": 26.396,
+    "ack": "ASSET OK",
+    "ack_s": 146.489,
+    "result": "ASSET AV v_real frames=3600 late=0 dropped=0 underruns=0 min_ring=3 offset_ms_min/avg/max=0/24/26 video_decode_us_avg/max=8773/11763 audio_decode_us_per_video_frame=1544 audio_refill_us_max=1142 i2s_errors=0 recoveries=0 idle_pct=54 interrupted=0 error=0 windows_cmd=3931 windows_continued=24794 spi_wait_us/frame=15220 over33=1550 periods=3599 over50=0 gap_us_min=31168 gap_us_avg=33336 gap_us_p50=33279 gap_us_p95=34303 gap_us_p99=34815 gap_us_max=49318 gap_us_sd=703 over66=0 gap_sq_overflow=0 play_t_ms=191/120221",
+    "install_finished_before_play_end": true
+  },
+  "trace": {
+    "first_us": 2786319325,
+    "written": 9187,
+    "retained": 9187
+  },
+  "phases": {
+    "all": {
+      "seconds": 119.97,
+      "frames": 3599,
+      "fps": 30.0,
+      "gap_p50_ms": 33.2,
+      "gap_p99_ms": 34.7,
+      "gap_max_ms": 49.3,
+      "gaps_over_40ms": 1,
+      "gaps_over_50ms": 0,
+      "gaps_over_100ms": 0,
+      "gaps_over_1s": 0,
+      "late": 0,
+      "underrun_events": 0
+    },
+    "before_transfer": {
+      "seconds": 5.36,
+      "frames": 161,
+      "fps": 30.05,
+      "gap_p50_ms": 33.2,
+      "gap_p99_ms": 34.9,
+      "gap_max_ms": 35.3,
+      "gaps_over_40ms": 0,
+      "gaps_over_50ms": 0,
+      "gaps_over_100ms": 0,
+      "gaps_over_1s": 0,
+      "late": 0,
+      "underrun_events": 0
+    },
+    "transfer": {
+      "seconds": 33.45,
+      "frames": 1003,
+      "fps": 29.99,
+      "gap_p50_ms": 33.2,
+      "gap_p99_ms": 34.7,
+      "gap_max_ms": 49.3,
+      "gaps_over_40ms": 1,
+      "gaps_over_50ms": 0,
+      "gaps_over_100ms": 0,
+      "gaps_over_1s": 0,
+      "late": 0,
+      "underrun_events": 0
+    },
+    "after_transfer": {
+      "seconds": 81.16,
+      "frames": 2435,
+      "fps": 30.0,
+      "gap_p50_ms": 33.2,
+      "gap_p99_ms": 34.6,
+      "gap_max_ms": 35.1,
+      "gaps_over_40ms": 0,
+      "gaps_over_50ms": 0,
+      "gaps_over_100ms": 0,
+      "gaps_over_1s": 0,
+      "late": 0,
+      "underrun_events": 0
+    },
+    "longest_receive_pause": {
+      "seconds": 4.83,
+      "frames": 145,
+      "fps": 30.01,
+      "gap_p50_ms": 33.2,
+      "gap_p99_ms": 34.5,
+      "gap_max_ms": 35.0,
+      "gaps_over_40ms": 0,
+      "gaps_over_50ms": 0,
+      "gaps_over_100ms": 0,
+      "gaps_over_1s": 0,
+      "late": 0,
+      "underrun_events": 0
+    },
+    "after_pause": {
+      "seconds": 16.04,
+      "frames": 482,
+      "fps": 30.05,
+      "gap_p50_ms": 33.2,
+      "gap_p99_ms": 34.7,
+      "gap_max_ms": 35.1,
+      "gaps_over_40ms": 0,
+      "gaps_over_50ms": 0,
+      "gaps_over_100ms": 0,
+      "gaps_over_1s": 0,
+      "late": 0,
+      "underrun_events": 0
+    }
+  },
+  "after": {
+    "SYS VERSION": null,
+    "BENCH INFO": "BENCH build=eef099c variant=product-siv spi_hz=40000000 hsm=polling prio=media-high trace=1 hif=cpu ota=install flash_mb=16 version=0.5.0.3 video_profile=0 lz4_fast=2 video_prefetch=0 video_xfer=host8 tasklog=1 lvgl_demos=widgets,benchmark,music,stress audio_ring=4",
+    "OTA STATUS": "OTA STATUS {\"ok\":true,\"slots\":[{\"slot\":1,\"state\":\"UPDATED\",\"version\":\"0.5.0.3\",\"primary\":true,\"running\":true},{\"slot\":2,\"state\":\"STAGED\",\"version\":\"0.6.0.0\",\"primary\":false,\"running\":false}],\"running_slot\":1,\"trial\":false,\"accept\":false,\"accept_reason\":\"reboot_pending\",\"reboot_pending\":true,\"active\":false,\"rate_cap\":250,\"active_rate_cap\":0,\"state\":\"staged\",\"progress_bytes\":4750176,\"progress_total\":4750176,\"percent\":100,\"data_kb_s\":141,\"http_stack_free\":8208,\"listener_stack_free\":3688,\"last\":{\"ok\":true,\"reason\":\"none\",\"chunks\":1160,\"bytes\":4750176,\"ms_total\":33454,\"ms_recv\":16078,\"ms_crypto\":9074,\"slowest_chunk_us\":56589,\"kb_s\":141,\"rate_cap\":250,\"mode\":\"install\",\"staged\":true,\"ms_start\":0,\"ms_fwu\":7185,\"max_write_us\":43786,\"data_kb_s\":141,\"stalls\":87}}",
+    "WIFI STATUS": "WIFI UP ip=192.0.2.10 rssi=-68 channel=12 uptime_ms=157524 heap_free=142752 heap_min=127744 reason=0"
+  }
+}

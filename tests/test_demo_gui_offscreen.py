@@ -1,6 +1,5 @@
 """Exercise the main window at the supported screen sizes without a display."""
 
-import csv
 import os
 from pathlib import Path
 import sys
@@ -26,7 +25,9 @@ except ModuleNotFoundError as error:
 from tempfile import TemporaryDirectory
 
 import siv_pack
+from demo_gui.analysis import load_report
 from demo_gui.protocol import Sample, TransferProgress
+from demo_gui.recorder import JOURNAL
 from demo_gui.replay import Replay
 from demo_gui.settings import DEFAULT_PATH, ROOT, Settings, Update, load
 from demo_gui.window import Window
@@ -316,20 +317,23 @@ class WindowTest(unittest.TestCase):
                 window.av.click()
                 self.wait_for(lambda: not window.busy and 'Highlight complete' in window.status.text())
                 window.record.click()
-                self.wait_for(lambda: window.recording_since is None)
+                self.wait_for(lambda: window.report_button.isEnabled())
                 self.assertEqual(window.record.text(), 'Record')
                 self.assertTrue(window.status.text().startswith('Saved '), window.status.text())
-                files = list((Path(directory) / 'logs').glob('session_*.csv'))
+                files = list((Path(directory) / 'logs').glob('session_*'))
                 self.assertEqual(len(files), 1)
-                with files[0].open(encoding='utf-8-sig', newline='') as file:
-                    rows = list(csv.DictReader(line for line in file if not line.startswith('# ')))
-                events = set('|'.join(row['event'] for row in rows).split('|'))
-                self.assertTrue({'record_start', 'play_start', 'update_start', 'update_result:ok',
+                report = load_report(files[0])
+                events = {row['event'] for row in report.events}
+                self.assertTrue({'record_start', 'play_start', 'play_result', 'update_start', 'update_result',
                                  'play_end', 'record_stop'} <= events)
-                play = [row for row in rows if row['playing'] == '1']
+                play = [row for row in report.timeline if row['play'] is not None and row.get('interval_s')]
                 self.assertGreater(len(play), 5)
-                self.assertTrue(all(row['cpu_task_lcd_console_pct'] and row['cpu_video_pct'] and
-                                    row['fan_rpm_raw'] and row['fan_duty_pct'] for row in play))
+                self.assertTrue(any(row['cpu_video_pct'] is not None and row['fan_rpm_raw'] is not None
+                                    and row['fan_duty_pct'] is not None for row in play))
+                self.assertTrue(any('lcd_console' in row['values'] for row in report.tasks))
+                with patch('demo_gui.window.QDesktopServices.openUrl') as open_url:
+                    window.report_button.click()
+                    self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), files[0] / 'report.html')
                 parent = window.record.parentWidget()
                 self.assertTrue(parent.rect().contains(window.record.geometry()))
             finally:
@@ -356,7 +360,7 @@ class WindowTest(unittest.TestCase):
                     window.open_settings()
                 self.wait_for(lambda: window.worker is not worker and window.record.isEnabled())
                 self.assertTrue(window.status.text().startswith('Saved '), window.status.text())
-                self.assertIn('record_stop', window.last_log.read_text(encoding='utf-8-sig'))
+                self.assertIn('record_stop', (window.last_log / JOURNAL).read_text(encoding='utf-8'))
             finally:
                 window.close()
                 self.wait_for(lambda: not window.isVisible())

@@ -299,6 +299,8 @@ add_test(NAME upload_progress COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/tes
 set_tests_properties(upload_progress PROPERTIES TIMEOUT 10)
 add_test(NAME wifi_join_tool COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_wifi_tool.py")
 add_test(NAME demo_gui_replay COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_demo_gui.py")
+add_test(NAME demo_gui_recorder COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_demo_gui_recorder.py" -v)
+add_test(NAME demo_gui_report COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_demo_gui_report.py" -v)
 add_test(NAME demo_gui_offscreen COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_demo_gui_offscreen.py")
 set_tests_properties(demo_gui_offscreen PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen" SKIP_RETURN_CODE 77)

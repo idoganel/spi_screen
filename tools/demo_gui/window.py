@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
     QSizePolicy, QSlider, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .protocol import CPU_GROUPS, THREAD_LIMIT, THREAD_NAMES, RpmFilter, running_slot, update_version
+from .report import rebuild_command
 from .settings import file_path, save, validate
 from .workers import BoardWorker
 
@@ -650,7 +651,7 @@ class SettingsDialog(QDialog):
                              ('credentials', 'Wi-Fi credentials file'),
                              ('pack', 'RAM asset pack'), ('clip', 'RAM clip ID'), ('flash_clip', 'Flash clip ID'),
                              ('loops', 'Minimum loops'),
-                             ('rate', 'Rate cap (KB/s)'), ('log_dir', 'CSV log folder')):
+                             ('rate', 'Rate cap (KB/s)'), ('log_dir', 'Session folder')):
             edit = QLineEdit(str(getattr(settings, key)))
             form.addRow(caption, edit)
             self.inputs[key] = edit
@@ -734,6 +735,7 @@ class Window(QMainWindow):
         self.recording_since = None
         self.record_pending = ''
         self.last_log = None
+        self.last_report = None
         self.saved_notice_timer = QTimer(self)
         self.saved_notice_timer.setSingleShot(True)
         self.saved_notice_timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -794,8 +796,12 @@ class Window(QMainWindow):
         self.record.setProperty('record', True)
         header.addWidget(self.record)
         self.log_folder = button('Logs', self.open_log_folder)
-        self.log_folder.setToolTip('Open the folder with the saved CSV logs')
+        self.log_folder.setToolTip('Open the folder with the saved sessions')
         header.addWidget(self.log_folder)
+        self.report_button = button('Report', self.open_report)
+        self.report_button.setToolTip('Open the last saved HTML report')
+        self.report_button.setEnabled(False)
+        header.addWidget(self.report_button)
         self.settings_button = button('Settings', self.open_settings)
         header.addWidget(self.settings_button)
         toggle = button('Engineering', self.toggle_engineering)
@@ -1344,18 +1350,18 @@ class Window(QMainWindow):
         with QSignalBlocker(self.record):
             self.record.setChecked(recording or self.record_pending == 'start')
         if self.record_pending:
-            self.record.setText('Starting…' if self.record_pending == 'start' else 'Stopping…')
+            self.record.setText({'start': 'Starting…', 'stop': 'Stopping…', 'build': 'Building…'}[self.record_pending])
         elif recording:
             seconds = int(time.monotonic() - self.recording_since)
             self.record.setText(f'● Stop · {seconds // 60:02d}:{seconds % 60:02d}')
             rows = self.worker.recorder.rows if self.worker else 0
-            self.record.setToolTip(f'Recording to a CSV file · {rows:,} rows. Click to stop and save.')
+            self.record.setToolTip(f'Recording a session · {rows:,} journal entries. Click to stop and save.')
         elif blocked:
             self.record.setText('Record')
             self.record.setToolTip('Recording can start when the video ends.')
         else:
             self.record.setText('Record')
-            self.record.setToolTip('Save every dashboard value, 4 times a second, to a CSV file.' if can else
+            self.record.setToolTip('Record board telemetry and build a workbook and report.' if can else
                                    'Connect the board to record.')
 
     def record_clicked(self, checked):
@@ -1370,10 +1376,15 @@ class Window(QMainWindow):
         self.record_pending = ''
         self.recording_since = None
         if done:
-            path, rows = done
-            self.last_log = path
-            self.status.setText(f'Saved {rows:,} rows to {path.name}. Click Record to start another, '
-                                f'or open the folder with the button next to it.')
+            self.last_log = done.folder
+            self.last_report = done.html
+            self.report_button.setEnabled(True)
+            self.status.setToolTip(str(done.folder) if done.workbook else done.workbook_error)
+            if done.workbook:
+                self.status.setText(f'Saved {done.folder.name}: workbook and report')
+            else:
+                self.status.setText(f'Saved {done.folder.name}: report and journal. '
+                                    f'Workbook unavailable. Rebuild with {rebuild_command(done.folder)}')
             self.saved_notice_timer.start(15000)
         elif error:
             message = 'Could not start recording' if starting else 'Recording stopped'
@@ -1383,6 +1394,10 @@ class Window(QMainWindow):
     def open_log_folder(self):
         folder = self.worker.recorder.log_dir if self.worker else file_path(self.settings.log_dir)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def open_report(self):
+        if self.last_report:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.last_report)))
 
     def toggle_engineering(self, visible):
         self.engineering.setVisible(visible)
@@ -1504,14 +1519,18 @@ class Window(QMainWindow):
                 self.record_blocked = False
             self.refresh_controls()
         elif event == 'status':
-            if not self.saved_notice_timer.isActive():
+            if self.record_pending != 'build' and not self.saved_notice_timer.isActive():
                 self.status.setText(value)
         elif event == 'record_started':
             path, self.recording_since, note = value
             self.record_pending = ''
-            self.last_log = None
             self.rpm_filter.clear()
             self.status.setText(f'Recording to {path.name}' + (f' · {note}' if note else ''))
+            self.refresh_record()
+        elif event == 'record_building':
+            self.record_pending = 'build'
+            self.recording_since = None
+            self.status.setText('Building report…')
             self.refresh_record()
         elif event == 'record_saved':
             self.finish_recording(done=value)

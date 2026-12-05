@@ -33,7 +33,7 @@ class Settings:
     baud: int = field(default_factory=console_baud)
     source: str = 'psram'
     flash_clip: str = 'v_new'
-    # CSV session logs (the Record button). Relative to the repository root, like the other paths.
+    # Record's session folders, relative to the repository root.
     log_dir: str = 'build/logs'
 
     @property

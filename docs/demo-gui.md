@@ -62,7 +62,7 @@ from the repository root.
 | Update | **update 0.2** from `build/o1b2-2.siv` |
 | Tampered update | **tampered** from `build/o1b2-3-bad.siv`, flagged tampered |
 | Rate cap | 250 decimal KB/s. Use 0 for uncapped |
-| CSV log folder (`log_dir`) | `build/logs`. Where **Record** saves its files |
+| Session folder (`log_dir`) | `build/logs`. Where **Record** saves its sessions |
 
 The panel logs the responding rate and retries once at 115200 for legacy images.
 Put the files in place before connecting. Use the product image with
@@ -176,77 +176,83 @@ write call (`max_write_us`) when the board reports them. A line wraps only
 between facts, never inside one. Example for a verify:
 `4.77 MB · 21.0 s · 227 KB/s avg · 18% CPU · 0 dropped`.
 
-## CSV session log (Record)
+## Session recording
 
-**Record** requests `SYS LOG 250 tasks` on the board worker. The button shows **Starting…** while
-the worker waits up to 1.5 s for the task names. The worker then opens the file and writes the
-metadata and `record_start` row. The button shows elapsed time as `mm:ss`. **Stop** saves the log
-and restores `SYS LOG 500 tasks`. When playback holds the console, the file can close immediately and
-the stream period is restored when the console becomes available. Closing the panel or saving
-Settings also saves the open recording. The status line reports `Saved N rows…` and **Logs** opens
-the folder.
+**Record** opens a fresh `session_<date>_<time>/` under **Session folder** (`log_dir`).
+The panel requests `SYS LOG 250 tasks` and appends telemetry, task snapshots, held readings,
+events, board results, session facts and decoded trace records to `journal.jsonl`. Each JSON
+line is flushed as it arrives. The journal keeps the board's original counters and result
+fields so later reports can use them. It excludes Wi-Fi network names and credentials.
 
-The board supplies about four samples per second, including during `ASSET PLAY`. Each task’s
-share is its run time divided by the board’s snapshot interval. The dashboard and CSV use that same
-task reading. They also share the median of three fan readings from the stream. In polling fallback,
-the panel requests plain `SYS LOG 250` and shows `This firmware has no per-task stream`.
-The CSV records the stream at 4 Hz. Task CPU and fan cells are empty when the board supplies
-no corresponding stream reading. Wi-Fi status is held with its age while the console is busy.
+**Stop** closes the journal and displays **Building report…** while a worker writes
+`session.xlsx` and `report.html`. The board returns to `SYS LOG 500 tasks` when its console is
+free. In polling fallback the panel requests the same periods without `tasks`. Closing
+the panel or saving Settings also saves an open session. **Logs** opens the configured
+folder. **Report** opens the last saved HTML report in the default browser.
 
-Task columns come from the initial name table and stay fixed for the file. The panel adds shares
-that map to the same column. A task that appears later adds a `new_task:<name>` event and contributes
-to its CPU group. A task missing from an interval has an empty cell. An empty cell always means the
-reading or delta is unavailable. Zero is a valid result. Numbers use a decimal point on any locale.
+Run the rebuild command from the repository root. Installations with `xlsxwriter` write
+the workbook. If Excel is holding it open or the library is unavailable, the HTML and
+journal remain available and the panel shows the rebuild command.
 
-The **interval** columns below cover adjacent `SYS t=` samples, except task CPU which uses the
-interval reported by `SYS TASKS`. Fields marked **since reset** describe the board’s current
-cumulative window after its last `SYS RESET` or boot. After a reset, a delta that cannot be
-calculated stays empty.
+```powershell
+py -3.14 -m tools.demo_gui.report "build/logs/session_<date>_<time>"
+```
 
-The Update and Network cards and the CSV `xfer_*` fields follow the board's receive rate
-for firmware updates and RAM packs. The host keeps a 32 KiB socket send buffer. Windows can
-still queue the body before it reaches the board. `xfer_pc_sent_bytes` records that PC-side
-count. On images without `http_bytes`, transfer columns use the PC-side reading.
+### Workbook
 
-| Columns in file order | Units and coverage |
+All sheets have a frozen header and filter. Numbers are numeric cells, an empty cell
+means the measurement is unavailable, and KB/s uses decimal kilobytes. Times labelled
+`time_s` are seconds from Record. Clock values use local ISO 8601.
+
+| Sheet | Columns and units |
 |---|---|
-| `wall_time`, `t_s`, `board_t_ms`, `interval_ms` | Local ISO 8601 with milliseconds, seconds since Record, milliseconds since the board’s last reset, and milliseconds in the stream interval |
-| `playing`, `play_kind`, `source`, `event` | Playback flag (0/1), `video`, `highlight` or `highlight_noaudio`, asset source (`psram` or `flash`), and event markers |
-| `fps`, `frames`, `video_frames`, `dropped`, `underruns`, `audio_running` | Interval FPS (video FPS during play), display and video frame counts, periods over 50 ms, and audio underruns. Audio state is 0/1 at the sample. |
-| `dropped_total_board`, `underruns_total_board` | Counts of periods over 50 ms and audio underruns since reset |
-| `cpu_total_pct`, `cpu_ui_pct`, `cpu_video_pct`, `cpu_wi_fi_pct`, `cpu_update_pct`, `cpu_idle_pct`, `cpu_other_pct`, `cpu_task_<name>_pct`, `cpu_window_ms`, `cpu_age_ms` | Interval percentages. Total comes from the board’s idle ticks and the stream interval. Groups and task columns use the task snapshot window in milliseconds, with the reading’s age in milliseconds. |
-| `fan_rpm_raw`, `fan_rpm`, `fan_duty_pct`, `fan_age_ms` | Sampled RPM, displayed median RPM, commanded duty in percent, and reading age in milliseconds |
-| `wifi_state`, `wifi_ssid`, `wifi_rssi_dbm`, `wifi_channel`, `wifi_link_uptime_ms`, `wifi_age_ms` | Held connection state, network name, RSSI in dBm, channel number, link uptime and reading age in milliseconds |
-| `xfer_kind`, `xfer_sent_bytes`, `xfer_pc_sent_bytes`, `xfer_total_bytes`, `xfer_kb_s`, `xfer_last_kb_s`, `session_bytes` | Transfer kind (`pack`, `verify`, `install`), current bytes received by the board, bytes queued on the PC, file size, current and last reported transfer rates in decimal KB/s, and the session total received for panel uploads |
-| `ota_mode`, `ota_running_slot`, `ota_trial`, `fw_version`, `ota_state` | OTA capability (`verify` or `install`), running slot, trial flag (0/1), firmware version, and panel OTA state |
-| `board_late`, `board_dropped`, `board_missed`, `board_spi_errors`, `board_over33`, `board_periods`, `board_http_bytes`, `http_kb_s` | Interval counts of late video frames, dropped video frames, display refreshes over 16 ms, SPI errors, frame periods over 33,333 µs, measured frame periods, board HTTP bytes, and board HTTP rate in decimal KB/s |
-| `spi_kb_s`, `spi_busy_pct` | Interval SPI throughput in decimal KB/s and bus busy time in percent. Both are empty on older firmware without the SPI counters or when the interval crosses a reset. |
-| `spi_pct_since_reset`, `spi_bps_since_reset` | SPI busy time in percent and throughput in **bytes/s**, averaged since reset |
-| `p50_us_since_reset`, `p95_ms_since_reset`, `p99_us_since_reset`, `max_us_since_reset` | Display frame-time percentiles and maximum since reset. The 95th percentile is in milliseconds and the others are in microseconds. |
-| `video_p50_us_since_reset`, `video_p95_us_since_reset`, `video_p99_us_since_reset`, `video_max_us_since_reset` | Video frame-time percentiles and maximum since reset in microseconds |
-| `decode_p50_us_since_reset`, `decode_p95_us_since_reset`, `decode_p99_us_since_reset`, `decode_max_us_since_reset` | Decoder-time percentiles and maximum since reset in microseconds |
-| `min_ring_since_reset`, `gap_us_since_reset` | Minimum queued audio blocks and longest display refresh gap in microseconds since reset |
-| `heap_min`, `telemetry_susp_us`, `telemetry_susp_max_us` | Minimum ever free RTOS heap in bytes, current snapshot’s scheduler suspension in microseconds, and peak suspension since the per-task stream was enabled |
+| Summary | Session start (s), local start, kind, play number, clip, source, duration (s), frames (count), FPS, frame-gap p50/p99/worst (ms), still picture (s, sum of gaps over 100 ms), gaps over 50/100 ms (counts), late/dropped/underruns (counts), average board CPU (%). Update rows also give file name and size (bytes), result, slot preparation/erase and longest write (ms), stalls (count), data rate (KB/s), and Wi-Fi plus Update CPU (%). Header comments identify values calculated by the panel. |
+| Phases | Play number, phase, start and end (s from play start), duration (s), FPS, gap p50/p99/worst (ms), still picture (s), late frames and underruns (counts), board receive rate (KB/s) and average board CPU (%). |
+| Charts | Native charts for interval fps and worst gap (ms), per-play frame-gap scatter (ms vs s), stacked CPU by group (%), and board receive rate (KB/s). The time charts use phase codes on a secondary axis. The sheet lists the codes and their phase names. CPU uses stream samples as its categories. |
+| Timeline | Session time (s), clock, phase and code, fps, frames (count), maximum completed gap (ms), gaps over 50 ms, late, dropped and underruns (counts), audio on (0/1), total and grouped CPU (%), board receive and SPI (KB/s), SPI busy (%), fan RPM and duty (%), Wi-Fi RSSI (dBm), minimum heap (bytes), OTA state, erase time accrued (ms) and age of last video frame (ms). Deltas cover a single stream interval. |
+| Frames | Play number, play-relative and session times (s), frame gap (ms), late and capped flags (0/1), phase. The first frame has an empty gap. |
+| Events | Session time (s), clock, one event name and detail, play and update numbers, and the board's result fields in their original units when reported. |
+| Tasks | One row per task snapshot, with session time (s), clock, snapshot window (ms), and a CPU share (%) column for every task name received from the board, including tasks first seen later in the session. |
+| Session | Panel version, local start and stop, firmware version and slot, BENCH INFO, clip, update file name, rate cap (KB/s), stream period (ms), baud (bits/s), board time base and advertised telemetry capabilities when known. |
 
-The `event` cell joins multiple markers with `|`. Markers include `record_start`, `record_stop`,
-`play_start`, `play_end`, `play_stopped`, `update_start`, `update_result:ok`,
-`update_result:<reason>`, `reboot`, `wifi_lost`, `wifi_up`, `board_disconnected`,
-`board_connected`, `counters_reset`, and `new_task:<name>`. The `counters_reset` marker indicates
-either the board’s `SYS RESET` at the start of any play or an interval the panel discarded
-when board counters went backwards. On disconnect, the file stays open and continues on reconnect.
-A file write error ends recording and appears in the status line.
+### HTML report and trace
 
-Files are named `session_<date>_<time>.csv` in the configured log folder, with UTF-8 BOM and CRLF.
-Each recording gets a fresh file. Before the column header, the `# key=value` metadata begins
-with `panel`, `started`, `firmware`, `bench_info`, `clip`, `update_file` (name only), then
-`rate_cap_kb_s`, `sample_rate_hz`, `baud`. Excel shows the metadata as ordinary rows.
-Use `pd.read_csv(path, comment='#')` with pandas.
+`report.html` is a standalone printable summary with the session facts, the Summary and
+Phases tables, a sentence per play, and inline charts. Shaded bands show the phases on
+the session time axes. The per-frame charts use seconds from play start.
 
-Run the replay, recorder, and Qt offscreen tests from the repository root.
+On firmware that advertises `trace=1`, a recorded play resets and enables the trace
+before `ASSET PLAY` and collects the dump after playback returns. The panel anchors the
+first `frame_done` RTC timestamp to the host's play command. **Trace and session times
+align to about ±0.25 s.** Stop after a play finishes to capture its result and trace.
+A stop during playback preserves the journal through that point and may omit that play's
+result or trace. A play that exhausts the board's trace buffer loses its earliest trace
+records, which can also shift the phase alignment.
+
+A play without a transfer has one `play` phase. Otherwise the report uses
+`before_transfer`, `erase` when present, `write` for installs or `transfer` for verifies,
+and `after_transfer`. Trace erase markers define the erase when available. On older
+traces, when `ms_start` exceeds one second, the longest HTTP-read gap estimates its bounds.
+Legacy trace values correct the known loop-boundary timestamp jitter, and a gap longer
+than 0.5 s uses RTC timestamps to recover the full hold. When a long frame gap spans the
+erase, its still-picture time is credited to that phase. Frame rate counts completed
+frames within each phase.
+
+On firmware without GAP1, the new interval readings are blank and still-picture time
+comes from the trace if available. Without a trace, transfer bounds use the host events,
+the Frames sheet explains why it has no data, and the per-frame charts are omitted.
+The Tasks sheet explains when no per-task snapshots are available.
+
+The `full1` and `pre1` fixtures keep all traced frames and the HTTP read boundaries from
+the board's 2026-12-04 runs. They use one in four stream samples and the documentation IP
+`192.0.2.10`.
+
+From the repository root, run the replay and report tests with
 
 ```powershell
 cd tests
-py -3.14 -m unittest test_demo_gui test_demo_gui_offscreen test_demo_gui_recorder
+py -3.14 -m unittest test_demo_gui test_demo_gui_recorder test_demo_gui_report
+py -3.14 test_demo_gui_offscreen.py
 ```
 
 ## Network card
