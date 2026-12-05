@@ -821,4 +821,12 @@ install starts writing. The pre-erase itself (no video) took 17.0 s of erase and
   issue: the trace stores frame 2 of every loop 25 ms later than the stamp its period uses (probably a
   SKIP-only frame, which the period stamps at the previous frame's latency), so trace timestamps show a
   58 ms gap there where the board period (33 ms) shows none.
-  Fixed in GAP1 (board result pending)
+  **Fixed in GAP1** (board #2X, 0.5.0.4 `c0f321c`, 2026-12-05, same `full` run, data in
+  `build/bench/gap1-2026-12-05/full1`): the play line reports `gap_us_max=17147314` and the new
+  `held_ms=17147`; the trace has `erase_start`/`erase_end` 17,097 ms apart and the 17.1 s frame with
+  `capped=1` (recovered from timestamps); the stream showed `video_age_ms` rising to 17,069 during the
+  freeze, then one line with `vgap_max_us=17147314` and `erase_ms=17097`. Outside the transfer the worst
+  trace gap is 35.7 ms: the 58 ms loop artifact is gone. Cost unchanged against the three 12-04 runs:
+  `idle_pct=53`, `gap_us_p99=34815`, decode 8,753 µs and SPI wait 15,212 µs per frame. The boot
+  `TIMEBASE` line was not captured (the cause above stays unconfirmed; the RTC clock removes it either
+  way).
