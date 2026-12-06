@@ -222,12 +222,14 @@ Read it left to right as "preempts". The chain is a simplification: tasks at the
 | 4 | `sys_log` | the `SYS t=` and `SYS TASKS` stream |
 | 1 | `http` | **the OTA verify/install runs here** ([web.c](../../platform/cc35xx/web.c) `web_client_task`) |
 
+The "V5" experiment (media at 8-9, above the SDK receive path at 7) is what made the video immune to the verify: dropped frames under verify went from 78-94 per run to 0 ([benchmark-experiments.md V5](../benchmark-experiments.md#v3--v5--v10--v3-board-2x-2026-11-27)). The earlier V3 step (media only at 2) still dropped 28-61, because every received packet in the priority-7 SDK threads preempted the decoder.
+
 Consequences, **[inferred]** from those numbers:
 
 - Video and audio always preempt the update. The update only gets the CPU the media tasks leave free. This is the "V5" experiment ([benchmark-experiments.md](../benchmark-experiments.md)): moving media above the SDK receive path took dropped frames under OTA to 0.
 - The update is also below the Wi-Fi receive threads, so the packets still arrive. The cost shows up as fewer KB/s, not as lost video.
 
-**HSM in polling mode:** **[code]** `CC35_HSM_BLOCKING=0` ([makefile:194](../../firmware/cc35xx/makefile#L194)), so [siv_hsm_open](../../firmware/siv_demo/siv_hsm.c#L253) opens the AES drivers with `RETURN_BEHAVIOR_POLLING`. The SDK's `HSMXXF3_waitForResult` then calls `HSMSAL_WaitForResultPolling` instead of sleeping on a semaphore, so the `http` task busy-waits while the security module works on a chunk. I did not read the body of `HSMSAL_WaitForResultPolling`, only that this is the branch taken.
+**HSM in polling mode:** **[code]** `CC35_HSM_BLOCKING=0` ([makefile:194](../../firmware/cc35xx/makefile#L194)), so [siv_hsm_open](../../firmware/siv_demo/siv_hsm.c#L253) opens the AES drivers with `RETURN_BEHAVIOR_POLLING`. The SDK's `HSMXXF3_waitForResult` then calls `HSMSAL_WaitForResultPolling` instead of sleeping on a semaphore, so the `http` task busy-waits while the security module works on a chunk. I did not read the body of `HSMSAL_WaitForResultPolling`, only that this is the branch taken. The benchmark record (below) shows this busy-wait is **not** the main CPU cost.
 
 **[measured]** Per-task CPU from the same session (`tasks` rows, mean over the window):
 
@@ -241,6 +243,27 @@ Consequences, **[inferred]** from those numbers:
 | `IDLE` | 61.9% | **16.8%** | 64.7% |
 
 The video and audio tasks keep their share. The verify's extra ~46% comes from `http` plus the two network threads, and it all comes out of idle. What I cannot split is how much of the `http` 26.7% is the polling wait and how much is receive and copying. So "it spins" is the code reading, and the measurement only shows the total.
+
+**Was polling ever tested against blocking? Yes, and blocking did not win.** [benchmark-experiments.md V2](../benchmark-experiments.md#v2-hsm-blocking-instead-of-polling-cc35_hsm_blocking1), board #2X, 2026-11-27, 3 runs per row, same image apart from the flag:
+
+| Scenario | Polling (V1) | Blocking (V2) |
+|---|---|---|
+| B3 verify only, uncapped: verify KB/s | 577-586 | **534-564** (about 5% slower) |
+| B3 uncapped: peak CPU / avg idle | 98-99% / 8-9% | 98% / 10-12% |
+| T1 (video) at 250 cap: dropped frames per run | 78-94 | 87-102 (no better) |
+| T1 uncapped: verify KB/s | 395-401 | **380-385** |
+| T2 (video + audio) uncapped: verify KB/s | 352-357 | **323-340** |
+| T2 at 250 cap: dropped frames | 59-62 | 46-58 (modestly fewer, and still far from 0) |
+
+What the doc concludes, and what I take from it:
+
+- **Blocking was expected to free CPU for the video. It didn't.** CPU load stayed the same, so the verify's CPU time "is *not* spent waiting on the HSM". It is the driver's per-operation setup (token build, mailbox, key load, twice per chunk), the SIV code, and the Wi-Fi receive copies. Blocking "would only free time that wasn't being spent".
+- **Blocking was slower uncapped** by about 5%, which the doc attributes to wake-up latency (interrupt, semaphore, task switch for each of the two HSM operations per chunk).
+- **What the numbers support:** polling gave the same or slightly better verify speed than blocking, uncapped. For video at the cap, blocking made no difference in T1 (87-102 vs 78-94 dropped) and a modest one in T2 (46-58 vs 59-62). Neither came close to 0. So the data does not show polling giving better *video*, only better or equal *verify speed*.
+- **What actually fixed the video was priority (V3, then V5),** not the HSM wait mode. V5 took dropped frames under verify from 78-94 to 0 ([benchmark-experiments.md:321](../benchmark-experiments.md#v3--v5--v10--v3-board-2x-2026-11-27)).
+- **Not tested:** blocking **on top of V5** (media priority 2). V4 (blocking plus media priority 1) was tested and equalled V3. The V5 soak ran with polling. So there is no measurement of blocking with today's priorities.
+
+**Reading the `http` task's 26.7%:** because blocking did not lower CPU load in V2, the HSM wait is not the main cost. Most of that 26.7% is real work (HSM driver setup per operation, the SIV code, receive copies), not idle spinning. This is the benchmark doc's conclusion, not something I measured separately.
 
 ---
 
