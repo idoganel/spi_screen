@@ -25,7 +25,8 @@ TIMELINE = tuple((key.split()[0], key) for key in (
     'time_s', 'clock (ISO 8601)', 'phase', 'fps (frames/s)', 'frames (count)', 'frame_gap_max_ms',
     'gaps_over50 (count)', 'late (count)', 'dropped (count)', 'underruns (count)', 'audio_on (0/1)',
     'cpu_total_pct', *(cpu_column(group) for group in GROUPS), 'receive_kb_s', 'spi_kb_s', 'spi_busy_pct',
-    'fan_rpm', 'fan_duty_pct', 'wifi_rssi_dbm', 'heap_min_bytes', 'ota_state', 'erase_ms', 'video_age_ms'))
+    'fan_rpm', 'fan_duty_pct', 'wifi_rssi_dbm', 'heap_min_bytes', 'ota_state', 'erase_ms', 'video_age_ms',
+    'ui_scene', 'ui_demo', 'ui_fps (frames/s)', 'ui_busy_pct', 'ui_age_ms'))
 FRAMES = (('play', 'Play (#)'), ('t_play_s', 't_play_s'), ('time_s', 'time_s'), ('gap_ms', 'gap_ms'),
           ('late', 'late (0/1)'), ('capped', 'capped (0/1)'), ('phase', 'Phase'))
 TIME = (('time_s', 'time_s'), ('clock', 'clock (ISO 8601)'))

@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from http.client import HTTPException
 import json
 from queue import Empty, Queue
+import re
 import socket
 from threading import Event, Lock, Thread
 import time
@@ -20,7 +21,8 @@ from pathlib import Path
 
 from .protocol import (Console, CpuWindow, Rejected, TaskStream, Telemetry, ThreadRanks, clip_info,
                        TransferProgress, U32_MASK, counter_delta, cpu_tasks, cpu_totals, demos,
-                       fan_status, has_spi_counters, http_counter, running_slot, wifi_address, wifi_status)
+                       fan_status, has_spi_counters, http_counter, lv_status, running_slot, wifi_address,
+                       wifi_status)
 from .recorder import Recorder
 from .report import build_report
 from .session import BOARD_COUNTERS, SessionLog
@@ -31,6 +33,10 @@ WIFI_POLL_SECONDS = 2
 # SYS CPU group bars: one reading per second. The load is the difference between readings, so a short
 # burst (an install) shows up instead of being averaged into minutes of uptime.
 CPU_POLL_SECONDS = 1
+# LV STATS while recording: which scene the display task draws and the fan demo profile. A busy screen at
+# idle (about 30 fps with nothing to show) is invisible in the SYS t= stream. Only polled between jobs: the
+# console is blocked during a play and the slot erase, so a reading is also taken just before those start.
+UI_POLL_SECONDS = 3
 # Board stream periods (SYS LOG, ms).
 LOG_MS, RECORD_LOG_MS = 500, 250
 PANEL_VERSION = 'GUI7'
@@ -214,7 +220,7 @@ class BoardWorker(Thread):
         self.play_sample = None
         self.play_stats = None
         self.resume_needed = False
-        self.next_fan = self.next_cpu = self.next_wifi = 0
+        self.next_fan = self.next_cpu = self.next_wifi = self.next_ui = 0
         self.cpu_window = CpuWindow()
         self.thread_ranks = ThreadRanks()
         self.task_stream = TaskStream()
@@ -670,6 +676,8 @@ class BoardWorker(Thread):
             self.emit('fan', fan)
         if polling and now >= self.next_cpu:
             self.read_cpu()
+        if self.product and self.recorder.active and now >= self.next_ui:
+            self.read_ui()
         if now >= self.next_wifi:
             self.next_wifi = now + WIFI_POLL_SECONDS
             try:
@@ -683,6 +691,17 @@ class BoardWorker(Thread):
                 self.refresh_status()
                 if self.pending_reboot:
                     self.finish_reboot()
+
+    def read_ui(self):
+        """Journal the display task's scene and fan demo profile. A failed reading is skipped, never raised."""
+        self.next_ui = time.monotonic() + UI_POLL_SECONDS
+        try:
+            line, _ = self.command('LV STATS', 'LV ', 2)
+            reading = lv_status(line)
+        except (Rejected, TimeoutError, ValueError):
+            return
+        if reading:
+            self.session.hold_ui(reading)
 
     def read_cpu(self):
         self.next_cpu = time.monotonic() + CPU_POLL_SECONDS
@@ -732,6 +751,13 @@ class BoardWorker(Thread):
         # A failed UART connection can leave the previous HTTP request finishing during reconnect.
         if self.upload and action in ('highlight', 'video', 'verify', 'install'):
             raise Rejected('The previous upload is still finishing.')
+        # What the user asked for and the exact board commands, so a later look at the journal can tell a
+        # panel-driven screen change from one the board made on its own.
+        if self.product and self.recorder.active and action in (
+                'highlight', 'video', 'verify', 'install', 'fan_screen', 'scene', 'raw'):
+            self.read_ui()
+            # A raw command can carry Wi-Fi credentials: journal only its first word, never the arguments.
+            self.recorder.event('panel_action', action if action != 'raw' else 'raw ' + str(value).split(' ')[0][:20])
         if action == 'record_start':
             try:
                 self.start_recording()
@@ -742,9 +768,13 @@ class BoardWorker(Thread):
         elif action == 'fan_screen':
             for command in ('LV RESUME', 'LV SCENE fan', 'LV DEMO live'):
                 self.command(command)
+            if self.recorder.active:
+                self.read_ui()
         elif action == 'scene':
             if value in demos(self.info):
                 self.command('LV SCENE ' + value)
+                if self.recorder.active:
+                    self.read_ui()
         elif action == 'raw':
             self.command(value, None, 120)
         elif action == 'read_cpu':
@@ -770,6 +800,18 @@ class BoardWorker(Thread):
         _, lines = self.command('ASSET LIST', 'ASSET OK', 15)
         return clip_info(lines, clip)
 
+    def board_pack_matches(self, lines):
+        if self.replay:
+            return True  # the recorded session's pack is not the file on disk
+        header = next((line for line in lines if line.startswith('ASSET LIST ')), '')
+        match = re.search(r'\bbytes=(\d+)', header)
+        if not match:
+            return True
+        try:
+            return int(match.group(1)) == file_path(self.settings.pack).stat().st_size
+        except OSError:
+            return True
+
     def ensure_clip(self, source, clip, audio):
         if source == 'flash':
             self.command('ASSET SRC flash', 'ASSET OK')
@@ -785,8 +827,10 @@ class BoardWorker(Thread):
             # Selecting flash leaves the uploaded pack intact. A rejected selection means it is unavailable.
             pass
         else:
-            duration, audio_format = self.list_clip(clip)
-            if duration and (not audio or audio_format):
+            _, lines = self.command('ASSET LIST', 'ASSET OK', 15)
+            duration, audio_format = clip_info(lines, clip)
+            # Different packs can share a clip ID, so the board's copy must be the same size as the chosen file.
+            if duration and (not audio or audio_format) and self.board_pack_matches(lines):
                 return duration, audio_format
         if not self.ip:
             raise Rejected('Connect Wi-Fi to load the demo clip.')

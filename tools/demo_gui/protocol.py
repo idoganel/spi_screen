@@ -398,6 +398,22 @@ def fan_status(line):
     return row['rpm'], duty
 
 
+def lv_status(line):
+    """`LV <mode> scene=... fps=... demo=...` as the values worth journaling, or {} if the line is not one.
+
+    `LV STATS` reports the display task's own view (which scene it draws, how many frames it pushed
+    in its window, and the fan demo profile), which the `SYS t=` stream does not carry."""
+    if not line.startswith('LV ') or ' scene=' not in line:
+        return {}
+    row = fields(line, 'LV ' + line.split()[1] + ' ')
+    result = {'ui_scene': str(row.get('scene', '')), 'ui_demo': str(row.get('demo', ''))}
+    for key, name in (('fps', 'ui_fps'), ('task_busy_pct', 'ui_busy_pct'), ('window_ms', 'ui_window_ms'),
+                      ('frames', 'ui_frames')):
+        if type(row.get(key)) in (int, float):
+            result[name] = row[key]
+    return result
+
+
 def wifi_address(line):
     if line.startswith('WIFI UP '):
         return str(IPv4Address(fields(line, 'WIFI UP ', ('ip',))['ip']))

@@ -220,6 +220,44 @@ class WorkerRecordingTests(unittest.TestCase):
         for key in ('frame_gap_max_ms', 'video_age_ms', 'erase_ms', 'spi_kb_s', 'receive_kb_s'):
             self.assertTrue(all(row.get(key) is None for row in report.timeline), key)
 
+    def test_ui_state_is_polled_held_and_reaches_the_timeline(self):
+        path, _, _ = self.start_log()
+        self.worker.submit('fan_screen')
+        self.until('busy', lambda busy: busy is False)
+        # Let at least one poll and some stream samples pass before stopping.
+        time.sleep(1.2)
+        report = self.stop_log(path)
+        self.assertIn('LV STATS', self.replay.commands)
+        entries = list(read_journal(path))
+        ui = [entry for entry in entries if entry['type'] == 'ui']
+        self.assertTrue(ui)
+        self.assertEqual(ui[0]['values']['ui_scene'], 'fan')
+        self.assertEqual(ui[0]['values']['ui_demo'], 'live')
+        held = [row for row in report.timeline if row.get('ui_scene')]
+        self.assertTrue(held)
+        self.assertEqual(held[0]['ui_scene'], 'fan')
+        self.assertIsNotNone(held[0]['ui_age_ms'])
+
+    def test_panel_actions_are_journaled_without_raw_arguments(self):
+        path, _, _ = self.start_log()
+        self.worker.submit('raw', 'LV STATS')
+        self.worker.submit('raw', 'WIFI JOIN WPA2 6162 6364')
+        # A raw command emits no `busy` event, so wait for the replay to have seen both.
+        end = time.monotonic() + 10
+        while time.monotonic() < end and 'WIFI JOIN' not in self.replay.commands[-3:]:
+            time.sleep(0.05)
+        self.assertIn('WIFI JOIN', self.replay.commands)
+        report = self.stop_log(path)
+        actions = [row['detail'] for row in report.events if row['event'] == 'panel_action']
+        self.assertEqual(actions, ['raw LV', 'raw WIFI'])
+        self.assertNotIn('6162', (path / JOURNAL).read_text(encoding='utf-8'))
+
+    def test_ui_polling_is_off_without_a_recording(self):
+        self.worker.start()
+        self.until('status', lambda status: status == 'Ready')
+        time.sleep(0.8)
+        self.assertNotIn('LV STATS', self.replay.commands)
+
     def test_closing_worker_finishes_the_report(self):
         path, _, _ = self.start_log()
         self.worker.close()

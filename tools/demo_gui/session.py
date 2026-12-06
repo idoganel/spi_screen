@@ -17,9 +17,12 @@ class SessionLog:
         self.play_id = self.update_id = 0
         self.play = self.update = None
         self.fan = {}
+        self.ui = {}
+        self.ui_at = None
 
     def start(self, facts):
         self.play_id = self.update_id = 0
+        self.ui, self.ui_at = {}, None
         path = self.recorder.start(facts)
         if self.wifi:
             self.recorder.append('held', group='wifi', values=self.wifi)
@@ -45,6 +48,8 @@ class SessionLog:
         self.fan = {}
         if self.wifi_at is not None:
             values['wifi_age_ms'] = round((self.recorder.clock() - self.wifi_at) * 1000)
+        if self.ui_at is not None:
+            values.update(self.ui, ui_age_ms=round((self.recorder.clock() - self.ui_at) * 1000))
         if 'vgap_max_us' in row:
             values['frame_gap_max_ms'] = row['vgap_max_us'] / 1000
         if sample is not None:
@@ -95,7 +100,13 @@ class SessionLog:
         self.wifi_at = self.recorder.clock()
         self.recorder.append('held', group='wifi', values=self.wifi)
 
+    def hold_ui(self, reading):
+        """The display task's own report (scene, fan demo profile, frames it pushed), held for the samples."""
+        self.ui = dict(reading)
+        self.ui_at = self.recorder.clock()
+        self.recorder.append('ui', values=self.ui)
+
     def disconnect(self):
-        self.wifi, self.fan = {}, {}
-        self.wifi_at = None
+        self.wifi, self.fan, self.ui = {}, {}, {}
+        self.wifi_at = self.ui_at = None
         self.recorder.event('board_disconnected')

@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
 
 from .protocol import CPU_GROUPS, THREAD_LIMIT, THREAD_NAMES, RpmFilter, running_slot, update_version
 from .report import rebuild_command
-from .settings import file_path, save, validate
+from .clips import load as load_clips
+from .settings import ROOT, file_path, save, validate
 from .workers import BoardWorker
 
 
@@ -27,6 +28,7 @@ BG, PANEL, INSET, EDGE = '#101b27', '#162634', '#0e1924', '#2a3f50'
 TEXT, DIM, MUTED = '#e8f2f7', '#56697a', '#9fb3c2'
 TEAL, AMBER, RED = '#50dcca', '#ffc478', '#ff858b'
 FAMILIES = ('Segoe UI', 'Segoe UI Variable', 'Arial')
+CLIP_LIST = ROOT / 'build/clips/clips.json'
 WIFI_CREDENTIAL_COMMAND = re.compile(r'^\s*WIFI\s+(?:JOIN|SAVE)\b', re.IGNORECASE)
 # The layout is designed for 1280x720 and every size below scales with the window.
 BASE_WIDTH, BASE_HEIGHT, ENGINEERING_HEIGHT = 1280, 720, 190
@@ -784,6 +786,13 @@ class Window(QMainWindow):
             QHBoxLayout(badge).setContentsMargins(9, 2, 9, 2)
             badge.layout().addWidget(label('REPLAY', 'badgetext'))
             header.addWidget(badge)
+        # The RAM clip list comes from build/clips/clips.json. It lives in the header because the highlights
+        # row has no spare width at 1280 px; with no list the selector is hidden and Settings decide.
+        self.clip_choice = ComboBox()
+        self.clip_choice.setToolTip('Clip to play from RAM (list: build/clips/clips.json)')
+        self.clip_choice.setMaximumWidth(300)
+        self.clip_choice.currentIndexChanged.connect(self.change_clip)
+        header.addWidget(self.clip_choice)
         header.addStretch()
         self.board = Pill('Board offline', 'warn')
         self.wifi = Pill('Wi-Fi offline', 'warn')
@@ -854,6 +863,7 @@ class Window(QMainWindow):
         self.engineering.hide()
         outer.addWidget(self.engineering, 3)
         self.status = label('Waiting for the board…', 'status')
+        self.load_clip_list()
         self.status.setWordWrap(True)
         outer.addWidget(self.status)
         for item in main.findChildren(QPushButton):
@@ -1255,6 +1265,7 @@ class Window(QMainWindow):
         self.settings_button.setEnabled(ready)
         for item in self.source_group.buttons():
             item.setEnabled(ready)
+        self.clip_choice.setEnabled(ready)
         self.reconnect.setEnabled(bool(connected and ready and self.net.get('profiles')))
         self.profile.setEnabled(bool(ready))
         self.command.setEnabled(bool(connected))
@@ -1282,6 +1293,45 @@ class Window(QMainWindow):
     def keyboard_fan(self, value):
         if not self.slider.isSliderDown():
             self.set_fan(value)
+
+    def load_clip_list(self):
+        """Fill the clip selector from clips.json; hide it when there is no list or it cannot be read."""
+        self.clips, problem = (), ''
+        try:
+            self.clips = load_clips(CLIP_LIST)
+        except (ValueError, OSError) as error:
+            problem = str(error)
+        with QSignalBlocker(self.clip_choice):
+            self.clip_choice.clear()
+            for item in self.clips:
+                self.clip_choice.addItem(item.name if item.available else f'{item.name} (file missing)')
+                self.clip_choice.setItemData(self.clip_choice.count() - 1, item.note, Qt.ItemDataRole.ToolTipRole)
+            current = next((i for i, item in enumerate(self.clips)
+                            if (item.pack, item.clip) == (self.settings.pack, self.settings.clip)), -1)
+            self.clip_choice.setCurrentIndex(current)
+            if current < 0 and self.clips:
+                # The saved pack is not in the list: show it as the current choice without losing it.
+                self.clip_choice.addItem(f'{self.settings.clip} (settings)')
+                self.clip_choice.setCurrentIndex(self.clip_choice.count() - 1)
+        self.clip_choice.setVisible(bool(self.clips))
+        if problem:
+            self.status.setText(f'Clip list ignored: {problem}')
+
+    def change_clip(self, index):
+        if not 0 <= index < len(self.clips):
+            return
+        item = self.clips[index]
+        if not item.available:
+            self.status.setText(f'{item.pack} is missing. Build it or remove it from the clip list.')
+            return
+        if (item.pack, item.clip) != (self.settings.pack, self.settings.clip):
+            self.settings = replace(self.settings, pack=item.pack, clip=item.clip)
+            if self.worker:
+                self.worker.settings = self.settings
+            try:
+                save(self.settings_path, self.settings)
+            except (OSError, ValueError) as error:
+                self.status.setText(f'Clip selected for this session. Could not save settings: {error}')
 
     def change_source(self, source):
         if source != self.settings.source:

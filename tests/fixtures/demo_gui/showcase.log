@@ -53,6 +53,8 @@ ASSET OK
 ASSET ERROR invalid command/id/source/size, decode or transfer; PSRAM may be invalid; ASSET SRC flash
 > ASSET SRC flash
 ASSET OK
+> LV STATS
+LV dtcm8s scene=fan window_ms=3000 frames=0 fps=0.000 bands/frame=0.000 bytes/frame=0 render_us=0 wait_us=0 swap_us=0 task_busy_pct=1.9 idle_pct=97 demo=live pool_used=1000 pool_free=64000 pool_high=2000 stack_free_min=9000/12288 errors=0 windows_cmd=0 windows_continued=0
 > LV PAUSE
 LV OK
 > LV RESUME
