@@ -1,0 +1,1507 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="An interactive guide to the CC35xx display, media, and Wi-Fi update demo.">
+<title>CC35xx Display Lab</title>
+<style>
+    :root {
+        color-scheme: dark;
+        --bg: #101521; --rail: #0d111b; --surface: #161d2c; --panel: #111827;
+        --line: #303a50; --text: #f3f5fb; --muted: #aebad0; --subtle: #8f9db6;
+        --mint: #95f2c4; --violet: #bcb6ff; --blue: #9bc5ff; --amber: #ffce91;
+        --mono: "Cascadia Code", Consolas, monospace;
+        --sans: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 1rem/1.55 var(--sans); }
+    a { color: var(--mint); text-underline-offset: .22em; }
+    a:hover { color: #d3ffe8; }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--mint); outline-offset: 4px; }
+    .skip { position: fixed; top: .5rem; left: .5rem; transform: translateY(-150%); z-index: 10; padding: .65rem 1rem; background: var(--surface); }
+    .skip:focus { transform: none; }
+    .bar { min-height: 68px; display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .8rem clamp(1rem, 3.1vw, 3rem); border-bottom: 1px solid var(--line); background: #0e131f; }
+    .brand { display: inline-flex; align-items: center; gap: .75rem; text-decoration: none; color: var(--text); font-weight: 720; letter-spacing: -.015em; }
+    .logo { width: 28px; aspect-ratio: 1; border: 1px solid var(--mint); border-radius: 7px; display: grid; place-items: center; background: #18312c; }
+    .logo::after { content: ""; display: block; width: 12px; aspect-ratio: 1; border: 2px solid var(--mint); border-radius: 50%; box-shadow: 0 0 10px #8df9bc66; }
+    .bar > a:last-child { font-size: .9rem; color: var(--muted); }
+    .shell { display: grid; grid-template-columns: 235px minmax(0, 1fr); max-width: 1570px; margin: auto; }
+    aside { background: var(--rail); border-right: 1px solid var(--line); padding: 2rem 1rem; }
+    .rail { position: sticky; top: 1.25rem; }
+    .rail h2, .lab-kicker, .eyebrow { margin: 0; color: var(--subtle); font: 650 .85rem/1.4 var(--mono); letter-spacing: .07em; text-transform: uppercase; }
+    .rail h2 { padding-left: .7rem; margin-bottom: .9rem; }
+    #chapters { display: grid; gap: .35rem; }
+    #chapters a { padding: .63rem .7rem; border-radius: 7px; color: var(--muted); text-decoration: none; font-weight: 620; line-height: 1.32; display: flex; align-items: center; gap: .75rem; }
+    #chapters a:hover { background: #1a2335; color: var(--text); }
+    #chapters a[aria-current="page"] { color: var(--mint); background: #172b2c; box-shadow: inset 3px 0 var(--mint); }
+    .order { width: 2ch; font: .83rem var(--mono); color: var(--subtle); }
+    #chapters a[aria-current="page"] .order { color: var(--mint); }
+    main { padding: 0 clamp(1.25rem, 4vw, 4.5rem) 3rem; min-width: 0; }
+    .hero { min-height: 240px; display: grid; align-items: center; gap: clamp(1rem, 3vw, 3rem); grid-template-columns: minmax(0, 1fr) 208px; padding: 2.6rem 0 2rem; }
+    .eyebrow { color: var(--mint); }
+    h1 { font-size: clamp(2.25rem, 4vw, 3.7rem); letter-spacing: -.056em; line-height: 1.02; max-width: 18ch; margin: .55rem 0 .85rem; }
+    .intro { color: var(--muted); font-size: clamp(1rem, 1.4vw, 1.18rem); margin: 0; max-width: 64ch; }
+    .hero-panel { justify-self: end; position: relative; width: 188px; aspect-ratio: 1.2; padding: 9px; border: 1px solid #52627e; border-radius: 17px; background: #20283c; box-shadow: 0 10px 34px #080c174f; }
+    .hero-panel::after { content: ""; position: absolute; bottom: -9px; left: 39%; width: 23%; height: 10px; border-radius: 0 0 5px 5px; background: repeating-linear-gradient(90deg, #b69a6c 0 3px, #554938 3px 6px); }
+    .glass { height: 100%; border-radius: 10px; display: grid; grid-template-columns: 1fr 63px; align-items: center; padding: .8rem; gap: .4rem; background: radial-gradient(ellipse at 74% 45%, #1c2f4b, #101827 70%); border: 1px solid #3b4964; }
+    .glass p { margin: 0; font: 700 1.3rem/1.05 var(--mono); color: var(--mint); }
+    .glass small { display: block; font: .76rem var(--mono); color: var(--muted); margin-bottom: .3rem; }
+    .glass i { display: block; width: 60px; aspect-ratio: 1; border: 1px solid #64849a; border-radius: 50%; background: radial-gradient(circle, var(--mint) 0 5px, transparent 6px), conic-gradient(from 14deg, #91f5cc 0 37deg, transparent 37deg 120deg, #91f5cc 120deg 157deg, transparent 157deg 240deg, #91f5cc 240deg 277deg, transparent 277deg); box-shadow: inset 0 0 0 8px #172a3d; }
+    .lab { border: 1px solid var(--line); border-radius: 16px; background: var(--surface); overflow: hidden; }
+    .lab-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 1rem 1.5rem; padding: 1.2rem 1.4rem; border-bottom: 1px solid var(--line); }
+    .lab-kicker { color: var(--violet); }
+    .lab h2 { font-size: clamp(1.25rem, 2vw, 1.55rem); line-height: 1.2; margin: .25rem 0 0; letter-spacing: -.03em; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+    .controls button { border: 1px solid var(--line); color: var(--muted); background: var(--panel); min-height: 40px; padding: .4rem .7rem; border-radius: 7px; font-weight: 620; font-size: .875rem; }
+    .controls button:hover { border-color: var(--violet); color: white; }
+    .controls button[aria-pressed="true"] { color: #10261d; background: var(--mint); border-color: var(--mint); }
+    .controls button[aria-disabled="true"] { opacity: .55; cursor: default; }
+    .controls button[aria-disabled="true"]:hover { border-color: var(--line); color: var(--muted); }
+    .stage { background: radial-gradient(#34445e 1px, transparent 1px) 0 0/19px 19px, var(--panel); padding: clamp(1rem, 2.5vw, 1.7rem); }
+    .result { min-height: 92px; align-content: center; padding: 1rem 1.4rem; color: var(--muted); border-top: 1px solid var(--line); }
+    .result p { margin: .22rem 0; }
+    .result strong { color: var(--text); }
+    .flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; align-items: stretch; }
+    .node { position: relative; min-height: 94px; display: flex; flex-direction: column; justify-content: center; padding: .75rem; border-radius: 9px; border: 1px solid #3b4661; background: #182236; }
+    .node strong { line-height: 1.2; font-size: 1.02rem; }
+    .node span, .caption { margin-top: .3rem; color: var(--muted); font-size: .86rem; }
+    .node.hot { border-color: var(--mint); background: #172f2e; }
+    .node.hot strong { color: var(--mint); }
+    .node.warm { border-color: var(--amber); background: #342a29; }
+    .node.warm strong { color: var(--amber); }
+    .flow .node + .node::before { content: ""; width: .78rem; height: 1px; background: #8395b6; position: absolute; top: 50%; right: 100%; }
+    .stats { display: flex; flex-wrap: wrap; gap: .5rem; margin: .85rem 0 0; }
+    .stats > div { min-width: 100px; border: 1px solid var(--line); border-radius: 7px; background: #141d2e; padding: .5rem .65rem; display: grid; gap: .13rem; }
+    .stats dt { color: var(--subtle); font-size: .82rem; }
+    .stats dd { margin: 0; color: var(--text); font: 650 1rem var(--mono); }
+    .split { display: grid; grid-template-columns: minmax(130px, .65fr) minmax(0, 1.75fr); gap: clamp(.8rem, 2.5vw, 2rem); align-items: center; }
+    .screen { position: relative; width: min(100%, 210px); aspect-ratio: 1; margin: auto; border: 5px solid #515f7a; background: #142036; box-shadow: 0 0 0 2px #10151f; border-radius: 12px; overflow: hidden; }
+    .demo-face { height: 100%; display: grid; place-items: center; color: var(--mint); background: radial-gradient(circle at center, #243953, #152035 66%); font: 650 clamp(.9rem, 3vw, 2rem) var(--mono); }
+    .demo-face::before { content: ""; position: absolute; width: 68%; aspect-ratio: 1; border: 2px dashed #7386a7; border-radius: 50%; }
+    .dirty { position: absolute; top: 42%; left: 25%; width: 50%; height: 20%; border: 1px solid var(--mint); background: #8debbc25; }
+    .dirty.full { inset: 0; width: 100%; height: 100%; }
+    .bands { height: 100%; display: grid; grid-template-rows: repeat(7, 34fr) 2fr; }
+    .band { background: repeating-linear-gradient(135deg,#405071 0 3px,#1d2b44 3px 8px); border-bottom: 1px solid #111827; color: #dbe3fa; align-content: center; padding-inline: .5rem; overflow: hidden; font: .76rem var(--mono); }
+    .band.changed { background: #204a46; }
+    .band.active { background: var(--mint); color: #142920; outline: 1px solid var(--mint); }
+    .info-stack { display: grid; gap: .35rem; }
+    .info-stack p { margin: 0; color: var(--muted); }
+    .info-stack h3 { margin: 0; font-size: 1.25rem; line-height: 1.25; }
+    .slider { display: grid; align-items: center; gap: .5rem; margin-top: .85rem; color: var(--muted); }
+    .slider[hidden] { display: none; }
+    .slider input { accent-color: var(--mint); width: 100%; }
+    .timeline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .4rem; margin-top: .55rem; }
+    .timeline.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    .tick { display: grid; min-height: 70px; align-content: center; gap: .2rem; padding: .5rem .6rem; background: #1d2940; border-top: 3px solid var(--blue); border-radius: 4px; overflow-wrap: anywhere; }
+    .tick.good { background: #1b3434; border-color: var(--mint); }
+    .tick.warn { background: #382c2a; border-color: var(--amber); }
+    .tick b { font-size: .93rem; }
+    .tick small { color: var(--muted); font: .8rem var(--mono); }
+    .measure-chart { min-width: 0; }
+    .measure-chart p { margin: .45rem 0; }
+    .track { height: 18px; background: #252f45; border-radius: 4px; overflow: hidden; }
+    .track i { height: 100%; min-width: 2px; display: block; background: var(--mint); }
+    .track.hold i { background: var(--amber); }
+    .axis { display: flex; justify-content: space-between; color: var(--subtle); font: .83rem var(--mono); margin-top: .45rem; }
+    .memory-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .7rem; }
+    .memory-grid .node { justify-content: start; min-height: 123px; }
+    .memory-grid code { display: block; margin-top: .3rem; }
+    .memory-grid .track { height: 6px; margin-top: auto; }
+    .memory-grid .usage { margin: .55rem 0 .35rem; color: var(--mint); }
+    .caption { margin: .7rem 0 0; }
+    .takeaway { margin: 1.15rem 0 1.3rem; display: flex; gap: .55rem; padding: .85rem 1rem; border-left: 3px solid var(--violet); background: #191f31; color: var(--muted); }
+    .takeaway strong { color: var(--violet); }
+    details { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+    summary { cursor: pointer; padding: .9rem 1rem; font-weight: 690; }
+    .article { padding: 0 1.1rem 1.4rem; color: var(--muted); overflow-wrap: anywhere; }
+    .article h2, .article h3, .article strong { color: var(--text); }
+    .article h2 { margin: 1.7rem 0 .7rem; padding-top: .75rem; border-top: 1px solid var(--line); font-size: 1.45rem; line-height: 1.25; }
+    .article h3 { font-size: 1.12rem; }
+    .article p, .article li { max-width: 83ch; }
+    code { font: .91em var(--mono); color: #d5d0ff; }
+    pre { margin: .7rem 0; padding: .9rem; overflow: auto; background: var(--rail); border: 1px solid var(--line); border-radius: 6px; }
+    .table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 7px; }
+    table { width: 100%; min-width: 480px; border-collapse: collapse; font-size: .93rem; }
+    th, td { text-align: left; vertical-align: top; padding: .6rem .7rem; border-bottom: 1px solid var(--line); }
+    th { background: #202b42; color: var(--text); }
+    tr:last-child td { border-bottom: 0; }
+    .pager { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: 1.5rem; }
+    .pager a { padding: .5rem .7rem; border: 1px solid var(--line); border-radius: 7px; color: var(--text); text-decoration: none; }
+    .pager a:hover { border-color: var(--mint); color: var(--mint); }
+    .pager [hidden] { display: none; }
+    @media (max-width: 980px) {
+        .shell { grid-template-columns: 189px minmax(0, 1fr); }
+        .flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .memory-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .flow .node:nth-child(odd)::before { display: none; }
+    }
+    @media (max-width: 735px) {
+        .bar { min-height: 59px; }
+        .shell { display: block; }
+        aside { padding: .6rem 1rem; border: 0; border-bottom: 1px solid var(--line); }
+        .rail { position: static; }
+        .rail h2 { display: none; }
+        #chapters { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+        #chapters a { padding: .4rem .5rem; font-size: .875rem; }
+        .order { display: none; }
+        .hero { min-height: 0; padding: 1.6rem 0 1.35rem; grid-template-columns: minmax(0, 1fr); }
+        .hero-panel { display: none; }
+        .lab-head, .result { padding-inline: .95rem; }
+        .timeline.five { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 460px) {
+        .split { grid-template-columns: minmax(0, 1fr); }
+        .screen { width: 150px; }
+        .timeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .stats > div { min-width: 83px; }
+    }
+</style>
+</head>
+<body>
+<a class="skip" href="#lesson-title">Skip to lesson</a>
+<header class="bar">
+    <a class="brand" href="#overview"><span class="logo" aria-hidden="true"></span>CC35xx Display Lab</a>
+    <a href="README.md">Markdown index</a>
+</header>
+<div class="shell">
+    <aside>
+        <div class="rail">
+            <h2>Course chapters</h2>
+            <nav id="chapters" aria-label="Course chapters"></nav>
+        </div>
+    </aside>
+    <main>
+        <header class="hero">
+            <div>
+                <p class="eyebrow" id="chapter-label"></p>
+                <h1 id="lesson-title" tabindex="-1">From the PC to the panel</h1>
+                <p class="intro" id="intro"></p>
+            </div>
+            <div class="hero-panel" aria-hidden="true"><div class="glass"><div><small>ST7789</small><p>240<br>× 240</p></div><i></i></div></div>
+        </header>
+        <noscript><p>JavaScript enables the interactive diagrams. Open the <a href="README.md">Markdown index</a> for the text chapters.</p></noscript>
+        <section class="lab" aria-labelledby="lab-title">
+            <header class="lab-head">
+                <div><p class="lab-kicker">Interactive walkthrough</p><h2 id="lab-title"></h2></div>
+                <div class="controls" id="controls" role="group" aria-label="Diagram options"></div>
+            </header>
+            <div class="stage">
+                <div id="stage"></div>
+                <label class="slider" id="scrub" hidden><span id="scrub-label"></span><input id="scrub-input" type="range" min="1" value="1"></label>
+            </div>
+            <div class="result" id="result" role="status"></div>
+        </section>
+        <p class="takeaway" id="takeaway"></p>
+        <details id="reading">
+            <summary>Read the full explainer and source references</summary>
+            <div class="article" id="article"></div>
+        </details>
+        <nav class="pager" aria-label="Previous and next chapter"><a id="previous"></a><a id="next"></a></nav>
+    </main>
+</div>
+<!-- COURSE ARTICLES -->
+<template id="article-overview">
+<p><a href="README.md">Open the original Markdown chapter</a></p>
+<p>This project started as a proof of concept for a dryer-fan display. The board runs a fan interface, plays clips with sound, and can verify a firmware update over Wi-Fi while the clip plays. A 16 MB main-flash build can also install updates. The same LVGL interface code runs in a Windows simulator, which makes it possible to work on scenes and interactions away from the board. <a href="../PLAN.md">Original plan</a> · <a href="../ROADMAP.md">Roadmap</a> · <a href="../siv-ota.md#16-mb-product-install-o1c">16 MB product build</a></p>
+<h2 id="overview-read-by-question" tabindex="-1">Read by question</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Question</th>
+<th>Explainer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>How does changing a fan value produce new pixels on Windows or on the ST7789?</td>
+<td><a href="#display">LVGL and the display</a></td>
+</tr>
+<tr>
+<td>Where do buffers live, and how do bytes move from each source to the hardware?</td>
+<td><a href="#memory">Memory layout, buffers, and data paths</a></td>
+</tr>
+<tr>
+<td>Where do clip pixels come from, and how does the board send a frame with so little fast RAM?</td>
+<td><a href="#video">Video pipeline</a></td>
+</tr>
+<tr>
+<td>How does sound drive frame timing, and what changes in silent playback?</td>
+<td><a href="#audio">Audio and frame pacing</a></td>
+</tr>
+<tr>
+<td>What happens to an asset upload, a firmware verification, or an install?</td>
+<td><a href="#ota">Wi-Fi, OTA, and flash</a></td>
+</tr>
+<tr>
+<td>What does each demo-panel action send, and how does it finish or recover?</td>
+<td><a href="#panel">Demo panel</a></td>
+</tr>
+<tr>
+<td>What do the graphs and reports measure, and what did the board tests show?</td>
+<td><a href="#metrics">Telemetry and benchmarks</a></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="overview-three-programs-you-can-run" tabindex="-1">Three programs you can run</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Program</th>
+<th>Where it runs</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Windows simulator</strong></td>
+<td>PC, built with CMake as <code>spi_sim.exe</code></td>
+<td>Runs the shared UI with a window or headless image capture. The simulator supplies its own display, input, and timing. <a href="../../sim/sim_main.c">Simulator entry point</a> · <a href="../../README.md#build-and-check">Build and run</a></td>
+</tr>
+<tr>
+<td><strong>Demo panel</strong></td>
+<td>PC, launched with <code>tools/demo_gui.py</code></td>
+<td>Operates a real board over its UART console and Wi-Fi. It plots telemetry the firmware sends and can record a session for replay. <a href="#panel">Panel guide</a></td>
+</tr>
+<tr>
+<td><strong>CC35xx firmware</strong></td>
+<td>LP-EM-CC35X1ET LaunchPad</td>
+<td>Boots FreeRTOS, runs the display and media paths, drives the fan, and serves the supported Wi-Fi routes. <a href="../../firmware/cc35xx/app/main_app.c">Firmware entry point</a></td>
+</tr>
+</tbody>
+</table></div>
+<p>The simulator and firmware each run their own copy of the shared C UI. On the board, LVGL and the direct player take turns using the LCD buffers. During direct playback, the firmware supplies the sound and picture while the PC panel issues commands, transfers data, and displays measurements. The diagram shows the PSRAM clip source used by the <strong>RAM</strong> selector. The built-in <strong>Flash</strong> source and the other media stores are shown in the <a href="#video">video pipeline</a>. <a href="../../platform/cc35xx/lcd_buffers.c">Buffer ownership in the firmware</a> · <a href="../../ui/ui_app.c">Shared UI entry points</a></p>
+<h2 id="overview-follow-one-demo-from-click-to-result" tabindex="-1">Follow one demo from click to result</h2>
+<ol>
+<li>The demo panel opens the board console and learns the firmware's capabilities. UART carries commands and sampled stats. HTTP carries the asset and update payloads and handles requests such as a playback stop. <a href="#panel">Demo panel</a></li>
+<li>Choose <strong>RAM</strong> and press <strong>Video + audio + update</strong>. The panel selects the PSRAM pack, uploading one if needed, then pauses the LVGL scene and starts the clip. The CPU reads compressed media and decodes it into bands. The board uses direct memory access (DMA) to move those pixels from internal RAM to the ST7789. <a href="#video">Video pipeline</a></li>
+<li>The board feeds the external audio module through I2S. Audio progress sets which video frame is due. The panel starts a capped verification request after it observes playback. The firmware authenticates the update in chunks while the media tasks continue. <a href="#audio">Audio and frame pacing</a> · <a href="#ota">Wi-Fi, OTA, and flash</a></li>
+<li>At the end, the panel resumes LVGL. The live display shows samples of the run, the play reply contains per-play totals, and a recorded session can include a board trace for frame gaps. Each answers a different timing question. <a href="#metrics">Telemetry and benchmarks</a></li>
+</ol>
+<p>The separate <strong>Install</strong> action writes an inactive application slot and stages it for a reboot. When that slot needs erasing, the default 16 MB install path pauses audio. Audio-clocked video can then hold its picture until the erase finishes. The verify highlight leaves both application slots untouched. <a href="#ota">Update lifecycle</a> · <a href="../benchmark-experiments.md#install-while-a-video-plays-erase-in-the-video-vs-pre-erased-slot-board-2x-2026-12-04">Install-during-video results</a></p>
+<h2 id="overview-hardware-behind-the-flows" tabindex="-1">Hardware behind the flows</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Piece</th>
+<th>What to picture</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>LP-EM-CC35X1ET</strong></td>
+<td>The Cortex-M33 runs application C code and FreeRTOS tasks. The Wi-Fi stack and hardware security module also participate in an update. <a href="../../platform/cc35xx/bringup.h">Startup and task priorities</a> · <a href="../../platform/cc35xx/ota/ota_verify.c">Wi-Fi update implementation</a></td>
+</tr>
+<tr>
+<td><strong>DTCM and DMEM</strong></td>
+<td>Data tightly coupled memory (DTCM) is the fast internal memory used by the default 8-bit video DMA path. DMEM is the larger internal data RAM and can also supply pixel DMA. The chip's 16-bit SPI DMA path from DTCM corrupts pixels, which is why transfer width and buffer placement are paired. <a href="../../firmware/cc35xx/cc35xx_freertos.cmd">Linker regions</a> · <a href="../chip-limits.md#1-8-bit-spi-dma-from-dtcm-works-16-bit-does-not">DTCM SPI DMA limit</a></td>
+</tr>
+<tr>
+<td><strong>Stacked PSRAM</strong></td>
+<td>8 MiB of pseudostatic RAM stacked with the ET die. Depending on the build, it holds uploaded packs, benchmark traces, heap space, and the optional external-flash streaming ring. The CPU reads media from here and decodes it into internal buffers before the host DMA reads the pixels. <a href="../../firmware/cc35xx/cc35xx_freertos.cmd">PSRAM sections</a> · <a href="../memory-map.md">Memory map</a></td>
+</tr>
+<tr>
+<td><strong>Main flash</strong></td>
+<td>Stores boot firmware, the application, and persistent data. The 16 MB part replaces the original 4 MB part and gives the full application two OTA slots. A build may also include a clip inside the application image. <a href="../pinout.md#main-flash-not-a-header-pin">Main flash on the board</a> · <a href="../assets.md#16-mb-built-in-clip">Built-in media</a></td>
+</tr>
+<tr>
+<td><strong>Optional SPI0 flash</strong></td>
+<td>A second flash chip for media experiments. Its bus is separate from the SPI1 panel link, and its storage is separate from the application slots in main flash. <a href="../pinout.md#x1-external-flash-optional-spi0-on-vio2">External flash wiring</a> · <a href="../assets.md#x2-external-flash-packs-uart-upload-and-streaming-playback">Streaming design</a></td>
+</tr>
+<tr>
+<td><strong>240 × 240 ST7789</strong></td>
+<td>The firmware sends address-window commands and RGB565 pixels over SPI1. The controller stores the displayed pixels in its own display RAM, which lets the firmware update just part of the screen. <a href="../pinout.md#lcd-adafruit-154-240x240-st7789-product-3787">Panel wiring</a> · <a href="#display">LVGL and display</a></td>
+</tr>
+<tr>
+<td><strong>Audio, input, and fan</strong></td>
+<td>I2S carries audio samples to the external PCM5100A module. Buttons feed the UI on the LaunchPad. The fan driver outputs PWM and measures tach edges to read RPM, so commanded duty and measured speed are separate values. <a href="../pinout.md">Current pinout</a> · <a href="../../platform/cc35xx/fan.c">Fan driver</a></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="overview-how-the-fan-gets-its-command-and-reports-speed" tabindex="-1">How the fan gets its command and reports speed</h3>
+<p>The demo panel sends <code>FAN &lt;percent&gt;</code> over the console. The live fan screen can call the same driver through a UI callback. The driver sets the compare value for a timer-generated PWM signal on GPIO18. For example, a 66% command sets the duty to roughly two thirds of each PWM period. The tachometer measures the resulting speed. The panel reset moved to GPIO11 when the fan took GPIO18. <a href="../../platform/cc35xx/fan_console.c">Fan console</a> · <a href="../../platform/cc35xx/fan.c">Timer and duty code</a> · <a href="../../platform/cc35xx/lvport.c">Board UI callback</a> · <a href="../pinout.md#by-function">Current wiring</a></p>
+<p>On this board the tachometer gives two pulses per revolution. The current firmware timestamps falling edges on GPIO10 in a GPIO interrupt, after the bench found that GPT1 capture never fired. With evenly spaced pulses, 33⅓ falling edges per second corresponds to about 1,000 RPM. The driver estimates speed over several pulses and uses their median spacing to account for stray edges. The live scene reads that estimate every 250 ms. <a href="../../platform/cc35xx/fan.c">Tach calculation</a> · <a href="../../platform/cc35xx/fan.h">Tach pulses per revolution</a> · <a href="../chip-limits.md#12-gpt1-period-capture-never-fired-on-the-fan-tach-d9-cause-not-found">GPT1 finding</a></p>
+<h2 id="overview-identify-the-build-before-comparing-runs" tabindex="-1">Identify the build before comparing runs</h2>
+<p>The default <strong>4 MB product</strong> includes the display and media features. With <code>CC35_SIV_OTA=1</code>, it can verify an update. The <strong>4 MB lite OTA</strong> build uses smaller flash allocations to fit an install-capable image with a reduced UI. The <strong>16 MB product</strong> has two full application slots and supports both verify and install. <code>CC35_DEMO=1</code> enables the demo preset, while the embedded pack and optional features depend on the build inputs. <a href="../../firmware/cc35xx/makefile">Makefile defaults</a> · <a href="../siv-ota.md">Build variants and flash maps</a></p>
+<p>For a board run, <code>BENCH INFO</code> identifies features such as the OTA mode, media priority setting, video transfer path, and enabled demos. <code>OTA STATUS</code> identifies the running slot and trial state on install-capable builds. For example, the full product defaults to media priority 8 and audio priority 9, while the HTTP worker runs at priority 1. The lite image uses a different priority configuration. Those settings matter when comparing simultaneous video and verification. <a href="../../firmware/cc35xx/app/main_app.c">Capability output</a> · <a href="../../platform/cc35xx/bringup.h">Media priorities</a> · <a href="../../platform/cc35xx/web.c">HTTP worker</a></p>
+<p>Use the source links for implemented behavior and defaults. The benchmark links name the conditions of previous measurements. A timing result from a particular clip, source, flash chip, or firmware build describes that run. The <a href="../benchmark-experiments.md#install-while-a-video-plays-erase-in-the-video-vs-pre-erased-slot-board-2x-2026-12-04">GAP1 board result</a> also records when the frame-gap measurement was corrected, which matters when reading older timing tables.</p>
+<h2 id="overview-find-the-implementation" tabindex="-1">Find the implementation</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Start here for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../../ui/"><code>ui/</code></a> and <a href="../../config/lv_conf.h"><code>config/lv_conf.h</code></a></td>
+<td>Shared UI, scenes, widgets, and LVGL configuration.</td>
+</tr>
+<tr>
+<td><a href="../../sim/"><code>sim/</code></a> and <a href="../../CMakeLists.txt"><code>CMakeLists.txt</code></a></td>
+<td>Windows integration, capture, and host build.</td>
+</tr>
+<tr>
+<td><a href="../../platform/cc35xx/"><code>platform/cc35xx/</code></a> and <a href="../../firmware/cc35xx/"><code>firmware/cc35xx/</code></a></td>
+<td>Board drivers and task entry points, SysConfig, the linker map, and the firmware build.</td>
+</tr>
+<tr>
+<td><a href="../../assets/"><code>assets/</code></a> and <a href="../../tools/assetpack/"><code>tools/assetpack/</code></a></td>
+<td>Pack reader, video and audio decoding, playback scheduling, and the host-side pack writer.</td>
+</tr>
+<tr>
+<td><a href="../../tools/demo_gui/"><code>tools/demo_gui/</code></a> and <a href="../../platform/cc35xx/sys_stats.c"><code>platform/cc35xx/sys_stats.c</code></a></td>
+<td>Demo-panel actions and reports, plus the firmware counters behind them.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The starting notes are <a href="gui-brakeout.md">GUI breakout</a> and <a href="video-brakeout.md">video breakout</a>. The chapter links above lead to the corresponding walkthroughs with source and benchmark references.</p>
+</template>
+<template id="article-display">
+<p><a href="lvgl-and-display.md">Open the original Markdown chapter</a></p>
+<p>The CC35xx uses LVGL to draw the fan interface in small regions of RAM. The display controller keeps the complete picture in its own graphics RAM (GRAM), so changing a label requires sending only the pixels that cover the label and any objects redrawn with it. The Windows simulator calls the same UI code and supplies its own display and input drivers. <a href="../../config/lv_conf.h">Shared LVGL configuration</a> · <a href="../../platform/cc35xx/lvport.c">Board display port</a> · <a href="../../sim/sim_main.c">Simulator</a></p>
+<h2 id="display-follow-a-speed-change" tabindex="-1">Follow a speed change</h2>
+<p>In the firmware's boot <code>fan</code> scene, <code>live</code> is the profile for a connected fan. An encoder-style step, such as a console <code>INPUT</code> injection, is applied in the LVGL task. <code>ui_fan</code> calls the shared <code>ui_ctrl</code> rules to change the focused value. A click cycles through speed, mode and heat. Speed clamps to 0–100%, mode wraps through OFF, COOL, WARM and HOT, and heat clamps to 0–3. Mode and heat are UI setpoints. The temperature label uses a demo value. <a href="../../platform/cc35xx/input_lvgl.c">Input adapter</a> · <a href="../../ui/ui_ctrl.c">Setpoint rules</a> · <a href="../../ui/ui_fan.c">Fan UI</a></p>
+<p>Changing speed in <code>live</code> calls the board's <code>fan_set_duty()</code> hook. The fan driver sets the PWM duty, and the board feeds the UI measured tachometer RPM and commanded duty every 250 ms. The large number shows RPM while the arc and caption show duty. A <code>sweep</code> or <code>realistic</code> profile drives the widgets with sample values for repeatable rendering workloads. <a href="../../platform/cc35xx/lvport.c#L197-L222">Fan command and feedback</a> · <a href="../../platform/cc35xx/fan.c#L213-L255">Fan driver</a> · <a href="../../ui/ui_demo.c">Demo profiles</a></p>
+<p>The current LaunchPad configuration uses two GPIO buttons. The default build emits typed NAV/FUNC short and long events for the separate <code>app</code> scene, which runs the watch, fan and video UI state machine. Its board glue drives fan PWM and counts the video, melody and power-profile hook calls. Full-screen demo playback goes through <code>ASSET PLAY</code>. The legacy button build maps the two buttons to encoder-style events. The earlier EC11 hardware decoder was removed when its timer and pins were repurposed. <a href="../hardware.md#f3-knob-and-buttons">Button wiring and modes</a> · <a href="../../platform/cc35xx/input.c">Current button task</a> · <a href="../../platform/cc35xx/demo_app.c">App hooks</a> · <a href="#video">Video pipeline</a></p>
+<h2 id="display-what-runs-on-windows-and-on-the-board" tabindex="-1">What runs on Windows and on the board</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Entry point</th>
+<th>What runs</th>
+<th>What to use it for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>spi_sim.exe</code></td>
+<td>Windows window, pointer and keypad drivers, and the shared UI. Arrow keys and Enter can edit the fan widgets. The simulator defaults to <code>sweep</code> and supplies a model for <code>live</code> fan RPM.</td>
+<td>Try scene layout, focus, interaction and animation.</td>
+</tr>
+<tr>
+<td><code>spi_sim.exe --dump …</code></td>
+<td>An in-memory 240×240 capture. A simulated tick advances in 16 ms steps and renders the final remainder before saving a BMP. Its flush callback copies dirty rectangles into the capture using the supplied row stride.</td>
+<td>Reproduce a screen state and compare the visible result of <code>rgb565</code> and <code>rgb565s</code>.</td>
+</tr>
+<tr>
+<td><code>spi_sim.exe --bench …</code></td>
+<td>The same in-memory display. <code>QueryPerformanceCounter</code> measures the LVGL timer handler and refresh, including the capture copy. Scene stepping occurs before the timer starts.</td>
+<td>Compare host render work and pixel payload. Target SPI latency and DMA overlap require board data.</td>
+</tr>
+<tr>
+<td>Full CC35xx firmware</td>
+<td>A FreeRTOS task named <code>lvgl</code> drives timers, scenes and flushes. The RTOS supplies ticks and the task normally budgets 16 ms per update, yielding when a refresh already took longer.</td>
+<td>Measure the real panel, transport and task contention.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The host build selects <code>LV_OS_WINDOWS</code> for the native Windows driver. The full board build uses <code>LV_OS_NONE</code> inside LVGL and serializes display operations through the FreeRTOS task and its request/reply queue. The reduced 4 MB OTA lite build has its own status display path. The 16 MB demo build enables the optional LVGL demo scenes by default. <a href="../../sim/sim_main.c#L372-L490">Simulator entry points</a> · <a href="../../sim/sim_main.c#L531-L615">Windows window and keys</a> · <a href="../../platform/cc35xx/lvport.c">Board task and pacing</a> · <a href="../../firmware/cc35xx/makefile">Build configuration</a></p>
+<h2 id="display-from-a-dirty-rectangle-to-a-pair-of-buffers" tabindex="-1">From a dirty rectangle to a pair of buffers</h2>
+<ol>
+<li><strong>Invalidate the affected object.</strong> Setting a changed RPM label or duty arc tells LVGL to redraw the area. The fan icon can invalidate its own small region as it rotates. LVGL redraws the objects needed to produce the final pixels for the dirty area. <a href="../../ui/ui_fan.c#L209-L269">Fan widget updates</a></li>
+<li><strong>Render the area into a partial buffer.</strong> A draw buffer is storage for one chunk of pixels. Its row stride is the byte distance from one row to the next. The board requires packed rows (<code>width × 2</code> for RGB565), so a 100-pixel-wide rectangle has 200-byte rows and a 240-pixel-wide band has 480-byte rows. A chunk can be taller than 34 rows if it is narrow enough to fit the byte capacity. <a href="../../config/lv_conf.h#L44-L46">Packed stride configuration</a> · <a href="../../platform/cc35xx/lvport.c#L99-L126">Flush validation</a></li>
+<li><strong>Hand one buffer to the driver while LVGL uses the other.</strong> The flush callback gives the driver the rectangle coordinates and starts an asynchronous write. A wait callback synchronizes reuse with DMA completion. The port drains the last band before handing the display to another owner. This arrangement can overlap CPU rendering with the previous DMA job while preserving each buffer's contents. <a href="../../platform/cc35xx/lvport.c#L78-L127">Flush, wait and drain</a> · <a href="../../platform/cc35xx/lcd_buffers.c">Shared buffer allocation</a></li>
+</ol>
+<p>Each buffer holds <code>240 × 34 × 2 = 16,320</code> bytes, just below the SDK's 16,383-byte DMA job limit (16,382 for whole 16-bit frames). A full redraw needs seven 34-row bands and a final two-row band. The code allocates one pair in DTCM and one in DMEM, 32,640 bytes per pair, so the same firmware can switch transport modes. <a href="../../platform/cc35xx/st7789_math.h">Buffer geometry</a> · <a href="../firmware.md#transport-contract">Transport contract</a></p>
+<h2 id="display-why-the-same-pixel-has-three-transport-modes" tabindex="-1">Why the same pixel has three transport modes</h2>
+<p>RGB565 is one 16-bit value per pixel, with five bits for red, six for green and five for blue. A native red pixel is <code>0xF800</code>. The little-endian CPU stores it as <code>00 F8</code>, while the ST7789 expects <code>F8 00</code> on the wire. The CC35xx can send those bytes in order as two 8-bit SPI frames or send a native value as one 16-bit SPI frame. DTCM, the CPU's fast tightly coupled data memory, works for 8-bit DMA transfers. Its 16-bit SPI DMA mode corrupts every other word. DMEM supports the 16-bit mode. <a href="../PLAN.md#pixel-transport-the-question-this-poc-answers">Board plan and silicon measurements</a> · <a href="../../platform/cc35xx/st7789_math.c#L33-L58">Driver selection rules</a></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><code>LV MODE</code></th>
+<th>LVGL draws into</th>
+<th>Pixel order sent to the driver</th>
+<th>SPI frames</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dtcm8s</code> (default)</td>
+<td>DTCM</td>
+<td>LVGL renders swapped RGB565, already high byte first in memory.</td>
+<td>8 bit</td>
+</tr>
+<tr>
+<td><code>dtcm8c</code></td>
+<td>DTCM</td>
+<td>LVGL renders native RGB565, then the flush path swaps the two bytes of each pixel in place.</td>
+<td>8 bit</td>
+</tr>
+<tr>
+<td><code>dmem16</code></td>
+<td>DMEM</td>
+<td>LVGL renders native RGB565, which the controller shifts out high byte first in 16-bit mode.</td>
+<td>16 bit</td>
+</tr>
+</tbody>
+</table></div>
+<p>All three carry two bytes per pixel at the same SPI clock. Their differences are CPU memory access, swapping, and transport setup. Host DMA can read the on-chip draw buffers. A driver write sourced from flash or PSRAM needs a CPU staging copy. The direct video player has its own <code>CC35_VIDEO_XFER</code> setting and normally sends wire-order decoded pixels from DTCM (<code>host8</code>). The experimental video <code>host16dmem</code> path had a frozen picture in board testing. The LVGL <code>dmem16</code> path has separate, successful board measurements. <a href="../../platform/cc35xx/lvport_model.c#L8-L10">Mode table</a> · <a href="../../platform/cc35xx/st7789.c#L421-L438">Staging logic</a> · <a href="../benchmark-experiments.md#vp1-single-variant-sweep-board-2x-2026-11-28">Video transfer trial</a> · <a href="../benchmarks.md#f4-window-commands-and-wire-rate-board-2x-2026-11-18">LVGL measurements</a></p>
+<h2 id="display-what-the-spi-driver-sends" tabindex="-1">What the SPI driver sends</h2>
+<p>The driver first sets a column range (<code>CASET</code>), a row range (<code>RASET</code>) and memory-write mode (<code>RAMWR</code>). It puts the short command bytes and arguments into the SPI FIFO by polling. When the next band is directly below the current pixels and has the same left edge and width, the driver can continue the original window. Skipped or disjoint bands force a new window. DMA moves the longer pixel payload to the SPI transmit FIFO. The controller advances its write cursor in GRAM as bytes arrive, and untouched pixels keep their prior values. <a href="../../platform/cc35xx/st7789.c#L757-L803">Window setup and write</a> · <a href="../../platform/cc35xx/st7789_math.c#L9-L23">Window continuation predicate</a></p>
+<p>SPI1 connects SCLK, MOSI, chip select and D/C to the panel. The board also drives panel reset on GPIO11, and the panel's MISO is unwired. An older SDK-driven pixel transfer consumed both transmit and receive DMA channels and could cancel the whole job when the unused RX FIFO overflowed under contention. The default driver uses TX-only DMA for pixels and signals completion from the transmit side. The SDK still opens the peripheral, and <code>CC35_LCD_DMA_SDK=1</code> selects the old pixel path for comparison. <a href="../hardware.md#panel-adafruit-154-240x240-st7789-product-3787--verified-2026-11-18">Current panel wiring</a> · <a href="../software-limitations.md#6-tx-only-lcd-dma-in-use-m1d">TX-only design and board results</a></p>
+<p>At 40 MHz the raw payload ceiling is <code>40,000,000 ÷ 8 = 5,000,000 B/s</code>. A full 240×240 RGB565 picture is 115,200 bytes, so the wire alone takes 23.04 ms, about 43.4 frames/s at the theoretical limit. In the F4 board run a prefilled <code>dtcm8</code> transfer took 23.29 ms and the full-screen <code>dtcm8s</code> LVGL scene ran at 39.3 FPS. Full frames pay for the first band's rendering before any DMA can run, plus driver and scheduling overhead. A small changing area moves fewer bytes, so the fan can update at approximately the task's 16 ms cadence when drawing fits that budget. A static fan screen can show zero refresh FPS while the picture remains stable. <a href="../benchmarks.md#f4-window-commands-and-wire-rate-board-2x-2026-11-18">Wire and full-render measurements</a> · <a href="../hardware-profile.md#cpu-and-frame-rate">Idle and fan measurements</a></p>
+<h2 id="display-how-full-screen-video-takes-over-and-gives-the-display-back" tabindex="-1">How full-screen video takes over and gives the display back</h2>
+<p>LVGL and the video player take turns owning the draw-buffer pairs and the panel. <code>LV PAUSE</code> drains outstanding pixels and releases LVGL's claim. <code>ASSET PLAY</code> also asks the LVGL task to pause and then claims the buffers as <code>LCD_BUFFERS_BENCH</code>. After playback, the player releases its claim. If the display was already paused, it stays paused until the caller sends <code>LV RESUME</code>. On resume, LVGL reclaims the buffers and invalidates the active screen, so the first render repaints over the clip. Embedded LVGL asset scenes follow the ordinary LVGL draw path. <a href="../../platform/cc35xx/lvport.c#L345-L395">Pause and resume operations</a> · <a href="../../platform/cc35xx/asset_player.c">Playback and buffer handoff</a> · <a href="#video">Video pipeline</a></p>
+<p><a href="#overview">System overview</a> · <a href="#panel">Demo panel controls</a> · <a href="#metrics">Telemetry and benchmarks</a></p>
+</template>
+<template id="article-video">
+<p><a href="video-pipeline.md">Open the original Markdown chapter</a></p>
+<p><a href="#overview">Project map</a> · <a href="#audio">Audio and frame pacing</a> · <a href="#display">LVGL and display</a></p>
+<p><code>ASSET PLAY</code> reads a prepared clip from an asset pack, decodes one horizontal band at a time, and sends the changed bands straight to the display. The CPU reads the pack and prepares pixels. The display's direct memory access (DMA) engine moves those pixels from internal RAM to SPI1, and the ST7789 retains them in its own graphics RAM (GRAM). <a href="../../platform/cc35xx/asset_player.c#L397">Video player</a> · <a href="../../assets/asset_playback.c#L28">Band loop</a></p>
+<h2 id="video-prepare-the-clip-on-the-pc" tabindex="-1">Prepare the clip on the PC</h2>
+<ol>
+<li><strong>Choose what goes into the square.</strong> <code>tools/assetpack.py</code> runs FFmpeg on a local input. It selects a time range and frame rate, scales the source to cover 240×240, and crops it. Optional horizontal crop, denoise, and channel quantization change what the encoder sees. Reducing noise or color variation can make a pack smaller, with a visible quality trade-off. <a href="../../tools/assetpack.py#L26">FFmpeg front end</a> · <a href="../benchmark-experiments.md#vp1-video-pipeline">Encoding experiments</a></li>
+<li><strong>Convert and pack.</strong> The host <code>assetpack</code> executable converts the frames to RGB565, a 16-bit format with 5 red, 6 green and 5 blue bits. It writes each video pixel high byte first, in the order the display expects on the wire. It compares each band with the preceding frame and tries compression on changed bands. When the source has audio, the converter can add a matching audio track as a separate entry. <a href="../../tools/assetpack/asset_encode.c">Band encoder</a> · <a href="#audio/how-the-pack-stores-audio">Audio conversion</a></li>
+<li><strong>Give the clip an ID.</strong> The result is an <code>SPASSET1</code> pack whose manifest names entries and records their types, dimensions, lengths and frame rates. One pack can carry several named clips, images and animations. A video entry supports up to 30 fps and 18,000 frames at the format level. The selected storage capacity and the shorter audio-entry limit determine what fits or plays on a given build. <a href="../assets.md#binary-format-versions-1-and-2">Pack format</a> · <a href="../../assets/asset_pack.c#L82">Entry checks</a></li>
+</ol>
+<h2 id="video-read-one-band-record" tabindex="-1">Read one band record</h2>
+<p>Each video frame has <strong>eight full-width bands</strong>. Seven have 34 rows each, or <code>240 × 34 × 2 = 16,320 B</code>. The last has the remaining two rows, or 960 B. Every record is 12 bytes and gives the codec, stored size, and offset within the entry. The decoded size follows from the band number. This layout keeps each full band below the SDK's 16,383-byte DMA job limit. <a href="../../assets/asset_pack.c#L115">Pack block reader</a> · <a href="../firmware.md#transport-contract">LCD transport contract</a></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Codec</th>
+<th>Encoder writes</th>
+<th>Player does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SKIP</code></td>
+<td>A record with zero payload when the converted band matches the same band in the preceding frame.</td>
+<td>Leaves those rows of the panel's GRAM alone during sequential playback.</td>
+</tr>
+<tr>
+<td><code>RAW</code></td>
+<td>The full band in wire order when compression saves no bytes.</td>
+<td>Copies the band into a draw buffer.</td>
+</tr>
+<tr>
+<td><code>LZ4</code></td>
+<td>A compressed, independently decodable band when it is smaller than RAW.</td>
+<td>Expands it into the same draw buffer and checks the decoded length.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Frame zero carries every band so it can establish the whole picture, including after a loop wraps. The encoder compares whole bands, so even a small pixel change can require sending the band's full rectangle. The active format implements SKIP, RAW and LZ4. The proposed XOR-delta experiment is tracked as VP2. <a href="../../tools/assetpack/asset_encode.c#L90">Encoder</a> · <a href="../../assets/asset_pack.c#L208">Decode function</a> · <a href="../tasks/VP2.md">VP2 proposal</a></p>
+<h2 id="video-choose-where-the-pack-lives" tabindex="-1">Choose where the pack lives</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Source</th>
+<th>What supplies playback bytes</th>
+<th>How it gets there</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>RAM</strong> (<code>ASSET SRC psram</code>)</td>
+<td>The validated pack in PSRAM, the board's external working RAM. The CPU reads it directly.</td>
+<td>HTTP <code>POST /pack</code> or a UART load. A committed retention header allows the firmware to revalidate and reuse the pack after a soft reset. Power loss requires another source or upload.</td>
+</tr>
+<tr>
+<td><strong>Flash</strong> (<code>ASSET SRC flash</code>, shown as <code>src=builtin</code>)</td>
+<td>The CPU reads pack bytes directly from the application image's <code>.asset_flash</code> section in mapped main flash.</td>
+<td>The build embeds the pack selected by <code>ASSET_PACK</code>. Full firmware builds can embed a pack. The 16 MB demo build provides space for the larger demo clip, and the separate OTA Lite build omits asset playback.</td>
+</tr>
+<tr>
+<td><strong>Internal asset store</strong> (<code>src=store</code>)</td>
+<td>A PSRAM copy the firmware loads from a reserved region of main flash at boot when a valid retained RAM pack is absent.</td>
+<td><code>ASSET SAVE</code> stages the current RAM pack for a reset and a boot-time write. The reserved store holds up to 1,310,656 pack bytes and survives a power cycle.</td>
+</tr>
+<tr>
+<td><strong>External SPI NOR</strong> (<code>ASSET SRC xflash</code>)</td>
+<td>The <code>xstream</code> task reads packed frames from the separate chip on SPI0 and fills a PSRAM ring. The video player consumes those frame records in order.</td>
+<td>Firmware with <code>CC35_XFLASH</code> and the external chip can load a pack over UART. The player prefills up to eight 128 KiB slots, waits on an empty ring, and supports silent playback through this route. A clip with an audio partner requires <code>noaudio</code> here.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The demo panel's source selector exposes RAM and the built-in image pack. The external stream changes how the CPU receives the band data. Both the stream and the mapped sources feed the same display path through the internal band buffers. <a href="#panel">Demo panel controls</a> · <a href="../../platform/cc35xx/asset_player.c#L804">Asset source and commands</a> · <a href="../../platform/cc35xx/asset_flash_store.c#L107">Internal store boot copy</a> · <a href="../../platform/cc35xx/asset_xflash.c#L305">External flash producer</a> · <a href="../../firmware/cc35xx/makefile">Build layout and embedding</a></p>
+<h3 id="video-what-the-validation-covers" tabindex="-1">What the validation covers</h3>
+<p>On the mapped path, <code>asset_pack_open</code> checks the header, whole-pack and per-entry CRC32 values, and the structure of the manifest and block tables. It checks canonical offsets, payload lengths and allowed codecs before exposing entries. LZ4 block contents are expanded during playback, and the decoder verifies that each produces the expected number of bytes. CRC32 provides an integrity check for stored or transferred media. Firmware-update authentication follows <a href="#ota">a separate verification path</a>. <a href="../../assets/asset_pack.c#L129">Pack open and decode</a></p>
+<p>External flash uses a committed envelope around the pack. Source selection checks the envelope, header and manifest. The upload's finish path and explicit <code>ASSET VERIFY</code> scan the stored pack for integrity, and the streamer checks individual frame descriptors as it reads them. The distinction keeps opening a large external pack from requiring a full reread. <a href="../../assets/asset_xstore.c#L81">External store opening and verification</a> · <a href="../assets.md#store-layout">Streamed frame checks</a></p>
+<h2 id="video-follow-one-frame-through-the-board" tabindex="-1">Follow one frame through the board</h2>
+<ol>
+<li><strong>Hand over the display.</strong> The asset console handler pauses LVGL, drains its outstanding display work, and lets it release the LCD buffers. The video player claims the shared buffers. On exit it drains its own final transfer and releases the claim. The handler restores the prior LVGL pause state. <a href="../../platform/cc35xx/lvport.c#L345">LVGL handoff</a> · <a href="../../platform/cc35xx/asset_player.c#L397">Asset player</a></li>
+<li><strong>Decode into the free buffer.</strong> The default <code>host8</code> path uses a pair of 16,320-byte buffers in DTCM, the CPU's fast data memory. The CPU copies RAW bands or decompresses LZ4 bands from the selected source. The full product defaults to the project's M33 LZ4 decoder (<code>CC35_LZ4_FAST=2</code>). Compressed-data prefetch is an optional build experiment and defaults to off. <a href="../../platform/cc35xx/asset_player.c#L426">Player buffer selection</a> · <a href="../../firmware/cc35xx/makefile#L242">Build defaults</a> · <a href="../../platform/cc35xx/lcd_buffers.c">LCD buffers</a></li>
+<li><strong>Wait, submit, alternate.</strong> While band N is being sent from one buffer, the CPU can decode band N+1 into the other. It waits for band N to complete before submitting the next band, then switches buffers. The driver can continue its existing panel write window for consecutive bands. A gap in the written rows, such as after a SKIP, calls for a new window when the next changed band arrives. <a href="../../assets/asset_playback.c#L28">Band loop</a> · <a href="../../platform/cc35xx/st7789_math.c#L9">Window continuation rules</a></li>
+<li><strong>Send wire-order bytes unchanged.</strong> The chip's host DMA cannot read PSRAM or flash, and 16-bit SPI DMA from DTCM corrupts alternate words. The player feeds wire-order bytes from DTCM in 8-bit SPI frames, so two successive bytes form each RGB565 pixel on the wire. The <code>host16dmem</code> video experiment uses a byte swap and a separate memory path, with a known first-frame freeze on board #2X. The <code>hdr32</code> setting probes the hardware and plays using the <code>host8</code> path. <a href="../../platform/cc35xx/st7789_math.c#L52">DMA planning</a> · <a href="../chip-limits.md#1-8-bit-spi-dma-from-dtcm-works-16-bit-does-not">DTCM limit</a> · <a href="../benchmark-experiments.md#vp1b-product-default-and-held-frames">Transport experiments</a></li>
+</ol>
+<h2 id="video-work-through-the-frame-budget" tabindex="-1">Work through the frame budget</h2>
+<p>At 30 fps, a frame has about <strong>33.3 ms</strong>. A completely changed frame needs <code>240 × 240 × 2 = 115,200 B</code> on SPI1. At 40 MHz the ideal payload time is <strong>23.04 ms</strong>, before command and transfer overhead. Seven large bands each take roughly 3.26 ms of ideal wire time, and the last takes about 0.19 ms. LZ4 reduces bytes in the pack. SKIP reduces bytes sent to the panel. Alternating buffers overlaps decode with the wire transfer, so a measured wait in the player represents the time still outstanding when it waits. <a href="../benchmarks.md">LCD benchmarks</a> · <a href="../benchmark-experiments.md#vp1-video-pipeline">Video benchmark method</a></p>
+<p>For example, if band 0 changes, band 1 is unchanged, and bands 2–7 change, the player sends rows 0–33, skips rows 34–67, and opens another write window at row 68. The next five bands can continue from that window. Skipping one 34-row band removes 16,320 B from the 115,200 B full-frame payload, leaving 98,880 B and about 19.8 ms of ideal wire time. A compressed band still expands to its full decoded rectangle before it crosses SPI1. <a href="../../platform/cc35xx/asset_player.c#L277">Band coordinates</a> · <a href="../../platform/cc35xx/st7789_math.c#L9">Window planning</a></p>
+<p>On board #2X on 2026-11-28, the benchmark build with the custom decoder ran the real four-bit-preprocessed clip at <strong>30.000 fps with zero late frames</strong> in a 450-frame run without OTA. The LZ4 average for that test was <strong>8.117 ms</strong>, compared with <strong>21.047 ms</strong> for stock LZ4 in the comparison. The result is tied to that pack and build. An older SPI0-streaming test of a different detailed clip reached 24.612 fps at a 30 fps target despite zero empty-ring events. The decoder took 36.9 ms per frame on average in that test, showing how content and decode cost can determine the limit while the flash producer keeps up. <a href="../benchmark-experiments.md#vp1b-board-check-board-2x-2026-11-28-merge-71903af">Custom decoder board check</a> · <a href="../x2-board-results.md#step-4-streaming">External flash board results</a></p>
+</template>
+<template id="article-audio">
+<p><a href="audio-and-frame-pacing.md">Open the original Markdown chapter</a></p>
+<p><a href="#overview">Project map</a> · <a href="#video">Video pipeline</a> · <a href="#metrics">Telemetry and benchmarks</a></p>
+<p>The board exposes two ways to pace the same band-based video. When a clip has an audio track, the A/V player uses the sample position of the I2S output to decide when to show each frame. A silent play sends every frame on a schedule derived from the CPU cycle timer. Both players use the same display buffers and ST7789 driver. <a href="../../platform/cc35xx/asset_player.c#L397">Player dispatch and silent loop</a> · <a href="../../platform/cc35xx/av_player.c#L100">A/V loop</a></p>
+<h2 id="audio-how-the-pack-stores-audio" tabindex="-1">How the pack stores audio</h2>
+<p>A video entry such as <code>v_real</code> can have a separate audio entry named <code>v_real_audio</code> in a version-2 pack. It has the same frame count and frame rate as the video, with one independently decodable audio block per video frame. Every audio block stores signed 16-bit PCM samples or IMA ADPCM, a compressed representation built from a starting predictor and a sequence of small sample changes. The converter can resample the source to 22,050 or 44,100 sample frames per second, choose mono or stereo, and pad or trim it to fit the encoded video. The current audio entry is limited to five seconds and 150 blocks. Looping reuses that short clip. <a href="../audio.md#format-and-conversion">Audio format and converter</a> · <a href="../../assets/asset_audio.c#L33">Audio validation and decode</a></p>
+<p>A <strong>sample frame</strong> contains one sample per channel. For frame index <code>n</code>, the audio block starts at sample frame <code>floor(n × sample_rate × fps_den / fps_num)</code>. Each block runs up to the next computed boundary, which prevents a rounded samples-per-frame value from drifting over time. At 30 fps and 44.1 kHz the spacing is exactly <strong>1,470 sample frames</strong>, or 33⅓ ms. For stereo PCM16 that block has 5,880 B of audio payload. <a href="../../assets/asset_audio.c#L33">Audio position math</a></p>
+<h2 id="audio-what-happens-after-play" tabindex="-1">What happens after Play</h2>
+<ol>
+<li><strong>The console starts the player.</strong> <code>ASSET PLAY v_real 1</code> chooses A/V playback if the selected mapped pack contains the matching track. <code>ASSET PLAY v_real 1 noaudio</code> forces silent playback. A clip with no audio partner also takes the silent path. External-flash streaming has a video-only implementation. <a href="../../platform/cc35xx/asset_player.c#L397">Console play dispatch</a> · <a href="../../platform/cc35xx/asset_xflash.c#L326">External source rules</a></li>
+<li><strong>The audio task primes and fills the ring.</strong> It invokes the player-provided source callback to decode or copy audio into stereo PCM buffers in DMEM, an internal data memory region. Mono produces the same sample on both channels. Each hardware transfer contains 256 stereo sample frames on the default build, so a transfer can span pack block boundaries or cross the end of a loop. The I2S peripheral fetches PCM with its own DMA and sends a serial audio stream to the DAC. The default SDK interrupt callback marks only a safe completed transaction reusable and wakes the audio task. PCM decoding runs in that task's refill callback. <a href="../../platform/cc35xx/audio_i2s.c#L179">Audio refill service</a> · <a href="../../platform/cc35xx/av_player.c#L47">Player's source callback</a> · <a href="../audio.md#i2s-and-scheduling">I2S wiring and clocking</a></li>
+<li><strong>The console task watches audio progress.</strong> The display scheduler takes the last confirmed DMA sample position and estimates progress since that completion, with interpolation capped at one transaction and the result capped at the total audio length. It uses that estimate to choose video frames. The audio completion watchdog and the final drain wait use confirmed progress. <a href="../../platform/cc35xx/audio_i2s.c#L212">Position and progress</a> · <a href="../../platform/cc35xx/av_player.c#L100">A/V loop and drain</a></li>
+</ol>
+<p>Four default 256-frame transfers give <strong>4,096 B</strong> of stereo PCM storage. That is about <strong>23.2 ms at 44.1 kHz</strong> or <strong>46.4 ms at 22.05 kHz</strong> when the ring is full. The service margin at any instant depends on how many transfers remain queued when refilling is delayed. The pack's audio block size follows the video cadence, while the I2S transfer size is fixed by the audio configuration. <a href="../../platform/cc35xx/audio_i2s.h#L4">Ring sizing</a> · <a href="../../platform/cc35xx/audio_i2s.c#L339">Queue refill</a></p>
+<h2 id="audio-how-the-two-schedulers-respond-to-delays" tabindex="-1">How the two schedulers respond to delays</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>With audio</th>
+<th>Silent</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Clock</td>
+<td>Estimated I2S sample position, relative to the start of the current loop.</td>
+<td>Elapsed time from the profiler's cycle counter, compared with cumulative frame deadlines.</td>
+</tr>
+<tr>
+<td>On time</td>
+<td>Waits in 1 ms task delays until the next frame's slot starts, then decodes and sends its changed bands.</td>
+<td>Decodes and sends the frame, then sleeps for most of the remaining time and waits out the tail.</td>
+</tr>
+<tr>
+<td>Falling behind</td>
+<td>Plays the next pending frame when the due index is at most one ahead. If the due index is more than one ahead, jumps to that frame and counts the skipped indices in <code>dropped</code>.</td>
+<td>Sends every frame in order. A frame whose work finishes after its cumulative deadline increments <code>late</code>. The silent path reports zero scheduler drops by design.</td>
+</tr>
+<tr>
+<td>Late definition</td>
+<td>Increments <code>late</code> if the next slot has already started by the time the frame's output completes.</td>
+<td>The completion time has passed the current frame's deadline.</td>
+</tr>
+</tbody>
+</table></div>
+<p>At 30 fps and 44.1 kHz, frame 12 first becomes due at sample position <strong>17,640</strong>, counting from zero. If the next pending frame is 10 at that point, the player skips 10 and 11 and presents 12. If the next pending frame is 11, it still presents 11. An A/V frame that finishes at or after the start of frame 13's slot, at sample position <strong>19,110</strong>, counts as late for frame 12. <a href="../../assets/asset_av.c#L17">Due and late calculations</a> · <a href="../../platform/cc35xx/asset_player.c#L465">Silent deadline loop</a></p>
+<p>The jump has a pixel consequence. Suppose a band changed in frame 11 and is marked SKIP in frame 12. If the board jumped over frame 11, those rows of panel memory could still have frame 9's pixels. On a jump, the A/V player looks backward for the most recent RAW or LZ4 block for each band and sends the recovered picture. During an ordinary sequential play, SKIP leaves the panel's existing rows in place. This check works because every changed band is independently decodable. <a href="../../assets/asset_av.c#L42">Band recovery</a> · <a href="../../platform/cc35xx/av_player.c#L132">A/V band loop</a></p>
+<h2 id="audio-what-happens-at-a-loop-a-stop-or-a-fault" tabindex="-1">What happens at a loop, a stop, or a fault</h2>
+<ul>
+<li><strong>Loop wrap</strong> keeps one I2S session running for all repetitions. The audio source wraps its read position at the clip boundary and can fill a transfer in two pieces when it straddles that boundary. The next video loop's frame zero becomes due when audio reaches that loop's base sample. At the normal end of the last loop, the player waits for the final audio completion before teardown. <a href="../../platform/cc35xx/av_player.c#L47">A/V wrap and tail</a> · <a href="../benchmark-experiments.md#av2-av-loop-gaps-and-the-music-scene">Loop-wrap test and board evidence</a></li>
+<li><strong>Panel Stop</strong> uses <code>POST /asset/stop</code> on builds that expose it. The HTTP handler sets a flag and the player checks it between frames or while waiting for its audio tail. The A/V source ramps its next refill to zero, then fills silence. The player allows already queued audio and the ramp to play before asking I2S to stop. The silent loop exits at its frame boundary. In either case, the video command releases its LCD buffers, and the panel resumes LVGL. <a href="../../platform/cc35xx/asset_service.c#L44">Stop handler</a> · <a href="../../platform/cc35xx/av_player.c#L76">Audio fade and teardown</a> · <a href="#panel">Demo panel</a></li>
+<li><strong>An audio fault</strong> can trigger bounded drain and recovery. Recovery primes from confirmed completion so the audio source can regenerate pending samples. Three failed recovery attempts without a new completion latch a failure and later starts refuse until device reset. The A/V loop also has a completion watchdog so a stuck audio position cannot block the console indefinitely. <a href="../../platform/cc35xx/audio_i2s.c#L339">Driver fault handling</a> · <a href="../../assets/asset_av.c#L3">A/V completion watchdog</a> · <a href="../chip-limits.md#7-i2s-can-remain-wedged-after-wi-fi-join-no-documented-peripheral-reset">I2S chip-limit history</a></li>
+</ul>
+<h2 id="audio-what-verify-and-install-can-do-to-playback" tabindex="-1">What verify and install can do to playback</h2>
+<p>On the full product's default media profile, the <code>audio</code> task runs at FreeRTOS priority 9 and the media/console task at 8. The HTTP client task handling an OTA verify runs at priority 1. The media tasks can preempt the HTTP work when they are runnable. In the 2026-11-28 AV2 board check, the 44.1 kHz stereo clip ran <strong>900 frames over six loops</strong> during a concurrent verify capped at 250 KB/s. It logged <strong>zero late frames, scheduler drops, and underruns</strong>, with a longest frame gap of about <strong>35.0 ms</strong>. This is one measured clip and update configuration. <a href="../../platform/cc35xx/bringup.h#L5">Priority definitions</a> · <a href="../../platform/cc35xx/web.c">HTTP task</a> · <a href="../benchmark-experiments.md#av2-av-loop-gaps-and-the-music-scene">AV2 board check</a></p>
+<p>Install adds slot preparation. On the default <code>CC35_ERASE_AUDIO=0</code> installing build, firmware drains and pauses I2S around the slot erase and reprimes it afterwards. The video can spend the erase holding the last picture because its scheduling clock is paused. The frame's lateness is judged against that same sample clock, and the pause is intentional, so a long still picture can coexist with zero late frames and zero underruns. In the recorded 16 MB product install on firmware 0.5.0.4, the RTC-based frame gap was <strong>17.147 s</strong> and the erase bracket was <strong>17.097 s</strong>. In the comparison runs on 0.5.0.3, preparing the slot before playback moved that hold outside the play. <a href="../../platform/cc35xx/ota/ota_verify.c#L79">Install audio hooks</a> · <a href="../benchmark-experiments.md#install-while-a-video-plays-erase-in-the-video-vs-pre-erased-slot-board-2x-2026-12-04">Install benchmark and GAP1 retest</a> · <a href="#ota">Firmware update lifecycle</a></p>
+<p>The scheduling counter <code>dropped</code> measures how many frame indices the A/V player skipped. The demo panel's live <strong>Dropped</strong> metric follows <code>over50</code>, which counts gaps over 50 ms. Audio offset is the sample-clock estimate at video completion relative to its slot start. Interpreting a held picture takes the RTC gap and, for an install, the erase timing. <a href="#metrics">Telemetry and benchmarks</a></p>
+</template>
+<template id="article-ota">
+<p><a href="wifi-ota-and-flash.md">Open the original Markdown chapter</a></p>
+<p><a href="#overview">Project overview</a> · <a href="#panel">Demo panel</a> · <a href="#metrics">Telemetry and benchmarks</a></p>
+<p>The board uses the same Wi-Fi link to receive playable media and firmware updates. The operation selected by the HTTP route determines what happens to the bytes. An asset upload fills a media buffer, a firmware verify checks a package in RAM, and a firmware install writes an inactive application slot. The two video highlights in the demo panel run the verify path.</p>
+<h2 id="ota-follow-the-bytes-from-the-pc" tabindex="-1">Follow the bytes from the PC</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Where the bytes go</th>
+<th>What success means</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST /pack</code></td>
+<td>The incoming asset pack fills a region of the board's stacked 8 MiB pseudostatic RAM (PSRAM).</td>
+<td>The pack is validated and becomes available for playback. It can survive a supported soft reset while PSRAM stays powered.</td>
+</tr>
+<tr>
+<td><code>ASSET SAVE</code> or <code>POST /save</code></td>
+<td>The board stages a save request, resets, and copies the retained PSRAM pack to the main flash asset store early in boot, before Wi-Fi starts.</td>
+<td>The pack can be restored after a power cycle.</td>
+</tr>
+<tr>
+<td><code>POST /ota/verify</code></td>
+<td>A reusable chunk buffer in internal data memory (DMEM) holds the data while the hardware security module (HSM) processes it.</td>
+<td>The complete SIV container passed its structural and per-chunk authentication checks.</td>
+</tr>
+<tr>
+<td><code>POST /ota/install</code></td>
+<td>The same chunk path feeds authenticated bytes to TI's Platform Security Architecture firmware-update API (PSA FWU), which writes the inactive vendor app slot.</td>
+<td>The image is staged for a requested reboot. Boot and acceptance are later steps.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The PSRAM upload marks its retention header as in progress, validates the received pack, then commits the header. Boot revalidates a retained pack before using it. The persistent asset store has one slot and commits its header last. If an interrupted replacement leaves that store unavailable, boot can still select the built-in pack when no valid retained pack is present. The external SPI0 NOR asset store is an additional media source on its own bus. It is physically separate from the main flash that contains the boot and firmware slots. <a href="../assets.md#p1-retained-pack-offline-implemented-board-confirmation-pending">PSRAM retention</a> · <a href="../assets.md#p2-flash-persistence">Flash asset store</a> · <a href="#video">External NOR playback</a></p>
+<h2 id="ota-the-running-image-determines-what-can-be-updated" tabindex="-1">The running image determines what can be updated</h2>
+<p>The same CC35xx project produces several layouts. A <strong>vendor slot</strong> is space on main flash for one signed application image. An install needs a second slot so the running application remains available while the new one is written and tried. The slot's physical size includes metadata and reservations, so its writable signed-image budget is slightly smaller.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Image and main flash</th>
+<th>Wi-Fi update capability</th>
+<th>App slot arrangement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Full product, 4 MiB IS25WJ032F</td>
+<td>With <code>CC35_SIV_OTA=1</code>, verify only (<code>ota=verify</code>).</td>
+<td>One app slot, 1,814,528 B physical.</td>
+</tr>
+<tr>
+<td>Lite Wi-Fi OTA demo, 4 MiB IS25WJ032F</td>
+<td>With <code>CC35_OTA_LITE=1 CC35_SIV_OTA=1</code>, verify and install. The small status app and resized TI bootloader and wireless-firmware regions make room.</td>
+<td>Two 1,556,480 B slots, 1,552,404 signed bytes each.</td>
+</tr>
+<tr>
+<td>Full product, 16 MiB W25Q12PW</td>
+<td><code>CC35_FLASH_MB=16</code> builds with SIV OTA and install (<code>ota=install</code>). It can run the full media demo and the update lifecycle.</td>
+<td>Two 6,754,304 B slots, 6,750,228 signed bytes each in the documented map.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Ordinary 4 MiB product builds default to SIV OTA off, and <code>CC35_DEMO=1</code> enables SIV OTA by default. The 16 MiB map places the dedicated 1,310,720 B asset store at physical offset <code>0x1b3000</code>, outside both app slots. A built-in clip lives inside its app image and consumes part of that image's budget. The earlier standalone SIV UART demo uses a different flash map and can use larger records than the HTTP path. <a href="../../firmware/cc35xx/makefile">Build flags</a> · <a href="../assets.md#layout-and-capacity">4 MiB product layout</a> · <a href="../memory-map.md#o1b-lite-ota-on-4-mib">Lite layout</a> · <a href="../siv-ota.md#flash-map">16 MiB layout</a> · <a href="../assets.md#16-mb-built-in-clip">Embedded clip</a></p>
+<h2 id="ota-what-a-wi-fi-verify-does" tabindex="-1">What a Wi-Fi verify does</h2>
+<ol>
+<li>The PC sends a SIV2 container. The board's <code>http</code> task reads it over TCP using lwIP. The container starts with a 64 B header and carries ordered, separately sealed chunks with up to 4,096 B of plaintext each. The stream checks the request length, record boundaries and final completion. <a href="../../platform/cc35xx/web.c#L235-L291">HTTP worker</a> · <a href="../../common/ota/siv_ota.c">Stream parser</a></li>
+<li>The HSM supplies the AES operations used to decrypt each record and recompute its authentication tag. The tag binds the plaintext to the container header and to its position in the stream. The receiver can reuse the buffer after each chunk, so the workspace stays bounded as the update gets larger. <a href="../../firmware/siv_demo/core/siv_update.c#L55-L110">Chunk open and validation</a> · <a href="../memory-map.md#o1a-wi-fi-verification">Memory footprint</a></li>
+<li>A successful verify returns a verdict over HTTP and prints an OTA result on UART. Its scope is SIV structure and authentication under the repository's demo key. TI image-signature enforcement and eligibility to boot are separate stages in the firmware update path. <a href="../siv-ota.md#wi-fi-verification-in-the-product-image">Verify contract</a> · <a href="../siv-ota.md#commit-slot-state-and-fuses">Boot and commit</a></li>
+</ol>
+<h3 id="ota-the-receiver-sets-the-pace" tabindex="-1">The receiver sets the pace</h3>
+<p>By default the board caps OTA request-body reads at <strong>250 decimal KB/s</strong>. A request can pass <code>?rate=&lt;KB/s&gt;</code> to override that value, with <code>0</code> selecting uncapped reads. In a capped request, the receive loop earns byte credit from the RTC and waits on FreeRTOS ticks before reading again. TCP supplies backpressure when the board slows its consumption. For a 4.75 MB request, a 250 KB/s cap alone implies roughly 19 seconds of transfer time. Authentication, scheduling, and any flash work affect the observed duration. The board's <code>kb_s</code> divides authenticated plaintext bytes by elapsed time, so even a healthy run can read below the configured cap. <a href="../../platform/cc35xx/ota/ota_verify.c#L180-L210">Rate and receive loop</a> · <a href="../../common/ota/siv_ota.c#L120-L148">Token bucket</a> · <a href="../../platform/cc35xx/ota/ota_verify.c#L307-L326">Result fields</a></p>
+<p>The <code>http</code> worker owns the parsing and HSM path for one request at a time. The <code>http_accept</code> task can reply while the worker is occupied. An installing build serves <code>GET /ota/status</code> from that busy path and rejects competing operations. Product defaults put audio at FreeRTOS priority 9, video and LVGL at 8, and HTTP at 1. This gives media tasks first use of available CPU during verification. The lite build uses its own tested priorities. The V5 soak recorded 246 successful verifies across OTA-only, video, and mixed workloads at capped and uncapped settings. In that video-plus-tone test (T2), the longest frame gap was 39.1 ms and audio reported zero underruns. <a href="../../platform/cc35xx/web.c#L366-L435">HTTP task creation and busy handling</a> · <a href="../../platform/cc35xx/bringup.h#L5-L24">Product priorities</a> · <a href="../benchmark-experiments.md#v5-soak-and-adoption-board-2x-2026-11-27">V5 results</a></p>
+<h2 id="ota-what-changes-when-the-pc-asks-to-install" tabindex="-1">What changes when the PC asks to install</h2>
+<p>Assume slot A is the accepted primary and the board is running it. The installer targets B, the inactive slot. Once B is accepted, a later update targets A.</p>
+<ol>
+<li><strong>Before changing flash</strong>, the install path checks the declared image length and chunk configuration, the writable slot, and version policy. The Wi-Fi installer on the lite and 16 MiB product images requires a strictly newer version with the same major as the running image. It authenticates chunk 0 and validates its TI manifest before preparing the slot. <a href="../../firmware/siv_demo/app/siv_fwu.c#L58-L120">Preflight and manifest validation</a> · <a href="../../firmware/siv_demo/core/siv_update.c#L77-L109">Chunk-to-writer handoff</a></li>
+<li><strong>Prepare and write the inactive slot.</strong> If the slot needs cleaning, <code>psa_fwu_clean()</code> erases it. A <code>READY</code> slot can go straight to <code>psa_fwu_start()</code>. Subsequent chunks are authenticated before being passed to <code>psa_fwu_write()</code>. If a later chunk fails or the connection drops, previous authenticated chunks may already be in B. The failure path attempts to cancel and clean B. <a href="../../firmware/siv_demo/app/siv_fwu.c#L123-L232">Slot preparation and cleanup</a> · <a href="../../firmware/siv_demo/core/siv_update.c#L112-L133">Update finish and abort</a></li>
+<li><strong>Stage, then boot into trial.</strong> After the complete stream is verified and written, <code>psa_fwu_finish()</code> and <code>psa_fwu_install()</code> mark B for the next OTA reboot. The install reply reports <code>staged:true</code>. <code>POST /ota/reboot</code> acknowledges with HTTP 202 before the firmware requests the reset. The new app reports its running slot and trial state via <code>GET /ota/status</code>. <a href="../../firmware/siv_demo/app/siv_fwu.c#L180-L197">Staging code</a> · <a href="../../platform/cc35xx/web.c#L95-L152">Status and reboot routes</a></li>
+<li><strong>Resolve the trial.</strong> Accept requires a running non-primary trial, a healthy previous primary, matching major versions, and no pending reboot. Reject requires a running non-primary trial and no pending reboot. Accept and reject each schedule a change that takes effect on the subsequent OTA reboot. The tested board images use rollback protection disabled in SysConfig and major version 0. That build and boot policy is separate from the checks inside the Accept handler. <a href="../../firmware/siv_demo/app/siv_fwu.c#L244-L355">Trial guards and commands</a> · <a href="../../firmware/cc35xx/spi_screen.syscfg#L112-L115">SysConfig choices</a> · <a href="../software-limitations.md#20-bl2-refuses-vendor-images-with-major-version--0-rollback-off-fuses-0">Major version boot result</a></li>
+</ol>
+<h2 id="ota-why-erasing-a-slot-affects-playback" tabindex="-1">Why erasing a slot affects playback</h2>
+<p>An early design assumed main-flash operations had to run with the radio stopped. The FR1 board experiment ran about 4,800 erase, program, and verify cycles with Wi-Fi up and found zero data errors or disconnects. It did measure interrupt masking throughout each sector erase. The original IS25WJ032F tests measured individual sector stalls as high as 46 ms with LVGL paused. Those timings are specific to that flash and setup. The asset store still uses its boot-time save sequence. <a href="../flash-radio.md#board-results-2026-11-20">FR1 results</a> · <a href="../chip-limits.md#8-flash-writes-work-with-the-radio-up-each-sector-erase-masks-interrupts-for-26-46-ms">Erase constraint</a></p>
+<p>In the default installing image, the writer pauses I2S audio around slot preparation and resumes it for the data writes. During A/V playback, the audio position drives video presentation. When it stops advancing, the panel holds the last frame. Erase duration depends on the size, state, and chip of the destination slot. The incoming file size mostly affects the transfer and write phase. <a href="../../platform/cc35xx/ota/ota_verify.c#L79-L104">Audio pause hooks</a> · <a href="#audio">Audio and frame pacing</a></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Board #2X, 16 MiB W25Q12PW, <code>0.5.0.3</code>, 4.75 MB install capped at 250 KB/s</th>
+<th style="text-align:right">Slot erased during playback</th>
+<th style="text-align:right">Slot prepared before playback</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Still picture during A/V play</td>
+<td style="text-align:right">17.0–17.1 s</td>
+<td style="text-align:right">0 s</td>
+</tr>
+<tr>
+<td>Install duration during the play</td>
+<td style="text-align:right">40.1–42.1 s</td>
+<td style="text-align:right">24.8–33.5 s</td>
+</tr>
+<tr>
+<td>FPS during data writes</td>
+<td style="text-align:right">29.95–29.97</td>
+<td style="text-align:right">29.98–29.99</td>
+</tr>
+<tr>
+<td>Board late / skipped / audio underrun counts in these runs</td>
+<td style="text-align:right">0 / 0 / 0</td>
+<td style="text-align:right">0 / 0 / 0</td>
+</tr>
+</tbody>
+</table></div>
+<p>Each column summarizes three runs of <code>v_real</code> with audio from PSRAM. Preparing the slot still took about 17 s of erase work. The experiment shifted that work before playback, and the demo highlights continue to run verify. GAP1 subsequently measured a 17.147 s frame gap in a repeat on <code>0.5.0.4</code>, even though deadline and underrun counters remained quiet during the paused clock. These runs establish the behavior for PSRAM-sourced A/V. The experiment did not exercise a clip being read from the built-in app flash during the install. <a href="../benchmark-experiments.md#install-while-a-video-plays-erase-in-the-video-vs-pre-erased-slot-board-2x-2026-12-04">Install experiment</a> · <a href="../tasks/GAP1.md">GAP1 measurement</a> · <a href="#metrics">How to read the counters</a></p>
+</template>
+<template id="article-panel">
+<p><a href="demo-panel.md">Open the original Markdown chapter</a></p>
+<p><a href="#overview">Project overview</a> · <a href="#ota">Wi-Fi, OTA and flash</a> · <a href="#metrics">Telemetry and benchmarks</a></p>
+<p>The demo panel is a Python and PySide6 desktop application. It uses the board's UART console for playback and display commands and its HTTP service for transfers and update controls. The CC35xx renders the picture on the physical ST7789. The desktop app shows the status and measurements returned by the board, while the <a href="#display">Windows LVGL simulator</a> runs the shared UI itself. <a href="../../tools/demo_gui.py">Panel launcher</a> · <a href="../../tools/demo_gui/workers.py">Board worker</a></p>
+<h2 id="panel-who-owns-each-connection" tabindex="-1">Who owns each connection</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Part</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Qt window</td>
+<td>Handles clicks, stores the selected source, and shows status, charts, and controls. A click queues an action with the selected source. Worker events reach the window through a queued Qt signal, so widget updates run on the UI thread.</td>
+</tr>
+<tr>
+<td>Board worker</td>
+<td>Owns the serial port, sends console commands, and reads replies and unsolicited <code>SYS t=</code> telemetry from the same byte stream. The protocol parser routes asynchronous rows to their consumers while waiting for a command reply.</td>
+</tr>
+<tr>
+<td>Network worker</td>
+<td>Runs one queued HTTP operation at a time. The board worker can keep reading serial and updating the screen while this worker sends a file or waits for an HTTP reply.</td>
+</tr>
+</tbody>
+</table></div>
+<p><a href="../../tools/demo_gui/window.py#L707-L731">Window and signal</a> · <a href="../../tools/demo_gui/protocol.py#L29-L100">Serial protocol</a> · <a href="../../tools/demo_gui/workers.py#L99-L150">Network queue</a></p>
+<h2 id="panel-from-launch-to-a-ready-panel" tabindex="-1">From launch to a ready panel</h2>
+<ol>
+<li>Start from the repository root with <code>python -B tools/demo_gui.py</code>. <strong>Settings</strong> stores the COM port, baud, credentials file path, clip and pack choices, update list, rate cap, and session output path. The checked-in defaults include COM17, 4,000,000 baud (subject to <code>CC35_BAUD</code> when unspecified), and a 250 KB/s rate cap. An existing settings file or <code>--settings PATH</code> can change those values. <a href="../../tools/demo_gui/settings.py">Setting defaults and validation</a> · <a href="../demo-gui.md#settings">Operating guide</a></li>
+<li>The board worker opens UART and probes the configured baud, with a 115,200 fallback for legacy images. It asks <code>BENCH INFO</code> for the firmware version, build capabilities, and OTA mode. A lite image without that command answers <code>SYS VERSION</code>. The product worker asks for <code>SYS LOG 500 tasks</code> and falls back to the basic stream if the firmware rejects the task stream. <a href="../../tools/serial_config.py#L31-L54">Baud detection</a> · <a href="../../tools/demo_gui/workers.py#L522-L585">Board discovery</a></li>
+<li><code>WIFI STATUS</code> gives the panel the board's address if it is already joined. The worker can join with the saved profile over UART, then use the returned IP for HTTP. It calls <code>GET /ota/status</code> to learn the running slot, trial state, and reboot eligibility on installing images. The header reports serial and Wi-Fi state independently, so a board can be connected while Wi-Fi is offline. <a href="../../tools/demo_gui/workers.py#L456-L521">Link check and OTA discovery</a> · <a href="../demo-gui.md#network-card">Network card</a></li>
+</ol>
+<p><code>BENCH INFO</code> values <code>ota=verify</code> and <code>ota=install</code> are the primary capability signals. For older images the panel infers install support from a running-slot status or a recognized lite SIV build. Trial actions depend on a current status response. Both highlights require the product and Wi-Fi. Plain video can use a clip that is already on the board even when Wi-Fi is offline. <a href="../../tools/demo_gui/window.py#L1221-L1273">Capability fallback and button gating</a> · <a href="#ota/the-running-image-determines-what-can-be-updated">Firmware build variants</a></p>
+<h2 id="panel-what-the-controls-send" tabindex="-1">What the controls send</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Control</th>
+<th>What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>RAM</strong></td>
+<td>Selects the uploaded pack in PSRAM at play time with <code>ASSET SRC psram</code>. <code>ASSET LIST</code> checks the clip and required audio track. When the firmware reports the pack size and there is a local file, the worker also compares byte counts. If the pack or required entries are unavailable, it uploads the configured pack with <code>POST /pack</code> and checks again.</td>
+</tr>
+<tr>
+<td><strong>Flash</strong></td>
+<td>Sends <code>ASSET SRC flash</code> at play time and finds <code>flash_clip</code> with <code>ASSET LIST</code>, where this source is called <code>builtin</code>. An absent clip or required audio track is reported as an error. Choosing Flash leaves the PSRAM upload available for later.</td>
+</tr>
+<tr>
+<td><strong>Video</strong></td>
+<td>Plays one loop with <code>ASSET PLAY &lt;clip&gt; 1</code>. Playback uses the matching audio track if the selected clip has one.</td>
+</tr>
+<tr>
+<td><strong>Video + audio + update</strong></td>
+<td>Plays the selected clip with audio and starts <code>POST /ota/verify</code> once playback is underway.</td>
+</tr>
+<tr>
+<td><strong>Video + update</strong></td>
+<td>Uses <code>ASSET PLAY &lt;clip&gt; &lt;loops&gt; noaudio</code> and the same verify route. If the board rejects the silent option as unsupported or starts A/V anyway, the panel disables this highlight for the current connection.</td>
+</tr>
+<tr>
+<td><strong>Fan screen</strong>, <strong>LVGL demo</strong>, fan presets and slider</td>
+<td><strong>Fan screen</strong> sends <code>LV RESUME</code>, <code>LV SCENE fan</code>, and <code>LV DEMO live</code>. The demo menu sends <code>LV SCENE &lt;name&gt;</code> for a scene advertised by the build. Presets and slider queue the latest duty request, which the board worker sends as <code>FAN &lt;duty&gt;</code> when it is back in its idle command loop.</td>
+</tr>
+<tr>
+<td><strong>Verify</strong>, <strong>Send tampered file</strong>, <strong>Install</strong></td>
+<td>Verify uses the selected file on <code>POST /ota/verify</code>. The negative-test control selects a configured file flagged as tampered and sends it through Verify. A <code>tag</code> result appears as an authentication failure. Install uses <code>POST /ota/install</code> and is available for installing builds with Wi-Fi ready, a suitable file selected, and no trial or pending reboot.</td>
+</tr>
+<tr>
+<td><strong>Reboot</strong>, <strong>Accept</strong>, <strong>Rollback</strong></td>
+<td><strong>Reboot</strong> sends <code>POST /ota/reboot</code> for a staged action. Accept and Rollback send <code>POST /ota/accept</code> or <code>POST /ota/reject</code>, then request the reboot. The worker reconnects over UART and Wi-Fi and reads the running slot to confirm the outcome.</td>
+</tr>
+<tr>
+<td><strong>Reconnect</strong></td>
+<td>Runs the UART Wi-Fi helper with <code>WIFI LEAVE</code> and <code>WIFI JOIN</code>, using the selected saved network profile first.</td>
+</tr>
+</tbody>
+</table></div>
+<p><a href="../../tools/demo_gui/workers.py#L750-L852">Play selection and command dispatch</a> · <a href="../../tools/demo_gui/window.py#L1221-L1376">Controls and click handlers</a> · <a href="../../tools/demo_gui/workers.py#L1142-L1195">Reboot coordinator</a> · <a href="../../tools/wifi.py#L69-L80">Wi-Fi helper</a></p>
+<h2 id="panel-one-highlight-from-click-to-completion" tabindex="-1">One highlight from click to completion</h2>
+<p>Consider <strong>Video + audio + update</strong> with a RAM clip. There are two parallel activities after the clip starts, playback driven over UART and a package verify driven over HTTP.</p>
+<ol>
+<li>The worker uses the <strong>first untampered</strong> entry in the settings update list for both highlights. The update card's current picker selection applies to standalone Verify and Install. The worker estimates the time needed from file size and rate cap, adds headroom, and raises the loop count if needed. For example, a 4.75 MB package at 250 KB/s estimates 19 s of transfer. With a five-second clip, the current formula requests at least seven loops (35 s) to leave time for overlap. The estimate sizes the playback window. The board controls actual throughput. <a href="../../tools/demo_gui/settings.py#L24-L41">Update selection</a> · <a href="../../tools/demo_gui/workers.py#L987-L1024">Overlap and loop sizing</a></li>
+<li>The worker sends <code>SYS RESET</code>, reapplies the live or recording stream period, and sends <code>LV PAUSE</code>. Pausing LVGL drains its display work and releases the shared draw buffers before direct video takes over. A recorded play on firmware advertising <code>trace=1</code> also resets and enables the board trace. The board worker waits for the <code>ASSET PLAY</code> reply while it still reads the stream. <a href="../../tools/demo_gui/workers.py#L1025-L1057">Playback setup</a> · <a href="#display">Display ownership</a></li>
+<li>About one second after the first telemetry sample showing video frames, the board worker queues verify. Progress uses the board-received byte counter when available, with PC-send progress as a fallback. The HTTP reply normally supplies the result. If the connection fails before the response arrives, the worker also checks for the OTA verdict on UART. <a href="../../tools/demo_gui/workers.py#L854-L938">Transfer and progress handling</a> · <a href="../../tools/demo_gui/workers.py#L1005-L1018">Frame-based trigger</a></li>
+<li>When playback returns, the worker sends <code>LV RESUME</code>, collects any recorded trace, and joins the playback and verify results for the summary. It resumes the existing LVGL scene. If playback times out before the console can safely accept another command, the worker retains a pending resume for reconnection. The HTTP verdict and final playback reply can arrive in either order. <a href="../../tools/demo_gui/workers.py#L1057-L1135">Play results and cleanup</a> · <a href="../../tools/demo_gui/workers.py#L561-L576">Reconnect recovery</a></li>
+</ol>
+<h2 id="panel-stop-and-recording-have-separate-controls" tabindex="-1">Stop and recording have separate controls</h2>
+<p><strong>Stop</strong> in the Highlights strip sets a cancellation request. During an update, the worker closes the active transfer socket. During playback it queues <code>POST /asset/stop</code> behind that transfer on the HTTP worker, and retries briefly if the board has yet to enter playback. The firmware checks the stop flag in the playback loop and fades the audio if it is playing. The normal finish path resumes LVGL. If the route is missing or unreachable, the panel reports <strong>Stopping after this loop…</strong> and waits for the running play command to return. <a href="../../tools/demo_gui/workers.py#L314-L352">Stop coordinator</a> · <a href="../../platform/cc35xx/web.c#L295-L303">HTTP stop handler</a> · <a href="../../platform/cc35xx/av_player.c#L265-L283">A/V fade</a></p>
+<p><strong>Record</strong> is a checkable button in the header. Start it before the play to capture the full run. It requests <code>SYS LOG 250 tasks</code> where supported, opens a session directory, and writes <code>journal.jsonl</code> line by line. Stop recording after the play returns to capture the final result and trace. A stop during playback can close the journal before those records arrive. The report worker generates <code>report.html</code> and, when workbook creation succeeds, <code>session.xlsx</code>. <strong>Report</strong> opens the saved HTML, and <strong>Logs</strong> opens the session root. The source of each chart and the differences between processing time, presentation gaps, and true skipped frames are described in the companion. <a href="../demo-gui.md#session-recording">Recording and report guide</a> · <a href="../../tools/demo_gui/recorder.py">Recorder</a> · <a href="#metrics">Telemetry and benchmarks</a></p>
+<h2 id="panel-rehearse-with-the-repository-replay" tabindex="-1">Rehearse with the repository replay</h2>
+<pre><code class="language-powershell">python -B tools/demo_gui.py --replay tests/fixtures/demo_gui/showcase.log
+</code></pre>
+<p>Replay substitutes a synthetic serial port and HTTP adapter inside the ordinary desktop app. Use it to see the highlight sequence, the progress and verdict updates, and the dashboard layout without a connected board. Its timings and counters come from the replay model. For performance numbers use the board experiments, and for reports from captured runs use the committed GUI7 fixtures. <a href="../../tools/demo_gui/replay.py">Replay adapter</a> · <a href="../demo-gui.md#replay">Interactive replay guide</a> · <a href="../tasks/GUI7.md#acceptance-criteria">GUI7 fixture coverage</a></p>
+</template>
+<template id="article-metrics">
+<p><a href="telemetry-and-benchmarks.md">Open the original Markdown chapter</a></p>
+<p>For playback, answer three questions separately. How long did the player spend preparing and sending a frame? How long did the panel hold the previous picture? Did the audio clock make the player skip a source frame? The firmware records a different measurement for each. A smooth-looking average frame rate can coexist with a long hold, so start with frame periods when looking for visible interruptions. <a href="../../platform/cc35xx/sys_stats.c">Firmware statistics</a> · <a href="#audio">Frame scheduling</a></p>
+<h2 id="metrics-from-firmware-events-to-the-report" tabindex="-1">From firmware events to the report</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Source</th>
+<th>What it records</th>
+<th>What it can answer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>UART <code>SYS t=…</code></td>
+<td>A timed snapshot of board counters and status. The panel normally requests 500 ms intervals, or 250 ms while recording. <code>sys_log</code> can emit it while the console task plays the clip.</td>
+<td>How busy was this interval? How many frames completed? Was there a long gap?</td>
+</tr>
+<tr>
+<td>UART <code>SYS TASKNAMES</code> and <code>SYS TASKS</code></td>
+<td>The board's task IDs and names, then per-task run-time deltas for each requested <code>tasks</code> interval.</td>
+<td>Which task used CPU during the sample?</td>
+</tr>
+<tr>
+<td>Final <code>ASSET AV</code> or <code>ASSET PLAY</code> line</td>
+<td>Totals and timing summaries for a play. <code>ASSET AV</code> includes frames skipped by the audio clock and audio underruns.</td>
+<td>How many frames finished late or were skipped? What was the worst completed gap over the whole play?</td>
+</tr>
+<tr>
+<td>HTTP update reply</td>
+<td>Result and wall-clock timing for an OTA verify or install request, including slot preparation and write timings when applicable.</td>
+<td>Did the request authenticate or stage? What portion was spent preparing the slot, receiving, authenticating or writing?</td>
+</tr>
+<tr>
+<td><code>TRACE DUMP</code></td>
+<td>A PSRAM ring of timestamped board events, including frame completions, HTTP reads, verify events, erase boundaries, audio underruns and LCD timeouts.</td>
+<td>Which event lined up with the frame hold, and how long did it last?</td>
+</tr>
+</tbody>
+</table></div>
+<p>The live dashboard calculates most rates from the difference between two snapshots divided by the elapsed board time. For example, 15 video completions over 500 ms give 30 FPS. Board fields such as <code>video_p99_us</code> and <code>min_ring</code> already summarize a window and are read directly. A counter reset starts a fresh interval baseline, and missing samples can make subsequent intervals longer. When the image advertises <code>trace=1</code>, the trace can keep individual events in a 65,536-entry ring and send them in a dump after the play. A long trace can overwrite its oldest events. <a href="../../platform/cc35xx/sys_stats.c">Board snapshots and trace</a> · <a href="../../tools/demo_gui/protocol.py">Delta calculations</a> · <a href="../demo-gui.md#html-report-and-trace">Recording behavior</a></p>
+<h2 id="metrics-what-the-live-readings-mean" tabindex="-1">What the live readings mean</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Live reading</th>
+<th>Source and interpretation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Frame rate</strong></td>
+<td><code>Δvideo_frames / Δtime</code> while the panel is playing, and <code>Δframes / Δtime</code> for LVGL at other times. A zero interval can mean a stable idle UI or a held video. Read it alongside the play state.</td>
+</tr>
+<tr>
+<td><strong>Frame timing p99</strong></td>
+<td><code>video_p99_us</code> estimates the 99th percentile from the board histogram of per-frame work since <code>SYS RESET</code>. Work covers decode and display transfer through the last wait after a frame is chosen. Time spent between frames waiting for the next deadline is outside that histogram. The tile compares the value to a fixed 33.3 ms budget for the 30 FPS demo.</td>
+</tr>
+<tr>
+<td><strong>Late</strong></td>
+<td>Count of frames that crossed a presentation deadline. The audio-backed player checks the I2S sample position, and the silent player uses elapsed CPU time.</td>
+</tr>
+<tr>
+<td><strong>Dropped</strong></td>
+<td>The GUI uses the delta of <code>over50</code> for the live tile and the final play's <code>over50</code> for the highlight summary. Each gap longer than 50 ms counts once. A 51 ms gap and a 17 s gap add the same count.</td>
+</tr>
+<tr>
+<td><strong>Audio</strong></td>
+<td><code>i2s_running</code> gives the running state, <code>underruns</code> counts gaps caused by starvation, and <code>min_ring</code> is the lowest measured fill in blocks. Ring depth comes from <code>BENCH INFO</code>. A healthy ring shows that scheduled data was available to I2S.</td>
+</tr>
+<tr>
+<td><strong>Display link</strong></td>
+<td><code>Δspi_bytes / Δtime</code> gives decimal MB/s of successful pixel DMA payload. <code>Δspi_busy</code> gives the share of the sampling interval occupied by pixel DMA jobs, including a job already in flight at sampling time. The throughput bar's reference is <code>spi_hz / 8</code>, or 5.0 MB/s at 40 MHz. It and the busy percentage answer different questions.</td>
+</tr>
+<tr>
+<td><strong>Board receive rate</strong></td>
+<td><code>Δhttp_bytes / Δtime</code> counts bytes returned to board HTTP handlers by the receive path, including asset pack and OTA body data. The sender's progress can lead board receive progress.</td>
+</tr>
+<tr>
+<td><strong>CPU and fan</strong></td>
+<td>Total CPU is <code>100% − interval idle share</code>. Task shares come from the separate task snapshots. The fan card shows measured RPM and commanded duty with a three-sample median RPM. Its dashed line uses the panel's 4,900 RPM full-duty reference.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The firmware's actual <code>dropped</code> counter counts source frames skipped by the audio-master player as it catches up. The workbook has separate <code>dropped</code> and <code>gaps_over50</code> fields. <code>SYS t=</code> has a shared period counter that can also include consecutive LVGL refreshes. For an isolated play's <code>over50</code>, use the final play line, which is based on a per-play histogram of video periods. <a href="../../platform/cc35xx/sys_stats.c#L145-L180">Board producers</a> · <a href="../../platform/cc35xx/sys_stats.c#L301-L334">Stream period accounting</a> · <a href="../../tools/demo_gui/workers.py#L406-L442">Live aggregation</a> · <a href="../../tools/demo_gui/session.py#L42-L62">Workbook column mapping</a></p>
+<p>Task groups use name prefixes. The HTTP handler that processes the OTA request runs in <code>http</code>, included in <strong>Wi-Fi</strong>. <strong>Update</strong> covers tasks whose names start with <code>siv</code> or <code>ota</code>, so it can stay at zero while the HTTP task authenticates an update. The recorded Wi-Fi-plus-Update CPU metric combines both groups and includes other work by those tasks. <a href="../../tools/demo_gui/protocol.py#L271-L290">Task groups and names</a> · <a href="../../platform/cc35xx/web.c#L411-L430">HTTP task creation</a></p>
+<h2 id="metrics-how-to-measure-a-freeze" tabindex="-1">How to measure a freeze</h2>
+<p>A <strong>frame gap</strong> is the wall time between two recorded frame presentations. For a frame that writes pixels, the board stamps completion after the final LCD wait. If every band is unchanged, the panel keeps the previous pixels and the player assigns a presentation stamp using the scheduled frame start and previous frame latency. This preserves the cadence of intentional identical frames. The board's frame trace uses the same stamp as its gap calculation. <a href="../../platform/cc35xx/av_player.c#L219-L260">AV presentation timestamps</a> · <a href="../../common/sys_metrics.h">Frame stamp helper</a></p>
+<p>During the default full-slot erase, firmware pauses the audio task and the audio-master video waits for its clock to advance. The ST7789 holds the last picture. Playing can resume with zero late frames, skipped frames and audio underruns because the media clock also paused. Look for the long completed gap and the erase interval on the wall clock. <a href="#ota">Install and erase path</a> · <a href="../benchmark-experiments.md#install-while-a-video-plays-erase-in-the-video-vs-pre-erased-slot-board-2x-2026-12-04">Board experiment</a></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Field or event</th>
+<th>How to read it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>video_age_ms</code></td>
+<td>Time since the last video presentation during an active play, sampled when the logger gets CPU. Useful while a hold is in progress. It reads zero outside a play.</td>
+</tr>
+<tr>
+<td><code>vgap_max_us</code></td>
+<td>The largest completed video gap since the prior periodic <code>SYS LOG</code> sample. The periodic read clears the interval maximum. An on-demand <code>SYS STATS</code> read leaves it available.</td>
+</tr>
+<tr>
+<td><code>erase_ms</code></td>
+<td>The board's cumulative time in completed slot-preparation brackets since <code>SYS RESET</code>. The report Timeline shows the interval change in that counter.</td>
+</tr>
+<tr>
+<td><code>gap_us_max</code>, <code>held_ms</code></td>
+<td>The largest video gap in a play, and the sum of full gaps longer than 100 ms. A play with multiple holds can have <code>held_ms</code> larger than its single worst gap.</td>
+</tr>
+<tr>
+<td><code>erase_start</code> and <code>erase_end</code></td>
+<td>Board trace marks for when slot preparation began and ended. The full frame gap can extend a little beyond those marks.</td>
+</tr>
+</tbody>
+</table></div>
+<p>GAP1 switched frame periods to the RTC microsecond clock, which keeps advancing while flash erase masks interrupts. The older play line had reported 1.88 s for a hold that the RTC trace showed lasted about 17 s. The benchmark suspected an undercount from the SysTick fallback. Its board log omits the selected profiling clock, so the cause remains uncertain. Work and decode timings still use the profiling clock. The trace's packed 24-bit value caps at <code>0xFFFFFF</code> (about 16.78 s). The decoder can recover the full period by subtracting the RTC timestamps and marks the row as capped. <a href="../tasks/GAP1.md#deliverables">GAP1 timing changes</a> · <a href="../../tools/bench_trace.py">Trace decoding</a> · <a href="../benchmark-experiments.md#install-while-a-video-plays-erase-in-the-video-vs-pre-erased-slot-board-2x-2026-12-04">GAP1 board result</a></p>
+<h2 id="metrics-where-to-look-in-a-recording" tabindex="-1">Where to look in a recording</h2>
+<ol>
+<li><strong>Open Summary or <code>report.html</code></strong> to find a play's worst frame gap, still-picture time and update result. These combine the final board results with trace or interval data when needed. A single p99 can miss a one-off freeze. Read worst gap and still-picture time alongside it.</li>
+<li><strong>Open Phases</strong> to compare <code>before_transfer</code>, <code>erase</code>, <code>write</code> or verify <code>transfer</code>, and <code>after_transfer</code>. The report uses trace erase markers where available. During a long hold it assigns the gap to the erase if most of the gap elapsed there, even though the next frame completes after the erase.</li>
+<li><strong>Open Frames</strong> for the exact recorded gaps and the phase of each frame. Use <strong>Timeline</strong> for coarser sample data such as <code>video_age_ms</code>, elapsed erase time, FPS, CPU and receive rate. Use <strong>Tasks</strong> for individual CPU shares and <strong>Events</strong> for the action and result fields.</li>
+<li><strong>Open <code>journal.jsonl</code></strong> for the underlying event and telemetry records. For trace-derived rows, board-relative timing is available at microsecond resolution. The report aligns its first traced frame to the host play command, so cross-clock alignment is approximate (about ±0.25 s). Empty cells mean that the session lacked the measurement. Stopping recording during a play can leave the terminal result or trace unavailable.</li>
+</ol>
+<p><a href="../demo-gui.md#session-recording">Workbook and HTML descriptions</a> · <a href="../../tools/demo_gui/analysis.py">Phase and result calculations</a> · <a href="../../tools/demo_gui/report_tables.py">Report column definitions</a></p>
+<h2 id="metrics-what-the-board-runs-established" tabindex="-1">What the board runs established</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Experiment on board #2X</th>
+<th>Measured result</th>
+<th>Scope</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Baseline display and video</strong>, M1, 40 MHz LCD, Wi-Fi unjoined</td>
+<td>Full-screen <code>dtcm8s</code> LVGL measured 38.3 FPS with 89% SPI busy. The partial-update fan sweep measured 56.7 FPS with 16% SPI busy. The older <code>av_motion</code> A/V run averaged 29.7 video FPS with zero late or skipped frames.</td>
+<td>Different workloads use different amounts of the wire and CPU. These are measurements of the M1 firmware and its specific scenes. <a href="../hardware-profile.md#cpu-and-frame-rate">M1 hardware profile</a></td>
+</tr>
+<tr>
+<td><strong>Verify alongside real video</strong>, VP1 A/B/A, real 4-bit clip, T1, 250 KB/s cap</td>
+<td>Peak CPU fell from 99.3–99.6% with stock LZ4 to 77% with the custom decoder. Verify rose from 135–137 to 227 KB/s. Both arms logged zero late frames and 29–30 interval FPS.</td>
+<td>Verify performs authentication with no slot write. This older run also had a known gap artifact from identical source frames, corrected later in VP1b. <a href="../benchmark-experiments.md#vp1-aba-stock-vs-cc35_lz4_fast2-board-2x-2026-11-28">VP1 A/B/A</a> · <a href="../benchmark-experiments.md#vp1b-product-default-and-held-frames">VP1b gap fix</a></td>
+</tr>
+<tr>
+<td><strong>Install during PSRAM A/V with a whole-slot erase</strong>, 16 MB <code>0.5.0.3</code>, 4.75 MB update at 250 KB/s</td>
+<td>Three runs held the picture for 17.0–17.1 s. Total install took 40.1–42.1 s. During writing, playback ran at 29.95–29.97 FPS.</td>
+<td>The 17 s interruption was the erase phase on the tested W25Q12PW. Late, actual skipped frames and underruns were zero. <a href="../benchmark-experiments.md#install-while-a-video-plays-erase-in-the-video-vs-pre-erased-slot-board-2x-2026-12-04">Install experiment</a></td>
+</tr>
+<tr>
+<td><strong>Same install with the slot pre-erased</strong>, 16 MB <code>0.5.0.3</code></td>
+<td>Three runs recorded 0 s of still picture, 29.98–29.99 FPS during writing and 24.8–33.5 s for the install. The erase took about 17 s before the video in this setup.</td>
+<td>Moving slot preparation moved the interruption outside playback. These runs used a PSRAM clip. <a href="../benchmark-experiments.md#install-while-a-video-plays-erase-in-the-video-vs-pre-erased-slot-board-2x-2026-12-04">Pre-erase comparison</a></td>
+</tr>
+<tr>
+<td><strong>Repeat whole-slot hold with GAP1</strong>, 16 MB <code>0.5.0.4</code></td>
+<td><code>gap_us_max=17147314</code>, <code>held_ms=17147</code> and trace erase markers 17,097 ms apart. The RTC timestamps recovered the long frame gap and the interval stream agreed.</td>
+<td>This run validated the timing fix on board. The picture still paused during the erase. <a href="../benchmark-experiments.md#install-while-a-video-plays-erase-in-the-video-vs-pre-erased-slot-board-2x-2026-12-04">GAP1 board result</a></td>
+</tr>
+</tbody>
+</table></div>
+<p>The checked-in <a href="../../tests/fixtures/demo_gui/full1/console.log"><code>full1</code></a> and <a href="../../tests/fixtures/demo_gui/pre1/console.log"><code>pre1</code></a> recording fixtures represent the older install test. They retain the frame trace and HTTP-read boundaries and sample the stream sparsely. They let the reporting code exercise erase and no-erase cases without a live board. <a href="../demo-gui.md#html-report-and-trace">Fixture details</a> · <a href="../../tests/test_demo_gui_report.py">Report tests</a></p>
+<p><a href="#overview">System overview</a> · <a href="#panel">Demo panel controls</a> · <a href="#display">LVGL and display</a></p>
+</template>
+<template id="article-memory">
+<p><a href="memory-layout.md">Open the original Markdown chapter</a></p>
+<p><a href="#overview">Project map</a> · <a href="#display">LVGL and the display</a> · <a href="#video">Video pipeline</a> · <a href="#ota">Wi-Fi, OTA, and flash</a></p>
+<p>The board stores complete asset packs in PSRAM or flash. The CPU reads those source bytes and prepares small buffers in internal RAM for the peripherals. For the display, the complete picture lives in the ST7789's graphics RAM (GRAM). This arrangement lets a 240 × 240 RGB565 picture occupy 115,200 B on the panel while the firmware works with two 16,320 B draw buffers at a time. <a href="../../firmware/cc35xx/cc35xx_freertos.cmd">Linker layout</a> · <a href="../../platform/cc35xx/lcd_buffers.c">LCD buffer definitions</a></p>
+<h2 id="memory-where-the-bytes-live" tabindex="-1">Where the bytes live</h2>
+<p>These are the CPU addresses in the full product linker map. Main flash also has physical offsets used by the bootloader and updater. The optional SPI0 chip and the ST7789 each have their own address space on their respective bus.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Region</th>
+<th>Base or location</th>
+<th>Capacity and role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CRAM</td>
+<td><code>0x00000000</code></td>
+<td>32 KiB of internal code RAM. Holds RAM interrupt vectors and code linked to run from RAM, including SDK routines needed during flash operations.</td>
+</tr>
+<tr>
+<td>DTCM</td>
+<td><code>0x20000000</code></td>
+<td>About 64 KiB of fast internal data memory, running at 160 MHz. Holds the default display buffer pair and other data. Feed those buffers to SPI DMA with 8-bit frames.</td>
+</tr>
+<tr>
+<td>DMEM</td>
+<td><code>0x28000000</code></td>
+<td>512 KiB of internal data RAM, running at 80 MHz. The full product's general <code>DRAM</code> linker section starts at <code>0x28000db0</code> after shared boot areas. Holds the alternate LCD pair, LVGL pool and stack, network state, audio ring, and OTA workspace.</td>
+</tr>
+<tr>
+<td>Stacked PSRAM</td>
+<td><code>0x60000000</code></td>
+<td>8 MiB of working RAM. Holds packed media, a heap on Wi-Fi builds, metrics and optional trace records, and an optional SPI0 streaming ring. CPU access supplies the display and audio preparation paths.</td>
+</tr>
+<tr>
+<td>Main flash</td>
+<td>Mapped app window at <code>0x14000000</code></td>
+<td>4 MiB on the original IS25WJ032F board or 16 MiB on the W25Q12PW build. Holds boot images, the application and its built-in pack, and a dedicated asset store. The 16 MiB layout has two application slots.</td>
+</tr>
+<tr>
+<td>External SPI0 NOR</td>
+<td>Its own flash offsets</td>
+<td>Optional second chip for asset packs. The board reads it with a separate SPI peripheral, then stages packed frames in PSRAM for playback.</td>
+</tr>
+<tr>
+<td>ST7789 GRAM</td>
+<td>Panel column and row addresses over SPI1</td>
+<td>The controller holds the visible picture. The board sends an address window and pixels for each region it updates.</td>
+</tr>
+</tbody>
+</table></div>
+<p><a href="../../firmware/cc35xx/cc35xx_freertos.cmd">Linker regions and sections</a> · <a href="../PLAN.md#pixel-transport-the-question-this-poc-answers">Memory speeds and DMA limits</a> · <a href="../pinout.md">External flash and panel wiring</a></p>
+<h2 id="memory-buffers-and-their-owners" tabindex="-1">Buffers and their owners</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Buffer</th>
+<th>Placement and size</th>
+<th>Who produces and consumes it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>LCD draw pair</td>
+<td>Two 16,320 B bands in <code>.dtcm_dma</code>, with another two in <code>.internalRAM.bss.bands</code> in DMEM. Each pair takes 32,640 B.</td>
+<td>LVGL or direct video owns the pairs at a given time. The CPU renders or decodes one band while SPI1 DMA can read the other. Both pairs are reserved even when a mode uses just one.</td>
+</tr>
+<tr>
+<td>LVGL object pool and task stack</td>
+<td>64 KiB pool plus 12 KiB stack in DMEM.</td>
+<td>LVGL uses its pool for allocations. The <code>lvgl</code> FreeRTOS task uses the stack. Both are separate from the pixel band buffers.</td>
+</tr>
+<tr>
+<td>Default PCM ring</td>
+<td>Four transfers × 256 stereo sample frames × 4 B = 4,096 B in DMEM.</td>
+<td>The audio task copies or decodes PCM into its next free transfer. The I2S peripheral reads queued transfers through its own DMA. A completely full ring covers about 23.2 ms at 44.1 kHz.</td>
+</tr>
+<tr>
+<td>Optional SPI0 stream ring</td>
+<td>Eight 128 KiB slots in PSRAM, 1 MiB total under <code>CC35_XFLASH=1</code>.</td>
+<td>The producer puts packed frame records into slots. The video player consumes them and decodes the bands into the LCD pair.</td>
+</tr>
+<tr>
+<td>HTTP and OTA work buffers</td>
+<td>1,460 B receive buffer plus a reusable 4,096 B SIV chunk buffer and HSM work areas in DMEM.</td>
+<td>lwIP returns received bytes to the HTTP worker. Firmware assembles and authenticates each chunk before discarding it on Verify or forwarding it to the installer.</td>
+</tr>
+<tr>
+<td>Benchmark storage</td>
+<td>Gap histogram in PSRAM, plus 512 KiB for 65,536 trace records when <code>CC35_BENCH_TRACE=1</code>.</td>
+<td>The firmware writes measurements. A trace dump sends the records over the console for the PC report.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The RGB565 band size is <code>240 × 34 × 2 = 16,320 B</code>, under the SDK's 16,383 B DMA job limit. A full-width frame divides into seven of these bands and a last two-row, 960 B band. The default wire-order DTCM path works with 8-bit SPI frames. The native-order DMEM mode can use 16-bit frames. The chip corrupts alternate words when 16-bit SPI DMA reads DTCM. <a href="../firmware.md#transport-contract">Display transport contract</a> · <a href="../../platform/cc35xx/st7789_math.c#L33-L58">DMA placement rules</a> · <a href="../chip-limits.md#1-8-bit-spi-dma-from-dtcm-works-16-bit-does-not">DTCM hardware result</a></p>
+<p>LVGL and direct video share these display buffers. Pausing LVGL drains its active transfer before it releases ownership. The player claims the same pool, waits for DMA before reusing an in-flight buffer, then releases the pool when playback ends. LVGL resumes and repaints the screen. <a href="../../platform/cc35xx/lcd_buffers.c">Buffer ownership</a> · <a href="../../platform/cc35xx/lvport.c#L345-L395">LVGL pause and resume</a> · <a href="../../assets/asset_playback.c">Video band loop</a></p>
+<p><a href="../../config/lv_conf.h">LVGL pool and placement</a> · <a href="../../platform/cc35xx/lvport.c">LVGL stack</a> · <a href="../../platform/cc35xx/audio_i2s.c">PCM buffers</a> · <a href="../../platform/cc35xx/web.c">HTTP receiver</a> · <a href="../../common/ota/siv_ota.h">OTA stream storage</a> · <a href="../../firmware/siv_demo/siv_hsm.c">HSM workspace</a> · <a href="../../platform/cc35xx/sys_stats.c">Trace storage</a></p>
+<h2 id="memory-trace-an-input-to-its-destination" tabindex="-1">Trace an input to its destination</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Source or operation</th>
+<th>Buffer and transfer path</th>
+<th>Where the bytes end up</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Fan UI or LVGL scene</td>
+<td>UI state drives CPU rendering into the selected DTCM or DMEM band pair. The default uses wire-order pixels in DTCM.</td>
+<td>SPI1 DMA sends the dirty rectangle to panel GRAM.</td>
+</tr>
+<tr>
+<td>Uploaded <strong>RAM</strong> clip</td>
+<td><code>POST /pack</code> copies bytes from the HTTP receive buffer into the PSRAM asset region. The CPU decodes a band from the validated pack into DTCM during playback. UART upload can also populate the PSRAM region.</td>
+<td>The pack stays in PSRAM. SPI1 DMA sends decoded pixels from internal RAM to panel GRAM.</td>
+</tr>
+<tr>
+<td>Built-in <strong>Flash</strong> clip</td>
+<td>The CPU reads packed bytes straight from the application's <code>.asset_flash</code> section and decodes each changed band into DTCM.</td>
+<td>The pack stays inside the running image. The LCD DMA still reads DTCM for the default transfer.</td>
+</tr>
+<tr>
+<td>Saved internal asset store</td>
+<td>A boot-time save copies the retained pack into a reserved main-flash region. On a later boot, the store can be loaded into PSRAM when a valid retained PSRAM pack is unavailable.</td>
+<td>Main flash keeps the saved copy across power loss. Playback reads the PSRAM copy.</td>
+</tr>
+<tr>
+<td>Optional SPI0 clip</td>
+<td>SPI0 DMA reads into a 4 KiB DMEM intermediate buffer. The CPU copies those bytes into the PSRAM frame-slot ring. The player decodes bands into DTCM.</td>
+<td>SPI1 DMA sends pixels to GRAM. The packed clip remains on the external chip. This streaming path plays video without audio.</td>
+</tr>
+<tr>
+<td>Audio track</td>
+<td>The CPU reads the paired audio entry from the selected mapped pack and copies PCM or decodes ADPCM into the DMEM ring.</td>
+<td>I2S DMA reads the ring and sends audio samples to the DAC.</td>
+</tr>
+<tr>
+<td>Firmware verify or install</td>
+<td>Wi-Fi data goes through the HTTP receive buffer and is assembled into bounded chunks in the DMEM OTA workspace. The HSM authenticates each chunk.</td>
+<td>Verify reuses the workspace after checking each chunk. Install passes authenticated data to the flash update writer for the inactive app slot.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Notice where the data changes form. A video source holds packed bands. The LCD pair holds RGB565 pixels in transfer order. The audio ring holds playable PCM. Each peripheral reads its own prepared buffer. <a href="#video/choose-where-the-pack-lives">Video sources</a> · <a href="../../platform/cc35xx/xflash.c">SPI0 intermediate buffer</a> · <a href="#audio/what-happens-after-play">Audio path</a> · <a href="#ota/what-a-wi-fi-verify-does">Firmware update path</a></p>
+<h2 id="memory-how-psram-is-divided" tabindex="-1">How PSRAM is divided</h2>
+<p>The boot chain uses the first 4 KiB, starting at <code>0x60000000</code>. The 64 B retention header begins at <code>0x60001000</code> and the packed asset bytes follow at <code>0x60001040</code>. After the pack come the benchmark region, the optional SPI0 ring, and the FreeRTOS heap when Wi-Fi is linked. The linker reserves those areas separately. A retained header and a validation pass let a pack survive a supported soft reset with PSRAM powered. A saved main-flash pack can survive power loss. <a href="../../assets/asset_runtime.h#L5-L39">PSRAM layout and capacity</a> · <a href="../../firmware/cc35xx/cc35xx_freertos.cmd#L178-L197">Linker section order</a> · <a href="../../platform/cc35xx/asset_player.c#L764-L798">Asset restore</a></p>
+<p>For a full build with Wi-Fi, the pack capacity is 8 MiB minus 4 KiB of boot scratch, 64 B of retention header, 320 KiB of heap, and 1,088 B of gap statistics. Enabling the trace reserves another 512 KiB. With Wi-Fi and trace on, the pack limit is <strong>7,531,392 B</strong> with SPI0 streaming off or <strong>6,482,816 B</strong> with it on. These limits apply to entire packs, including their headers and tables. They come from the current capacity formula. <a href="../../assets/asset_runtime.h#L16-L39">Build-dependent reserve calculation</a></p>
+<h2 id="memory-read-the-16-mib-product-map" tabindex="-1">Read the 16 MiB product map</h2>
+<p>The checked-in <code>mb16-demo</code> example uses <code>CC35_DEMO=1 CC35_FLASH_MB=16 VERSION=0.3.0.0</code>. Its link map reports the following allocations. A different clip or build flag can change them. <a href="../memory-map.md#o1c-16-mb-product-install">O1c build results</a></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Internal region</th>
+<th style="text-align:right">Allocated</th>
+<th style="text-align:right">Linker headroom</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CRAM</td>
+<td style="text-align:right">14,612 B</td>
+<td style="text-align:right">18,156 B</td>
+</tr>
+<tr>
+<td>DTCM</td>
+<td style="text-align:right">55,421 B</td>
+<td style="text-align:right">10,114 B</td>
+</tr>
+<tr>
+<td>DMEM general <code>DRAM</code> region</td>
+<td style="text-align:right">500,541 B</td>
+<td style="text-align:right">20,211 B</td>
+</tr>
+</tbody>
+</table></div>
+<p>The signed image was 1,773,696 B against a 6,750,228 B signed-file budget. The <strong>physical</strong> 16 MiB flash map puts the 1,310,720 B asset store at offset <code>0x1b3000</code>, application slot 1 at <code>0x31d000</code>, and application slot 2 at <code>0x98e000</code>. Each physical slot is 6,754,304 B. The application's mapped address is a CPU address and the numbered slot starts are flash-chip offsets. The update writer targets the inactive slot, outside the dedicated asset store. <a href="../siv-ota.md#flash-map">Flash slot map and audit</a></p>
+</template>
+<!-- END COURSE ARTICLES -->
+<script>
+    'use strict';
+    const $ = id => document.getElementById(id);
+    const node = ([title, detail, tone = '']) => `<div class="node ${tone}"><strong>${title}</strong><span>${detail}</span></div>`;
+    const flow = items => `<div class="flow">${items.map(node).join('')}</div>`;
+    const stats = items => `<dl class="stats">${items.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>`;
+    const ticks = items => `<div class="timeline ${items.length === 5 ? 'five' : ''}">${items.map(([title, note, tone = '']) => `<div class="tick ${tone}"><b>${title}</b><small>${note}</small></div>`).join('')}</div>`;
+    const takeaway = text => `<strong>Takeaway</strong><span>${text}</span>`;
+    const explain = (title, text) => `<p><strong>${title}</strong></p><p>${text}</p>`;
+
+    const overviewRoutes = [
+        {nodes: [['Demo panel', 'Operator selects a scene'], ['UART console', 'LV SCENE command', 'hot'], ['LVGL task', 'Renders changed areas'], ['ST7789', 'Pixels arrive over SPI1']],
+            text: ['A command changes the scene.', 'The PC sends the request over UART. The CC35xx runs the scene, draws its pixels, and sends them to the panel.']},
+        {nodes: [['Asset pack', 'PSRAM or built-in flash'], ['CPU decoder', 'Reads packed video bands'], ['DTCM buffers', 'Alternating internal buffers', 'hot'], ['ST7789', '8-bit SPI1 pixel transfers']],
+            text: ['Direct video takes the same display buffers.', 'The player pauses LVGL, reads one band at a time, and sends changed pixels. The controller retains the picture in its own graphics RAM.']},
+        {nodes: [['Demo panel', 'Sends firmware package'], ['HTTP on Wi-Fi', 'Board receives byte stream', 'hot'], ['HSM and CPU', 'Authenticate each chunk'], ['Verify result', 'Board returns a verdict']],
+            text: ['The highlight verifies the package.', 'Authentication shares CPU time with playback. Install is a separate route that prepares and writes an inactive flash slot.']}
+    ];
+
+    const displayModes = [
+        {name: 'RPM label', region: '120 × 48', bytes: '11,520 B', time: '2.30 ms', percent: '10%', description: 'A hypothetical dirty rectangle around the RPM label occupies one buffer. LVGL redraws the objects that overlap it.'},
+        {name: 'Full redraw', region: '240 × 240', bytes: '115,200 B', time: '23.04 ms', percent: '100%', description: 'A full redraw needs seven 34-row bands and a final two-row band. Two draw buffers let rendering overlap the previous transfer.'}
+    ];
+
+    const videoBands = ['LZ4', 'SKIP', 'RAW', 'LZ4', 'SKIP', 'SKIP', 'LZ4', 'RAW'];
+
+    const memoryRegions = [
+        {title: 'CRAM', address: '0x00000000', detail: '32 KiB · RAM vectors and code', used: 14612, free: 18156},
+        {title: 'DTCM', address: '0x20000000', detail: '≈ 64 KiB · default LCD pair', used: 55421, free: 10114},
+        {title: 'DMEM', address: '0x28000000', detail: '512 KiB · LVGL, audio, Wi-Fi and OTA', used: 500541, free: 20211},
+        {title: 'Stacked PSRAM', address: '0x60000000', detail: '8 MiB · packed media, trace, heap and optional SPI0 ring'},
+        {title: 'Main flash', address: '0x14000000 · mapped app window', detail: '4 or 16 MiB · firmware, built-in media and saved packs'},
+        {title: 'ST7789 GRAM', address: 'SPI1 column and row addresses', detail: '115,200 B for the visible 240 × 240 RGB565 picture'}
+    ];
+
+    const memoryPaths = [
+        {label: 'LVGL pixels', nodes: [
+            ['UI objects', 'LVGL pool in DMEM'], ['CPU renderer', 'Draws a dirty rectangle'],
+            ['LCD pair', 'DTCM by default', 'hot'], ['Panel GRAM', 'SPI1 DMA sends pixels']
+        ], sizes: [['LVGL pool', '64 KiB'], ['LVGL task stack', '12 KiB'], ['Each LCD pair', '32,640 B']],
+            text: ['Widget memory and pixel memory serve different jobs.', 'LVGL uses DMEM for its allocations and task stack. The default pixel pair lives in DTCM. The alternate DMEM pixel pair is reserved separately.']},
+        {label: 'RAM clip', nodes: [
+            ['Packed clip', 'PSRAM at 0x60001040'], ['CPU decoder', 'Reads one band at a time'],
+            ['LCD pair', 'DTCM wire-order pixels', 'hot'], ['Panel GRAM', 'SPI1 DMA sends pixels']
+        ], sizes: [['Full band', '16,320 B'], ['SPI frame size', '8 bits']],
+            text: ['PSRAM supplies compressed bytes to the CPU.', 'The LCD DMA reads the decoded DTCM buffer. The pack remains in PSRAM throughout playback.']},
+        {label: 'Built-in flash', nodes: [
+            ['Packed clip', 'Main flash · .asset_flash'], ['CPU decoder', 'Reads the embedded pack in place'],
+            ['LCD pair', 'DTCM wire-order pixels', 'hot'], ['Panel GRAM', 'SPI1 DMA sends pixels']
+        ], sizes: [['Full band', '16,320 B'], ['SPI frame size', '8 bits']],
+            text: ['Changing the clip source preserves the LCD path.', 'The demo panel’s Flash selector uses the application’s built-in pack. The CPU reads the packed data in place and decodes pixels into DTCM.']},
+        {label: 'Saved pack', nodes: [
+            ['Internal asset store', 'Reserved region of main flash'], ['Boot-time copy', 'Firmware loads and validates the pack'],
+            ['PSRAM pack', 'The player reads this copy', 'hot'], ['DTCM → GRAM', 'CPU decodes, then SPI1 DMA sends']
+        ], sizes: [['Store region', '1,310,720 B'], ['Maximum pack', '1,310,656 B']],
+            text: ['Main flash keeps the saved pack across power loss.', 'At boot the board can load the store when there is no valid retained pack already in PSRAM. The player then decodes from PSRAM.']},
+        {label: 'SPI0 clip', nodes: [
+            ['External NOR', 'Separate chip on SPI0'], ['DMEM intermediate', 'SPI0 DMA reads into 4 KiB', 'hot'],
+            ['PSRAM frame ring', 'CPU copies packed frames'], ['DTCM → GRAM', 'CPU decodes, then SPI1 DMA sends']
+        ], sizes: [['Ring', '8 × 128 KiB'], ['PSRAM reserved', '1 MiB']],
+            text: ['The two SPI buses work on different data.', 'SPI0 fetches the packed records. SPI1 sends decoded pixels. The optional ring holds packed frames and reduces the space available for a PSRAM upload.']},
+        {label: 'Audio', nodes: [
+            ['Audio entry', 'PSRAM or built-in flash'], ['Audio task', 'Copies PCM or decodes ADPCM'],
+            ['DMEM PCM ring', 'Four stereo transfers', 'hot'], ['I2S DAC', 'I2S DMA reads queued samples']
+        ], sizes: [['Default transfer', '256 sample frames'], ['PCM ring', '4,096 B']],
+            text: ['The audio task fills a separate DMEM ring.', 'I2S consumes uncompressed stereo samples. The LCD DMA and I2S DMA each read their own buffers.']},
+        {label: 'Asset upload', nodes: [
+            ['PC asset pack', 'HTTP POST /pack over Wi-Fi'], ['DMEM receive buffer', 'lwIP supplies incoming bytes'],
+            ['PSRAM pack', 'HTTP worker appends bytes', 'hot'], ['Validated pack', 'Available for playback']
+        ], sizes: [['Receive buffer', '1,460 B'], ['PSRAM start', '0x60001040']],
+            text: ['Asset upload fills a PSRAM region.', 'The board commits the retention header after a successful upload. A separate save operation can persist the pack to main flash at boot.']},
+        {label: 'Firmware OTA', nodes: [
+            ['PC update file', 'HTTP over Wi-Fi'], ['DMEM receive buffer', 'lwIP supplies incoming bytes'],
+            ['DMEM OTA workspace', 'HSM authenticates assembled chunks', 'hot'], ['Verify or install', 'Reuse buffer or write inactive flash']
+        ], sizes: [['Receive buffer', '1,460 B'], ['Plaintext per chunk', 'Up to 4,096 B']],
+            text: ['One workspace handles the stream.', 'The package can be larger than internal RAM because the OTA handler authenticates it chunk by chunk. Verify checks the stream. Install also writes authenticated bytes to the inactive app slot.']}
+    ];
+
+    function drawMemory(state) {
+        if (state.option > 0) {
+            const path = memoryPaths[state.option - 1];
+            return [flow(path.nodes) + stats(path.sizes), explain(...path.text)];
+        }
+        const cards = memoryRegions.map(({title, address, detail, used, free}) => {
+            const allocation = used ? `<span class="usage">${used.toLocaleString('en-US')} B used · ${free.toLocaleString('en-US')} B free</span>
+                <div class="track" role="img" aria-label="${used.toLocaleString('en-US')} bytes allocated, ${free.toLocaleString('en-US')} bytes free">
+                    <i style="width:${100 * used / (used + free)}%"></i>
+                </div>` : '';
+            return `<div class="node"><strong>${title}</strong><code>${address}</code><span>${detail}</span>${allocation}</div>`;
+        });
+        const visual = `<div class="memory-grid">${cards.join('')}</div>
+            <p class="caption">Internal RAM bars show allocations from the 16 MiB demo link map for version 0.3.0.0. DMEM’s bar covers the general DRAM section after boot reservations.</p>`;
+        return [visual, explain('The complete picture lives in the panel.',
+            'The board works on small buffers while the ST7789 keeps untouched pixels. Select a data path to see which memory the CPU or DMA reads at each step.')];
+    }
+
+    const updates = [
+        {nodes: [['Receive', 'Read one chunk'], ['Authenticate', 'HSM and CPU', 'hot'], ['Repeat', 'Reuse the internal buffer'], ['Return verdict', 'No slot write']],
+            text: ['Verify can overlap playback.', 'The video highlights send this request. A successful verdict says the incoming container passed its checks.']},
+        {nodes: [['Authenticate', 'Check first chunk and manifest'], ['Clean slot', 'Audio clock is paused', 'warm'], ['Write chunks', 'Authenticate before each write'], ['Stage image', 'Trial starts after reboot', 'hot']],
+            text: ['17.0–17.1 s still picture on board #2X.', 'This was measured with audio and a PSRAM clip on the 16 MB product. The pause came from slot preparation. Playback was close to 30 FPS during writes.']},
+        {nodes: [['Ready slot', 'Preparation already complete', 'hot'], ['Authenticate', 'Check first chunk and manifest'], ['Write chunks', 'Audio and video continue'], ['Stage image', 'Trial starts after reboot', 'hot']],
+            text: ['0 s still picture in the pre-erased comparison.', 'The measured runs moved about 17 s of erase work before playback. The subsequent install staged the update while video continued at about 30 FPS during writes.']}
+    ];
+
+    const panelSteps = [
+        ['Select clip', 'UART', 'ASSET SRC psram and ASSET LIST select and check the clip. If the required pack is missing, the network worker uses POST /pack first.'],
+        ['Pause LVGL', 'UART', 'The worker resets counters, reapplies the log period, and sends LV PAUSE. LVGL drains display work and releases the draw buffers.'],
+        ['Play clip', 'UART', 'ASSET PLAY starts video. A clip with a matching audio track uses the audio clock unless the worker requests noaudio.'],
+        ['Verify update', 'HTTP', 'About one second after the first SYS sample showing video frames, the worker queues POST /ota/verify over Wi-Fi. The board continues playback.'],
+        ['Resume LVGL', 'UART', 'When playback returns, the worker sends LV RESUME, collects the trace when recording is enabled, and summarizes the playback and update outcomes.']
+    ];
+
+    const lessons = [
+        {id: 'overview', short: 'System map', title: 'From the PC to the panel',
+            intro: 'Trace the commands, pixels, and update bytes in the CC35xx dryer-fan demo. The board drives a 240 × 240 ST7789 over SPI1, while the Windows simulator runs the shared LVGL UI.',
+            lab: 'Pick a signal path', options: ['UI command', 'Video pixels', 'Wi-Fi verify'],
+            note: 'The simulator runs the UI on your PC. The demo panel operates the physical board.',
+            draw(state) { const route = overviewRoutes[state.option]; return [flow(route.nodes), explain(...route.text)]; }},
+        {id: 'display', short: 'LVGL and display', title: 'Draw only what changed',
+            intro: 'LVGL turns a change in the fan UI into a rectangle of pixels. Compare a small update with a full refresh and see why partial rendering matters on this SPI link.',
+            lab: 'Compare two redraws', options: displayModes.map(mode => mode.name),
+            note: 'Both redraws use RGB565 at two bytes per pixel. At 40 MHz, sending fewer pixels takes less time on the wire.',
+            draw(state) {
+                const mode = displayModes[state.option];
+                const numbers = [['Region', mode.region], ['Pixel payload', mode.bytes], ['Ideal SPI time', mode.time]];
+                const visual = `<div class="split">
+                    <div class="screen" role="img" aria-label="Schematic screen with highlighted redraw region">
+                        <div class="demo-face">1,000</div><div class="dirty ${state.option ? 'full' : ''}"></div>
+                    </div>
+                    <div class="info-stack">
+                        <h3>${mode.name}</h3><p>${mode.description}</p>${stats(numbers)}
+                        <p class="caption">Ideal payload time at 40 MHz, before command, rendering and scheduling costs.</p>
+                    </div>
+                </div>`;
+                return [visual, explain(`${mode.percent} of a full screen's pixels`,
+                    'The ST7789 holds the rest of the picture. The CC35xx sends only the rectangle that LVGL flushes.')];
+            }},
+        {id: 'memory', short: 'Memory layout', title: 'Where the bytes live',
+            intro: 'See how the CC35xx divides memory between storage, CPU work, and peripheral buffers. Follow each source through RAM to the SPI display, I2S audio, or flash updater.',
+            lab: 'Inspect the map or trace a data path', options: ['Region map', ...memoryPaths.map(path => path.label)],
+            note: 'PSRAM and flash hold source data. The LCD DMA reads prepared pixel bands in internal RAM.',
+            draw: drawMemory},
+        {id: 'video', short: 'Video pipeline', title: 'One band at a time',
+            intro: 'A video frame has eight horizontal bands. Step through an example frame to see how SKIP keeps old pixels and two DTCM buffers let decode overlap SPI transfer.',
+            lab: 'Inspect a video band', options: ['Previous band', 'Next band'], scrub: 'Band number',
+            note: 'LZ4 reduces the size of the pack. SKIP reduces the bytes the board sends to the display.',
+            draw(state) {
+                const i = state.step;
+                const codec = videoBands[i];
+                const changed = codec !== 'SKIP';
+                const first = i * 34;
+                const rows = i === 7 ? 2 : 34;
+                const buffer = videoBands.slice(0, i).filter(value => value !== 'SKIP').length % 2;
+                const bands = videoBands.map((kind, index) => {
+                    const classes = ['band', kind !== 'SKIP' && 'changed', index === i && 'active'].filter(Boolean).join(' ');
+                    const label = index < 7 ? `${index + 1} · ${kind}` : '';
+                    return `<div class="${classes}">${label}</div>`;
+                }).join('');
+                const bytes = changed ? 240 * rows * 2 : 0;
+                const transfer = codec === 'LZ4' ? 'Decode' : 'Copy';
+                const description = changed
+                    ? `${transfer} into buffer ${buffer}, then send after the preceding DMA job completes.`
+                    : 'Leave these rows in panel memory and keep the same free buffer for the next changed band.';
+                const numbers = [['SPI payload', `${bytes.toLocaleString('en-US')} B`], ['Ideal wire time', `${(bytes / 5000).toFixed(2)} ms`]];
+                const visual = `<div class="split">
+                    <div class="screen" role="img" aria-label="Eight frame bands, band ${i + 1} selected">
+                        <div class="bands">${bands}</div>
+                    </div>
+                    <div class="info-stack">
+                        <h3>Band ${i + 1} of 8 · ${codec}</h3>
+                        <p>Rows ${first}–${first + rows - 1}. ${description}</p>${stats(numbers)}
+                    </div>
+                </div>`;
+                const result = changed
+                    ? explain(`Buffer ${buffer} supplies the transfer.`, 'The CPU can prepare the following changed band in the other buffer while DMA uses this one.')
+                    : explain('No decode or transfer for this band.', 'The next changed band after a gap needs a fresh display window.');
+                return [visual, result];
+            }},
+        {id: 'audio', short: 'Audio and pacing', title: 'Let the audio clock lead',
+            intro: 'The A/V player checks which video frame is due from the I2S sample position. The silent player uses cumulative CPU-clock deadlines and sends each frame in order.',
+            lab: 'Fall behind by two frames', options: ['With audio', 'Silent'],
+            note: 'A video frame can be late, skipped, or held on screen. These are different events with different counters.',
+            draw(state) {
+                const av = state.option === 0;
+                const frames = [
+                    ['Frame 9', 'Already shown'], ['Frame 10', av ? 'Skipped' : 'Shown late', 'warn'],
+                    ['Frame 11', av ? 'Skipped' : 'Still queued', 'warn'], ['Frame 12', av ? 'Show now' : 'Still queued', av ? 'good' : '']
+                ];
+                const numbers = [
+                    ['Clock', av ? 'I2S sample position' : 'CPU cycle timer'],
+                    av ? ['Audio position at 44.1 kHz', '17,640 sample frames'] : ['Frame 12 deadline', '≈ 433.3 ms'],
+                    ['Skipped here', av ? '2 frames' : '0 frames']
+                ];
+                const visual = `<p class="caption">Illustrative schedule at 30 FPS. At 400 ms into playback, frame 10 is still pending.</p>
+                    ${ticks(frames)}${stats(numbers)}`;
+                const result = av
+                    ? explain('Jump to frame 12.', 'Audio has advanced by more than one frame beyond the next pending frame, so the player skips 10 and 11 and reconstructs any needed SKIP bands from earlier changes.')
+                    : explain('Send frame 10 first.', 'The next pending frame has missed its deadline. Silent playback counts it late and continues sending the remaining frames in order.');
+                return [visual, result];
+            }},
+        {id: 'ota', short: 'Wi-Fi OTA and flash', title: 'Verify, write, or wait',
+            intro: 'An update is received over Wi-Fi in authenticated chunks. The selected operation determines whether the firmware touches flash, and the inactive slot’s state determines whether it needs an erase.',
+            lab: 'Compare update paths', options: ['Verify', 'Install with erase', 'Install into ready slot'],
+            note: 'An install stages an image. Reboot starts a trial, and a later accept or rollback resolves that trial.',
+            draw(state) { const mode = updates[state.option]; return [flow(mode.nodes), explain(...mode.text)]; }},
+        {id: 'panel', short: 'Demo panel', title: 'Follow a highlight click',
+            intro: 'The desktop panel sends commands on UART while its network worker handles HTTP. Walk through Video + audio + update to see which connection carries each step.',
+            lab: 'Step through the highlight', options: ['Previous step', 'Next step'], scrub: 'Highlight step',
+            note: 'The highlight runs firmware verification. Install, reboot, accept, and rollback are separate actions.',
+            draw(state) {
+                const step = panelSteps[state.step];
+                return [ticks(panelSteps.map(([title, channel], index) => [title, channel, index === state.step ? 'good' : ''])), explain(`Step ${state.step + 1} · ${step[0]} · ${step[1]}`, step[2])];
+            }},
+        {id: 'metrics', short: 'Telemetry and benchmarks', title: 'Read a freeze correctly',
+            intro: 'An average frame rate can hide a long pause. Compare measured board runs and see how the frame gap, the erase bracket, and the skipped-frame count tell different stories.',
+            lab: 'Compare recorded board runs', options: ['Verify during A/V', 'Install with erase'],
+            note: 'The live “dropped” label counts gaps above 50 ms. Firmware dropped counts source frames skipped to catch up.',
+            draw(state) {
+                const erase = state.option === 1;
+                const gap = erase ? 17147.314 : 34.982;
+                const eraseMs = erase ? 17097 : 0;
+                const format = value => value.toLocaleString('en-US', {maximumFractionDigits: 3});
+                const eraseLabel = erase ? `${format(eraseMs)} ms` : 'none';
+                const condition = erase
+                    ? 'GAP1 board #2X, 16 MB product, 0.5.0.4, PSRAM A/V.'
+                    : 'AV2 board #2X, 900 frames with a verify cap of 250 KB/s.';
+                const visual = `<div class="measure-chart">
+                    <p>Longest completed frame gap <strong>${format(gap)} ms</strong></p>
+                    <div class="track ${erase ? 'hold' : ''}" role="img" aria-label="Frame gap ${format(gap)} milliseconds on a scale of 18,000 milliseconds">
+                        <i style="width:${gap / 180}%"></i>
+                    </div>
+                    <p>Slot erase bracket <strong>${eraseLabel}</strong></p>
+                    <div class="track hold" role="img" aria-label="Slot erase bracket ${eraseLabel}">
+                        ${erase ? `<i style="width:${eraseMs / 180}%"></i>` : ''}
+                    </div>
+                    <div class="axis" aria-hidden="true"><span>0 s</span><span>6 s</span><span>12 s</span><span>18 s</span></div>
+                    <p class="caption">${condition}</p>
+                </div>${stats([['Gaps over 50 ms', erase ? '1' : '0'], ['Firmware skips', '0'], ['Audio underruns', '0']])}`;
+                const result = erase
+                    ? explain('The picture held while the audio clock was paused.', 'One long gap raised the gap counter by one. The RTC trace recovered its actual duration, and the erase markers identified where it happened.')
+                    : explain('The image stayed within normal playback cadence.', 'The longest gap was about 35 ms in this measured run. Audio underruns and scheduler skips were both zero.');
+                return [visual, result];
+            }}
+    ];
+
+    let current;
+    let state;
+    const limits = {video: videoBands.length, panel: panelSteps.length};
+
+    function updateLab() {
+        const [visual, description] = current.draw(state);
+        $('stage').innerHTML = visual;
+        $('result').innerHTML = description;
+        if (current.scrub) $('scrub-input').value = state.step + 1;
+        [...$('controls').children].forEach((button, index) => {
+            if (current.scrub) {
+                const atEnd = index === 0 ? state.step === 0 : state.step === limits[current.id] - 1;
+                button.setAttribute('aria-disabled', String(atEnd));
+            } else {
+                button.setAttribute('aria-pressed', String(state.option === index));
+            }
+        });
+    }
+
+    function gotoStep(value) {
+        state.step = Math.max(0, Math.min(limits[current.id] - 1, value));
+        updateLab();
+    }
+
+    function renderChapter(lesson, index) {
+        current = lesson;
+        state = {option: 0, step: 0};
+        $('chapter-label').textContent = `Chapter ${index + 1} of ${lessons.length}`;
+        $('lesson-title').textContent = lesson.title;
+        $('intro').textContent = lesson.intro;
+        $('lab-title').textContent = lesson.lab;
+        $('takeaway').innerHTML = takeaway(lesson.note);
+        $('scrub').hidden = !lesson.scrub;
+        if (lesson.scrub) {
+            $('scrub-label').textContent = lesson.scrub;
+            $('scrub-input').max = limits[lesson.id];
+        }
+        document.title = `${lesson.short} · CC35xx Display Lab`;
+        $('chapters').querySelectorAll('a').forEach((link, linkIndex) => {
+            if (linkIndex === index) link.setAttribute('aria-current', 'page');
+            else link.removeAttribute('aria-current');
+        });
+        $('controls').replaceChildren(...lesson.options.map((label, option) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = label;
+            button.addEventListener('click', () => {
+                if (button.getAttribute('aria-disabled') === 'true') return;
+                if (lesson.scrub) gotoStep(state.step + (option ? 1 : -1));
+                else { state.option = option; updateLab(); }
+            });
+            return button;
+        }));
+        $('reading').open = false;
+        const article = $(`article-${lesson.id}`);
+        $('article').replaceChildren(...(article ? [article.content.cloneNode(true)] : []));
+        for (const [id, neighbor] of [['previous', lessons[index - 1]], ['next', lessons[index + 1]]]) {
+            const link = $(id);
+            link.hidden = !neighbor;
+            if (neighbor) {
+                link.href = `#${neighbor.id}`;
+                link.textContent = `${id === 'next' ? 'Next' : 'Previous'} · ${neighbor.short}`;
+            } else {
+                link.removeAttribute('href');
+            }
+        }
+        updateLab();
+    }
+
+    function navigate(focus) {
+        const [id, heading] = location.hash.slice(1).split('/');
+        const index = Math.max(0, lessons.findIndex(lesson => lesson.id === id));
+        if (lessons[index] !== current) renderChapter(lessons[index], index);
+        if (heading) {
+            const target = $(`${lessons[index].id}-${heading}`);
+            if (target) {
+                $('reading').open = true;
+                target.focus({preventScroll: true});
+                target.scrollIntoView();
+                return;
+            }
+        }
+        if (focus) {
+            $('lesson-title').focus({preventScroll: true});
+            window.scrollTo(0, 0);
+        }
+    }
+
+    $('chapters').innerHTML = lessons.map(({id, short}, index) => `<a href="#${id}"><span class="order" aria-hidden="true">${String(index + 1).padStart(2, '0')}</span>${short}</a>`).join('');
+    $('scrub-input').addEventListener('input', event => gotoStep(Number(event.target.value) - 1));
+    document.querySelector('.skip').addEventListener('click', event => {
+        event.preventDefault();
+        $('lesson-title').focus();
+    });
+    window.addEventListener('hashchange', () => navigate(true));
+    navigate(false);
+</script>
+</body>
+</html>
