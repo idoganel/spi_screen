@@ -177,7 +177,7 @@ At 30 fps each frame has 33.3 ms.
 | Clock | Audio samples actually played | CPU cycle timer, counted from the start of the clip |
 | Frame is **late** when | It finishes after the next frame's audio position | It finishes after its own deadline |
 | Falls two or more frames behind | Jumps to the current frame and counts the skipped ones | Never skips. Shows the backlog as fast as it can until it catches up. |
-| Flash erase during the clip | Audio pauses, the picture holds, then both continue where they stopped | The player isn't waiting for audio, so it should keep showing frames between sector erases, more slowly. Not yet measured on the board. |
+| Flash erase during the clip | Audio pauses, the picture holds, then both continue where they stopped | The clip keeps playing, but slower, because the player isn't waiting for audio and runs between sector erases. Seen on the board, [not yet measured](TODO.md). |
 
 Code: [av_player.c](../platform/cc35xx/av_player.c) and [asset_av.c](../assets/asset_av.c) with audio, [asset_player.c](../platform/cc35xx/asset_player.c) without.
 
@@ -201,7 +201,7 @@ The recorded Excel and HTML reports list gaps over 50 ms and frames actually ski
 
 ### Why one figure is not enough
 
-On 2026-12-05 we erased a whole update slot while a clip with audio was playing. The picture stood still for 17 seconds:
+On 2026-12-05 we erased a whole 6.75 MB update slot, the longest case, while a clip with audio was playing. The picture stood still for 17 seconds:
 
 | Figure | Value |
 |---|---:|
@@ -222,7 +222,11 @@ Most figures look perfect, because no frame was slow: the player was waiting for
 
 ## 5. What is pre-erase, and why does the screen keep updating during it?
 
-**Short answer.** Flash must be erased before it can be written, and erasing a whole update slot takes about 17 seconds. Pre-erase does that before the video instead of during it. The feature is ours; the SDK only provides the function that erases the slot. The screen keeps updating because the slot is erased in 1,649 small steps, and the interface gets to run between them.
+**Short answer.** Flash must be erased before it can be written. Pre-erase does that ahead of time instead of in the middle of an update. Most products are not in use all the time, so there are idle moments when the old image can be erased without the user noticing. When an update arrives later, it can be written immediately, even while a video plays.
+
+Erasing takes about 10 ms per 4 KB, so the time depends on how much is erased: about 7.5 s for a 3 MB image. The demo erases the whole 6.75 MB slot, whatever the size of the image, which takes about 17 s.
+
+The feature is ours; the SDK only provides the function that erases the slot. The screen keeps updating because the erase is done in small steps (1,649 for the whole slot), and the interface gets to run between them.
 
 ### What the SDK provides and what we added
 
@@ -238,7 +242,7 @@ In the SDK's normal flow, the erase is part of the update, so it happens at the 
 
 ### How we got there
 
-1. **Keep the audio running through the erase.** In November we tried larger audio buffers, and then an audio interrupt running from internal RAM. In the board tests the sound still broke up. The last version was never tested on the board. The demo image doesn't use any of this ([erase-audio.md](erase-audio.md)).
+1. **Keep the audio running through the erase.** In November we tried larger audio buffers, and then an audio interrupt running from internal RAM. In the board tests the sound still broke up. The last version has not been tested on the board yet ([TODO](TODO.md)). The demo image doesn't use any of this ([erase-audio.md](erase-audio.md)).
 2. **Move the erase.** On 2026-12-04 we showed that with the slot erased beforehand, the install no longer disturbs the video. Pre-erase turns that into a button.
 
 | Install during a clip with audio (three runs each) | Picture stands still | Frame rate while writing |
@@ -250,7 +254,7 @@ The install still writes flash during the video. Those writes are short, 65 ms a
 
 ### Why the screen keeps updating
 
-- **The display holds its own picture.** The panel has its own image memory, so nothing goes blank when the CPU is busy.
+- **The display holds its own picture.** The panel has its own image memory, so nothing goes blank when the CPU is busy. It holds only the current frame; anything that moves still needs the CPU.
 - **The erase is done in small steps.** Each sector takes about 10 ms. During that time interrupts are off and no other task can run. Then interrupts come back on before the next sector.
 - **The interface has priority.** The erase runs in the `http` task at priority 1. LVGL runs at priority 8, so when it has something to draw, it goes first.
 - **LVGL doesn't need the audio.** Pre-erase is available only when no clip is playing, so the screen shows the LVGL interface. A clip with audio is different: it waits for the audio clock, which is paused, so it stands still for the whole erase.
