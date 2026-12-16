@@ -89,6 +89,14 @@ class WindowTest(unittest.TestCase):
                     self.assertEqual(window.version.isVisible(), installs)
                     self.assertFalse(window.engineering.isVisible())
                     self.assertEqual(window.install.isVisible(), installs)
+                    # Pre-erase is for the 16 MB product only; the lite image erases as part of its install.
+                    self.assertEqual(window.pre_erase.isVisible(), mode == 'install')
+                    # The install connections above are a trial, where the inactive slot is the rollback image.
+                    if installs:
+                        self.assertFalse(window.pre_erase.isEnabled())
+                    # Video loop needs a product image and Wi-Fi (Stop travels over Wi-Fi).
+                    self.assertEqual(window.video_loop.isEnabled(), not lite)
+                    self.assertTrue(window.video_loop.isVisible())
                     self.assertEqual(window.thread_view.isVisible(), threads)
                     # The Display link card keeps its place; without counters its values are greyed out.
                     self.assertTrue(window.link_bar.isVisible() and window.display_link.chart.isVisible())
@@ -143,6 +151,51 @@ class WindowTest(unittest.TestCase):
                     # Cards stretch with the window: nothing is left empty below the last card.
                     bottom = window.status.mapTo(window, window.status.rect().bottomLeft()).y()
                     self.assertLess(window.height() - bottom, 30)
+        window.close()
+
+    def test_install_stays_pressable_while_a_loop_plays(self):
+        window = Window(Settings(), DEFAULT_PATH, start=False)
+        window.resize(1536, 864)
+        window.show()
+        ota = dict(running_slot=1, trial=False, accept=False, slots=[dict(slot=1, version='0.8.0.0')])
+        window.receive('connection', dict(board=True, ip='192.0.2.28', product=True, version='0.8.0.0', ota=ota,
+                                          ota_mode='install', flash_mb=16, noaudio=True, demos=()))
+        window.receive('busy', False)
+        window.refresh_controls()
+        self.assertTrue(window.install.isEnabled() and window.video_loop.isEnabled())
+        # A loop is running: the panel is busy, but Install still works.
+        window.busy, window.looping = True, True
+        window.receive('play', (True, None))
+        self.assertTrue(window.install.isEnabled())
+        self.assertFalse(window.video_loop.isEnabled())
+        # An ordinary video (not a loop) keeps Install locked, as before.
+        window.looping = False
+        window.refresh_controls()
+        self.assertFalse(window.install.isEnabled())
+        # Reboot: locked until the install has staged an image, then it works during the loop (ends the video).
+        window.looping = True
+        window.refresh_controls()
+        self.assertFalse(window.reboot.isEnabled())
+        window.receive('connection', dict(board=True, ip='192.0.2.28', product=True, version='0.8.0.0',
+                                          ota=dict(ota, reboot_pending=True), ota_mode='install', flash_mb=16,
+                                          noaudio=True, demos=()))
+        self.assertTrue(window.reboot.isEnabled())
+        window.looping = False
+        window.refresh_controls()
+        self.assertFalse(window.reboot.isEnabled())  # an ordinary video still locks it
+        # Frame timing shows a freeze that the frame-time histogram never sees.
+        base = dict(playing=True, audio=False, p99_us=25700, late=0, dropped=0, underruns=0, min_ring=3, ring=4,
+                    audio_format=None, still_ms=0, worst_gap_ms=0)
+        window.show_play_stats(base)
+        self.assertEqual(window.frame_counts.text(), 'late 0 · dropped 0')
+        window.show_play_stats(dict(base, still_ms=7200, worst_gap_ms=7200))
+        self.assertEqual(window.frame_counts.text(), 'late 0 · dropped 0 · STILL 7.2 s')
+        window.show_play_stats(dict(base, playing=False, worst_gap_ms=7509))
+        self.assertEqual(window.frame_counts.text(), 'late 0 · dropped 0 · longest still 7.5 s')
+        # Once the install is under way it cannot be started twice.
+        window.looping, window.live_busy = True, True
+        window.refresh_controls()
+        self.assertFalse(window.install.isEnabled())
         window.close()
 
     def test_network_card_states_and_values(self):

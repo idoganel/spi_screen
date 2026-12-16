@@ -54,7 +54,9 @@ void siv_ota_begin(siv_ota_stream *stream, uint32_t length);
 
 typedef enum {
     OTA_ROUTE_VERIFY, OTA_ROUTE_INSTALL, OTA_ROUTE_STATUS,
-    OTA_ROUTE_ACCEPT, OTA_ROUTE_REJECT, OTA_ROUTE_REBOOT
+    OTA_ROUTE_ACCEPT, OTA_ROUTE_REJECT, OTA_ROUTE_REBOOT,
+    /* Erase the inactive slot ahead of an install (16 MB product only). */
+    OTA_ROUTE_ERASE
 } siv_ota_route;
 typedef enum {
     OTA_IDLE, OTA_TRANSFER, OTA_STAGED, OTA_PENDING, OTA_TRIAL

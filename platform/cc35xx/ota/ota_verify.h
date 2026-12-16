@@ -23,6 +23,10 @@ void ota_verify_boot(void);
 void ota_verify_progress(ota_lite_progress *progress);
 void ota_verify_status(char out[OTA_STATUS_BYTES]);
 int ota_verify_control(siv_ota_route route, char out[OTA_JSON_BYTES]);
+#if !CC35_OTA_LITE
+/* POST /ota/erase: erase the inactive slot now. 200 with ms_erase, 409 for a guard reason, 500 if the erase failed. */
+int ota_verify_erase(char out[OTA_JSON_BYTES]);
+#endif
 void ota_verify_reboot(void);
 #else
 #define OTA_JSON_BYTES 280u

@@ -11,7 +11,8 @@ const char *siv_ota_route_guard(siv_ota_route route, siv_ota_state state)
         return state == OTA_STAGED || state == OTA_PENDING ? NULL : "no_reboot_pending";
     }
     if (state == OTA_STAGED || state == OTA_PENDING) { return "reboot_pending"; }
-    if (route == OTA_ROUTE_INSTALL && state == OTA_TRIAL) { return "trial"; }
+    /* In a trial the inactive slot holds the image a rollback returns to: never erase it. */
+    if ((route == OTA_ROUTE_INSTALL || route == OTA_ROUTE_ERASE) && state == OTA_TRIAL) { return "trial"; }
     if (route == OTA_ROUTE_ACCEPT || route == OTA_ROUTE_REJECT) {
         return state == OTA_TRIAL ? NULL : "no_trial";
     }

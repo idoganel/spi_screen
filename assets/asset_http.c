@@ -88,6 +88,11 @@ static int asset_http_parse(asset_http_t *r, uint32_t capacity)
     } else if (!query && !strcmp(line, "POST") && !strcmp(target, "/ota/reboot")) {
         r->route = ASSET_HTTP_OTA_REBOOT;
     }
+#if !CC35_OTA_LITE
+    else if (!query && !strcmp(line, "POST") && !strcmp(target, "/ota/erase")) {
+        r->route = ASSET_HTTP_OTA_ERASE;
+    }
+#endif
 #endif
 #endif
     else { return !strcmp(target, "/play") ? 400 : 404; }

@@ -29,8 +29,8 @@ Under the **Highlights** strip the dashboard has two rows of cards:
 Row 1 splits the width roughly 42/24/34 so the Display card can hold its two
 columns; row 2 is 38/24/38.
 
-The Firmware update card is a third of the width: the picker, **Verify** and
-**Install** share the first row, **Send tampered file** and the trial buttons
+The Firmware update card is a third of the width: the picker, **Verify**,
+**Pre-erase** (16 MB product only) and **Install** share the first row, **Send tampered file** and the trial buttons
 (**Reboot**, **Accept**, **Rollback**) the second, then the step strip, the
 progress bar and the verdict. The Fan card shows the RPM beside its caption,
 a small chart, the **Off/Low/Med/High** presets and the slider.
@@ -107,9 +107,11 @@ in Settings, such as `build/mb16/update-0.6.0.0.siv` when running `0.5.0.0`.
 | **Stop** | Cancels the active SIV request and calls `POST /asset/stop` (PS1). The play ends within about a second, the result line says `interrupted=1`, and the panel sends `LV RESUME`. If the route answers 404 (older firmware), the status line says "Stopping after this loop…" and playback finishes at its scheduled end. Works for both highlights and the plain **Video** button |
 | **Fan screen** | `LV RESUME`, `LV SCENE fan`, `LV DEMO live` |
 | **Video** | Selects and checks the source, then sends `SYS RESET`, the current `SYS LOG` mode, `LV PAUSE`, `ASSET PLAY <clip> 1` and `LV RESUME` |
+| **Loop** | As **Video**, but `ASSET PLAY <clip> 1000` (the firmware's maximum) so the clip repeats until **Stop**. It first probes `POST /asset/stop` and refuses to start if the board has no stop route, so a loop that cannot be ended is never begun. Needs Wi-Fi, because Stop travels over it |
 | **LVGL demo** | `LV SCENE <name>`. The list comes from `lvgl_demos=` in `BENCH INFO` |
 | **Off / Low / Med / High** or slider | `FAN <pct>`. Presets are 0/33/66/100. Drag updates go out at most four times a second, with a final value on release |
 | **Verify** / **Send tampered file** | `POST /ota/verify?rate=<cap>` for the selected file or a configured tampered file |
+| **Pre-erase** | `POST /ota/erase`: erases the inactive slot now (about 17 s on the W25Q12PW), so the **Install** that follows starts writing at once ([chip-limits #14](chip-limits.md#14-whole-slot-erase-stops-the-video-for-17-s-o1c)). The picture and audio hold for the erase, exactly as they do inside an install, so run it before the demo. Refused (HTTP 409) during a trial (the inactive slot is the rollback image), with a staged image, or while a transfer or pack upload runs. An already erased slot answers at once |
 | **Install** / **Reboot** | `POST /ota/install?rate=<cap>` stages the image. **Reboot** sends `POST /ota/reboot` to start its trial |
 | **Accept** / **Rollback** | `POST /ota/accept` or `POST /ota/reject`, followed by `POST /ota/reboot`. The panel reconnects over UART, rejoins Wi-Fi if needed and checks the running slot |
 

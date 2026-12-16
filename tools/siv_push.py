@@ -93,7 +93,7 @@ def main(argv=None):
     parser.add_argument('ip', nargs='?')
     parser.add_argument('file', nargs='?', type=Path)
     commands = parser.add_mutually_exclusive_group(required=True)
-    for command in ('verify', 'install', 'status', 'accept', 'reject', 'reboot'):
+    for command in ('verify', 'install', 'status', 'accept', 'reject', 'reboot', 'erase'):
         commands.add_argument(f'--{command}', action='store_const', const=command, dest='command')
     parser.add_argument('--rate', type=int, metavar='KB/S',
                         help='override the board cap (boot default 250 KB/s, 0 = uncapped)')

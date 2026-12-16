@@ -93,6 +93,8 @@ class Replay:
             self.phase, self.pending = self.pending or 'trial', ''
             self.joined = False
             return 202, {'ok': True}
+        if action == 'erase':
+            return 200, {'ok': True, 'erased': True, 'ms_erase': 17000}
         return 200, {'ok': True}
 
     def transfer(self, key, progress, stop):

@@ -183,6 +183,12 @@ PSRAM type is unchanged.
 
 ### What the image does
 
+- `POST /ota/erase` (16 MB product only) erases the inactive slot through the install's own preparation
+  (`siv_fwu_prepare_slot`: cancel a half-written slot, then `psa_fwu_clean`), pausing audio like an install. It
+  replies only when the erase returns, `{"ok":true,"erased":true,"ms_erase":N}`, so the PC waits up to 120 s.
+  The route guard is the install's: `busy` during a transfer, `reboot_pending` with a staged image, `trial` in a trial
+  (the inactive slot is then the rollback image), plus `busy` while a pack upload is pending. The slot ends
+  `READY`, so the next install reports `ms_start=0`. `siv_push.py --erase <ip>` sends it.
 - `POST /ota/verify|install`, `GET /ota/status`, `POST /ota/accept|reject|reboot` and
   `OTA STATUS|ACCEPT|REJECT|REBOOT|RATE` as in the lite image. `siv_push.py` and the panel use the same JSON. Verify
   results also carry `stalls`.

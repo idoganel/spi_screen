@@ -32,6 +32,8 @@ CLIP_LIST = ROOT / 'build/clips/clips.json'
 WIFI_CREDENTIAL_COMMAND = re.compile(r'^\s*WIFI\s+(?:JOIN|SAVE)\b', re.IGNORECASE)
 # The layout is designed for 1280x720 and every size below scales with the window.
 BASE_WIDTH, BASE_HEIGHT, ENGINEERING_HEIGHT = 1280, 720, 190
+# A gap between two frames this long is a visible freeze (the report counts it as still picture too).
+STILL_MS = 100
 INSTALL_STEPS = ('Download', 'Authenticate', 'Write', 'Reboot', 'Trial', 'Accepted')
 VERIFY_STEPS = ('Download', 'Authenticate')
 # Network card: state word and pill colour for each link state the worker reports.
@@ -726,6 +728,8 @@ class Window(QMainWindow):
         self.events.received.connect(self.receive, Qt.ConnectionType.QueuedConnection)
         self.connection = {}
         self.busy = self.closing = self.restarting = False
+        # Loop is running / an install was started during it. Install stays pressable while a loop plays.
+        self.looping = self.live_busy = False
         self.playing = False
         self.spi_errors = self.play_spi_errors = 0
         self.console_lines = deque(maxlen=2000)
@@ -909,10 +913,14 @@ class Window(QMainWindow):
         actions = QHBoxLayout()
         self.fan_screen = button('Fan screen', lambda: self.request('fan_screen'))
         self.video = button('Video', lambda: self.request('video'))
+        # Short label: the Display card is a third of the window wide and the row also holds the demo list.
+        self.video_loop = button('Loop', lambda: self.request('video_loop'), 'compact')
+        self.video_loop.setToolTip('Video loop: play the clip over and over until Stop')
+        self.video_loop.setMinimumWidth(0)  # the theme's button minimum would widen the whole dashboard
         self.demo = ComboBox()
         self.demo.setPlaceholderText('LVGL demo')
         self.demo.activated.connect(lambda index: self.request('scene', self.demo.itemText(index)))
-        for item in (self.fan_screen, self.video, self.demo):
+        for item in (self.fan_screen, self.video, self.video_loop, self.demo):
             actions.addWidget(item)
         actions.addStretch()
         layout.addLayout(actions)
@@ -1041,14 +1049,20 @@ class Window(QMainWindow):
         self.verify = button('Verify', lambda: self.send_update('verify'))
         self.tampered = button('Send tampered file', self.send_tampered)
         self.install = button('Install', lambda: self.send_update('install'), 'primary')
-        self.reboot = button('Reboot', lambda: self.request('reboot'))
+        # Erases the inactive slot now, so the install that follows has no 17 s freeze to sit through.
+        self.pre_erase = button('Pre-erase', lambda: self.request('erase'), 'compact')
+        self.pre_erase.setToolTip('Erase the inactive update slot ahead of an install. The picture holds while it runs '
+                                  '(about 17 s on the 16 MB board); the install then starts writing at once.')
+        self.pre_erase.setMinimumWidth(0)
+        self.reboot = button('Reboot', self.reboot_clicked)
         self.accept = button('Accept', lambda: self.request('accept'))
         self.rollback = button('Rollback', lambda: self.request('rollback'))
         # Two rows: the card is narrow. Choose and send on the first, the trial steps and the tampered file on the second.
         controls = QHBoxLayout()
         controls.setSpacing(8)
         controls.addWidget(self.updates, 1)
-        for item in (self.verify, self.install):
+        # Pre-erase sits between Verify and Install, the order of use. This row has spare width; the trial row below does not.
+        for item in (self.verify, self.pre_erase, self.install):
             controls.addWidget(item)
         layout.addLayout(controls)
         trial = QHBoxLayout()
@@ -1249,6 +1263,8 @@ class Window(QMainWindow):
         self.stop.setEnabled(bool(self.busy and self.stop_requested))
         for item in (self.fan_screen, self.video, self.demo):
             item.setEnabled(bool(product and ready))
+        # Stop reaches the board over Wi-Fi, so a loop that could not be stopped is never offered.
+        self.video_loop.setEnabled(bool(product and ip and ready))
         for item in (*self.presets, self.slider):
             item.setEnabled(bool(product and not self.closing))
         self.demo.setVisible(bool(self.connection.get('demos')))
@@ -1257,9 +1273,15 @@ class Window(QMainWindow):
         self.tampered.setEnabled(bool(ip and ready))
         for item in (self.install, self.reboot, self.accept, self.rollback):
             item.setVisible(capable)
+        # Only the 16 MB product has the erase route; the lite image erases as part of its install.
+        self.pre_erase.setVisible(capable and self.connection.get('flash_mb', 0) >= 16)
         selected = self.settings.updates[self.updates.currentIndex()]
-        self.install.setEnabled(bool(ip and ready and not selected.tampered and not trial and not staged))
-        self.reboot.setEnabled(bool(ip and ready and staged))
+        live = self.looping and self.playing and not self.live_busy and not self.closing
+        self.install.setEnabled(bool(ip and (ready or live) and not selected.tampered and not trial and not staged))
+        # In a trial the inactive slot is the rollback image, and a staged image is waiting for its reboot.
+        self.pre_erase.setEnabled(bool(ip and ready and not trial and not staged))
+        # `staged` only turns true once the install has finished, so during a loop Reboot ends the video and reboots.
+        self.reboot.setEnabled(bool(ip and (ready or (self.looping and self.playing)) and staged))
         self.accept.setEnabled(bool(ip and ready and trial and ota.get('accept') and not staged))
         self.rollback.setEnabled(bool(ip and ready and trial and not staged))
         self.settings_button.setEnabled(ready)
@@ -1344,9 +1366,10 @@ class Window(QMainWindow):
     def request(self, action, value=None):
         if self.worker and not self.busy:
             self.busy = True
-            self.stop_requested = action in ('highlight', 'video', 'verify', 'install')
+            self.looping = action == 'video_loop'
+            self.stop_requested = action in ('highlight', 'video', 'video_loop', 'verify', 'install')
             self.record_blocked = self.stop_requested
-            if action in ('highlight', 'video'):
+            if action in ('highlight', 'video', 'video_loop'):
                 self.summary.clear()
                 self.status.setText('Preparing the clip…')
             self.refresh_controls()
@@ -1365,8 +1388,29 @@ class Window(QMainWindow):
         self.request('reconnect', ssid)
         self.status.setText('Reconnecting Wi-Fi…')
 
+    def reboot_clicked(self):
+        if self.looping and self.playing and self.worker:
+            self.worker.stop_transfer()
+            self.stop_requested = False
+            self.status.setText('Stopping the video, then rebooting…')
+            self.busy = True
+            self.worker.submit('reboot')
+            self.refresh_controls()
+        else:
+            self.request('reboot')
+
     def send_update(self, action):
-        self.request(action, self.settings.updates[self.updates.currentIndex()])
+        update = self.settings.updates[self.updates.currentIndex()]
+        if action == 'install' and self.looping and self.playing and self.worker:
+            # The worker is inside the play and does not read its queue: hand the install to it directly.
+            if not self.live_busy and self.worker.request_live_install(update):
+                self.live_busy = True
+                self.status.setText('Installing while the video loops…')
+                self.refresh_controls()
+            else:
+                self.status.setText('The video is still starting. Try Install again in a moment.')
+            return
+        self.request(action, update)
 
     def send_tampered(self):
         index = self.updates.currentIndex()
@@ -1567,6 +1611,7 @@ class Window(QMainWindow):
             self.busy = value
             if not self.busy:
                 self.record_blocked = False
+                self.looping = self.live_busy = False
             self.refresh_controls()
         elif event == 'status':
             if self.record_pending != 'build' and not self.saved_notice_timer.isActive():
@@ -1604,6 +1649,13 @@ class Window(QMainWindow):
             self.progress.setToolTip('')
             self.update_facts.hide()
             self.set_message('Starting installation…' if value else 'Starting verification…')
+        elif event == 'erase':
+            state, text = value
+            self.update_message.setToolTip('')
+            self.update_facts.hide()
+            if state == 'start':
+                self.progress.setValue(0)
+            self.set_message(text, failed=state == 'failed', ok=state == 'done')
         elif event == 'progress':
             self.light(1 if value.sent == value.total else 0)
             self.show_upload(value)
@@ -1624,9 +1676,11 @@ class Window(QMainWindow):
         elif event == 'result':
             self.show_result(value)
         elif event == 'reboot':
-            self.light(5 if value == 'Accepted' else 4 if value.startswith('Trial') else 3,
+            # A finished rollback leaves no update in flight, so the stepper returns to its start.
+            rolled_back = value.startswith('Rolled back')
+            self.light(-1 if rolled_back else 5 if value == 'Accepted' else 4 if value.startswith('Trial') else 3,
                        complete=value == 'Accepted')
-            self.set_message(value, ok=value == 'Accepted')
+            self.set_message(value, ok=value == 'Accepted' or rolled_back)
 
     def show_update_facts(self, facts):
         """The result line under the verdict. A fact never splits across lines: spaces inside one are
@@ -1730,8 +1784,15 @@ class Window(QMainWindow):
         p99 = stats['p99_us']
         self.show_p99(p99)
         late, dropped = stats['late'], stats['dropped']
-        self.frame_counts.setText(f'late {late} · dropped {dropped}')
-        self.frame_counts.setStyleSheet(f'color: {AMBER};' if late or dropped else '')
+        still, worst = stats.get('still_ms', 0), stats.get('worst_gap_ms', 0)
+        text = f'late {late} · dropped {dropped}'
+        # A picture that stands still (a slot erase, a stalled decoder) shows in no frame-time figure.
+        if still >= STILL_MS:
+            text += f' · STILL {still / 1000:.1f} s'
+        elif worst >= STILL_MS:
+            text += f' · longest still {worst / 1000:.1f} s'
+        self.frame_counts.setText(text)
+        self.frame_counts.setStyleSheet(f'color: {AMBER};' if late or dropped or worst >= STILL_MS else '')
         fmt = stats['audio_format']
         if fmt:
             hz, channels = fmt

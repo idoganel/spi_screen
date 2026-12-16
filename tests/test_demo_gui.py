@@ -575,6 +575,84 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(commands.count('HTTP stop'), 1)
         self.assertIn('LV RESUME', commands[commands.index('HTTP stop'):])
 
+    def test_video_loop_plays_the_maximum_loops_and_stop_ends_it(self):
+        # The board has no "until stopped" play: 1000 loops is its maximum, and Stop is the way out.
+        self.replay.script['ASSET PLAY v_real 1000'] = self.replay.script['ASSET PLAY v_real 6']
+        self.start()
+        self.worker.submit('video_loop')
+        self.until('play', lambda value: value == (True, None))
+        self.worker.stop_transfer()
+        self.until('status', lambda status: status == 'Video stopped.')
+        commands = self.replay.commands
+        self.assertIn('ASSET PLAY v_real 1000', commands)
+        # The stop route is probed before the play, then used to end it.
+        self.assertLess(commands.index('HTTP stop'), commands.index('ASSET PLAY v_real 1000'))
+        self.assertGreaterEqual(commands.count('HTTP stop'), 2)
+        self.assertIn('LV RESUME', commands[commands.index('ASSET PLAY v_real 1000'):])
+
+    def test_install_during_a_looping_video(self):
+        # Install must be pressable while Loop plays: the worker is inside the play, so it takes the request on a tick.
+        self.replay.bench = 'install'
+        self.replay.script['ASSET PLAY v_real 1000'] = self.replay.script['ASSET PLAY v_real 6']
+        self.start()
+        self.assertFalse(self.worker.request_live_install(Settings().highlight_update))  # nothing playing yet
+        self.worker.submit('video_loop')
+        self.until('play', lambda value: value == (True, None))
+        self.assertTrue(self.worker.request_live_install(Settings().highlight_update))
+        self.assertFalse(self.worker.request_live_install(Settings().highlight_update))  # one at a time
+        self.until('update_start', lambda install: install is True)
+        self.assertTrue(self.until('result')['ok'])
+        self.worker.stop_transfer()
+        self.until('status', lambda status: status == 'Video stopped.')
+        self.until('busy', lambda value: not value)
+        commands = self.replay.commands
+        play = commands.index('ASSET PLAY v_real 1000')
+        self.assertIn('HTTP install', commands[play:])
+        self.assertLess(commands.index('HTTP install'), commands.index('LV RESUME', play))
+
+    def test_slot_status_is_read_when_the_install_finishes_not_when_the_loop_ends(self):
+        # Reboot unlocks from the slot status, so it must be refreshed during the play, not after it.
+        self.replay.bench = 'install'
+        self.replay.script['ASSET PLAY v_real 1000'] = self.replay.script['ASSET PLAY v_real 6']
+        self.start()
+        self.worker.submit('video_loop')
+        self.until('play', lambda value: value == (True, None))
+        self.assertTrue(self.worker.request_live_install(Settings().highlight_update))
+        self.until('result')
+        self.until('connection', lambda data: data['ota'].get('state') == 'staged')
+        # The loop is still playing when the staged state arrives.
+        self.assertTrue(self.worker.play_active)
+        self.worker.stop_transfer()
+        self.until('busy', lambda value: not value)
+
+    def test_video_loop_is_refused_when_the_board_cannot_stop_it(self):
+        self.replay.stop_supported = False
+        self.start()
+        self.worker.submit('video_loop')
+        self.until('status', lambda status: status.startswith('This firmware cannot stop a looping video'))
+        self.assertFalse([command for command in self.replay.commands if command.startswith('ASSET PLAY')])
+
+    def test_pre_erase_asks_the_board_and_reports_the_time(self):
+        self.replay.bench = 'install'
+        self.start()
+        self.worker.submit('erase')
+        self.assertEqual(self.until('erase', lambda value: value[0] == 'start')[0], 'start')
+        state, text = self.until('erase', lambda value: value[0] == 'done')
+        self.assertEqual(text, 'Slot erased in 17.0 s. Install will start writing at once.')
+        commands = self.replay.commands
+        self.assertEqual(commands.count('HTTP erase'), 1)
+        # Status is read again afterwards so the slot states on the panel are current.
+        self.assertEqual(commands[-1], 'HTTP status')
+
+    def test_pre_erase_refusal_is_reported(self):
+        self.replay.bench = 'install'
+        self.replay.control = lambda ip, action: (409, {'ok': False, 'reason': 'trial'}) if action == 'erase' \
+            else Replay.control(self.replay, ip, action)
+        self.start()
+        self.worker.submit('erase')
+        self.assertEqual(self.until('erase', lambda value: value[0] == 'failed')[1], 'Erase refused (trial).')
+        self.until('status', lambda status: status == 'Erase refused (trial).')
+
     def test_stop_without_the_route_waits_for_the_play(self):
         self.replay.stop_supported = False
         self.start()

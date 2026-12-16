@@ -103,6 +103,12 @@ static void web_ota_control(int socket, const asset_http_t *request, char respon
         web_reply(socket, 200, response);
         return;
     }
+    if (request->route == ASSET_HTTP_OTA_ERASE) {
+        /* Replies only after the erase returns: the PC's request waits (120 s timeout in siv_push.py). */
+        int code = ota_verify_erase(response);
+        web_reply(socket, code, response);
+        return;
+    }
     siv_ota_route route = request->route == ASSET_HTTP_OTA_ACCEPT ? OTA_ROUTE_ACCEPT :
                           request->route == ASSET_HTTP_OTA_REJECT ? OTA_ROUTE_REJECT : OTA_ROUTE_REBOOT;
     int code = ota_verify_control(route, response);
@@ -284,7 +290,8 @@ static void web_client(int socket)
             }
 #if CC35_OTA_INSTALL
             if (request.route == ASSET_HTTP_OTA_STATUS || request.route == ASSET_HTTP_OTA_ACCEPT ||
-                request.route == ASSET_HTTP_OTA_REJECT || request.route == ASSET_HTTP_OTA_REBOOT) {
+                request.route == ASSET_HTTP_OTA_REJECT || request.route == ASSET_HTTP_OTA_REBOOT ||
+                request.route == ASSET_HTTP_OTA_ERASE) {
                 if (consumed != (size_t)count) { web_error(socket, 400, "unexpected body"); return; }
                 web_ota_control(socket, &request, web_response);
                 return;

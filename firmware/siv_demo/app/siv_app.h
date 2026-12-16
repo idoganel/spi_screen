@@ -42,6 +42,10 @@ void siv_app_slots(siv_fwu_status *status);
 void siv_app_destination(siv_fwu_target *target, const siv_fwu_status *status);
 int siv_app_flash_pause(void);
 void siv_app_flash_resume(void);
+#if !CC35_OTA_LITE
+/* NULL on success (slot READY), else a short reason. Fills target->start_us with the erase time. */
+const char *siv_app_erase_inactive(siv_fwu_target *target);
+#endif
 #endif
 
 uint32_t siv_app_time_us(void);

@@ -398,6 +398,18 @@ static void test_http(void)
 #ifdef CC35_OTA_SLOT_KB
     /* O1c, 16 MB product build: the HTTP limits follow the generated vendor slot, and the product's
      * own routes are still parsed next to the OTA ones. */
+    /* Pre-erase: same exclusions as install (never during a transfer, a staged/pending reboot or a trial,
+     * where the inactive slot holds the rollback image), and no query string or body. */
+    r = test_request("POST /ota/erase HTTP/1.1\r\n\r\n");
+    CHECK(r.ready && r.route == ASSET_HTTP_OTA_ERASE);
+    static const char *const erase_reason[5] = {NULL, "busy", "reboot_pending", "reboot_pending", "trial"};
+    for (unsigned state = OTA_IDLE; state <= OTA_TRIAL; ++state) {
+        const char *actual = siv_ota_route_guard(OTA_ROUTE_ERASE, (siv_ota_state)state);
+        CHECK(erase_reason[state] ? actual && !strcmp(erase_reason[state], actual) : !actual);
+    }
+    CHECK(test_request("GET /ota/erase HTTP/1.1\r\n\r\n").error == 404);
+    CHECK(test_request("POST /ota/erase?rate=1 HTTP/1.1\r\n\r\n").error == 404);
+    CHECK(test_request("POST /ota/erase HTTP/1.1\r\nContent-Length: 1\r\n\r\n").error == 400);
     CHECK(SIV_OTA_INSTALL_IMAGE_MAX == CC35_OTA_SLOT_KB * 1024u + 8192u - 4096u + 20u);
     CHECK(SIV_OTA_IMAGE_MAX == SIV_OTA_INSTALL_IMAGE_MAX);
     CHECK(SIV_OTA_INSTALL_IMAGE_MAX > 6u * 1024u * 1024u && SIV_OTA_INSTALL_IMAGE_MAX <= 8u * 1024u * 1024u);

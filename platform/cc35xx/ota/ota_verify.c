@@ -428,6 +428,44 @@ int ota_verify_control(siv_ota_route route, char out[OTA_JSON_BYTES])
     return 200;
 }
 
+#if !CC35_OTA_LITE
+int ota_verify_erase(char out[OTA_JSON_BYTES])
+{
+    siv_fwu_status slots;
+    taskENTER_CRITICAL();
+    const char *reason = siv_ota_route_guard(OTA_ROUTE_ERASE, ota_verify_mode());
+    slots = ota_verify_state.slots;
+    if (!reason && !slots.running) { reason = "slot_query"; }
+    /* The pack writer is a second flash/PSRAM client, as for install: never run both. */
+    if (!reason && asset_service_upload_pending()) { reason = "busy"; }
+    if (!reason) { ota_verify_state.control_busy = 1; }
+    taskEXIT_CRITICAL();
+    if (reason) {
+        ota_verify_reject(out, reason, NULL);
+        return 409;
+    }
+    siv_fwu_target target = {0};
+    siv_app_destination(&target, &slots);
+    /* Pauses audio and masks interrupts per sector, so the picture holds for the erase (chip-limits #14). */
+    reason = siv_app_erase_inactive(&target);
+    siv_app_slots(&slots);
+    taskENTER_CRITICAL();
+    ota_verify_state.slots = slots;
+    ota_verify_state.progress = (ota_lite_progress){.phase = reason ? "failed" : "erased", .reason = reason};
+    ota_verify_state.control_busy = 0;
+    taskEXIT_CRITICAL();
+    if (reason) {
+        ota_verify_reject(out, reason, NULL);
+        return 500;
+    }
+    snprintf(out, OTA_JSON_BYTES, "{\"ok\":true,\"erased\":true,\"ms_erase\":%" PRIu32 "}", target.start_us / 1000u);
+    char line[OTA_JSON_BYTES + 24];
+    snprintf(line, sizeof(line), "OTA DATA erase %s\r\n", out);
+    cc35_console_write(line);
+    return 200;
+}
+#endif
+
 void ota_verify_reboot(void)
 {
     /* Allow the queued HTTP response and FIN, or UART response, to leave. */

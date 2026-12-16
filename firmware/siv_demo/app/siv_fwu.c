@@ -235,6 +235,22 @@ static int siv_fwu_clean(void *state)
     return rc != PSA_SUCCESS;
 }
 
+#if CC35_OTA_INSTALL && !CC35_OTA_LITE
+/* Pre-erase (16 MB product): the install's own slot preparation, run ahead of time so the install that
+ * follows starts writing with ms_start=0. A slot that is already READY costs nothing. The erase pauses
+ * audio exactly like an install does (O1b2); only the caller decides when the picture may freeze. */
+const char *siv_app_erase_inactive(siv_fwu_target *target)
+{
+    if (siv_app_flash_pause()) { return "audio"; }
+    uint32_t begin = siv_app_time_us();
+    psa_status_t rc = siv_fwu_prepare_slot(target->inactive);
+    target->start_us = siv_app_time_us() - begin;
+    target->flash_us += target->start_us;
+    siv_app_flash_resume();
+    return rc == PSA_SUCCESS ? NULL : "erase";
+}
+#endif
+
 siv_fwu siv_app_updater(siv_fwu_target *target)
 {
     return (siv_fwu){target, TI_FWU_MANIFEST_SIZE, siv_fwu_preflight, siv_fwu_validate,

@@ -42,6 +42,10 @@ LOG_MS, RECORD_LOG_MS = 500, 250
 PANEL_VERSION = 'GUI7'
 # POST /asset/stop is dropped if the board has not started the play yet, so ask again for a while.
 STOP_TRIES, STOP_RETRY_SECONDS = 12, 0.25
+# Video loop: ASSET PLAY accepts up to 1000 loops, which is the nearest the board has to "until stopped".
+LOOP_FOREVER = 1000
+# The whole-slot erase measured 17 s on the W25Q12PW (chip-limits #14); leave room for a slower part.
+ERASE_SECONDS = 120
 
 
 def update_facts(result, size, elapsed, cpu, drops, install):
@@ -101,6 +105,8 @@ class Http:
     def control(self, ip, action):
         if action == 'status':
             return siv_push.control(ip, action, timeout=5)
+        if action == 'erase':
+            return siv_push.control(ip, action, timeout=ERASE_SECONDS)
         return siv_push.control(ip, action)
 
     def pack(self, ip, path, progress):
@@ -192,6 +198,11 @@ class BoardWorker(Thread):
         self.record_stop_requested = Event()
         self.stop_requested = Event()
         self.cancel = None
+        # An install started while a video plays (Loop). The job queue is not read during a play, so the
+        # request is picked up by tick(). Its own Cancel keeps Stop from aborting a half-written slot.
+        self.live_update = self.live_cancel = None
+        self.live_refresh = False
+        self.stop_deferred = False
         self.console = None
         self.telemetry = Telemetry()
         self.http_reported = None
@@ -303,7 +314,7 @@ class BoardWorker(Thread):
         if action == 'record_stop':
             self.record_stop_requested.set()
             return
-        if action in ('highlight', 'video', 'verify', 'install'):
+        if action in ('highlight', 'video', 'video_loop', 'verify', 'install'):
             self.stop_requested.clear()
         self.jobs.put((action, value, self.settings.source if source is None else source))
 
@@ -314,12 +325,31 @@ class BoardWorker(Thread):
     def stop_transfer(self):
         self.stop_requested.set()
 
+    def request_live_install(self, update):
+        """GUI thread: install `update` now, during the running play. False if no play is ready for it."""
+        if not (self.play_active and self.ip and self.upload is None and self.live_update is None
+                and not self.stop_requested.is_set()):
+            return False
+        self.live_update = update
+        return True
+
     def close(self):
         self.stop_transfer()
+        if self.live_cancel:
+            self.live_cancel.stop()
         self.quit.set()
 
     def tick(self):
         self.poll_upload()
+        if self.live_update is not None and self.play_active and self.upload is None and self.ip:
+            update, self.live_update = self.live_update, None
+            self.live_cancel = Cancel()
+            self.live_refresh = True
+            self.start_update(update, True, self.live_cancel)
+        if self.live_refresh and self.upload is None and self.live_update is None and self.play_active:
+            # The install is done: read the slots now, so Reboot unlocks without waiting for the video to end.
+            self.live_refresh = False
+            self.refresh_status()
         if self.record_stop_requested.is_set() and not self.capture_trace:
             self.record_stop_requested.clear()
             self.stop_recording()
@@ -327,7 +357,13 @@ class BoardWorker(Thread):
             return
         if self.cancel and not self.cancel.event.is_set():
             self.cancel.stop()
-        if self.play_active and not self.stop_sent:
+        # While an install writes, the board's HTTP server answers only status (busy), so a stop sent now would
+        # be refused and the loop would run on. Send it when the install is done.
+        installing = self.live_cancel is not None and self.upload is not None
+        if installing and self.play_active and not self.stop_sent and not self.stop_deferred:
+            self.stop_deferred = True
+            self.emit('status', 'Stop is waiting for the install to finish…')
+        if self.play_active and not self.stop_sent and not installing:
             self.stop_sent = True
             self.network.submit(self.stop_play)
 
@@ -431,6 +467,13 @@ class BoardWorker(Thread):
             stats['p99_us'] = value.get('video_p99_us') or stats['p99_us']
             stats['late'] += counter_delta(previous, value, 'late') or 0
             stats['dropped'] += sample.dropped
+            # The frame-time histogram only sees frames that were produced, so a freeze (an erase, a stalled
+            # decoder) leaves it untouched. The age of the last frame and the interval's worst gap do show it.
+            stats['seen_frame'] = stats['seen_frame'] or sample.video > 0
+            age, gap = value.get('video_age_ms'), value.get('vgap_max_us')
+            stats['still_ms'] = age if stats['seen_frame'] and type(age) is int else 0
+            stats['worst_gap_ms'] = max(stats['worst_gap_ms'], stats['still_ms'],
+                                        gap / 1000 if stats['seen_frame'] and type(gap) is int else 0)
             stats['underruns'] += sample.underruns
             stats['audio'] = sample.audio
             if sample.audio or stats['min_ring'] is not None:
@@ -722,6 +765,9 @@ class BoardWorker(Thread):
             try:
                 action, value, source = self.jobs.get_nowait()
             except Empty:
+                if self.live_refresh and self.upload is None:
+                    self.live_refresh = False
+                    self.refresh_status()
                 with self.fan_lock:
                     duty, self.fan_pending = self.fan_pending, None
                 if duty is not None and self.product:
@@ -749,12 +795,12 @@ class BoardWorker(Thread):
 
     def dispatch(self, action, value, source):
         # A failed UART connection can leave the previous HTTP request finishing during reconnect.
-        if self.upload and action in ('highlight', 'video', 'verify', 'install'):
+        if self.upload and action in ('highlight', 'video', 'video_loop', 'verify', 'install', 'erase'):
             raise Rejected('The previous upload is still finishing.')
         # What the user asked for and the exact board commands, so a later look at the journal can tell a
         # panel-driven screen change from one the board made on its own.
         if self.product and self.recorder.active and action in (
-                'highlight', 'video', 'verify', 'install', 'fan_screen', 'scene', 'raw'):
+                'highlight', 'video', 'video_loop', 'verify', 'install', 'erase', 'fan_screen', 'scene', 'raw'):
             self.read_ui()
             # A raw command can carry Wi-Fi credentials: journal only its first word, never the arguments.
             self.recorder.event('panel_action', action if action != 'raw' else 'raw ' + str(value).split(' ')[0][:20])
@@ -763,8 +809,10 @@ class BoardWorker(Thread):
                 self.start_recording()
             except (OSError, Rejected) as error:
                 self.emit('record_error', str(error) or 'Could not start the log.')
-        elif action in ('highlight', 'video'):
-            self.play(value if action == 'highlight' else None, source)
+        elif action in ('highlight', 'video', 'video_loop'):
+            self.play(value if action == 'highlight' else None, source, forever=action == 'video_loop')
+        elif action == 'erase':
+            self.erase_slot()
         elif action == 'fan_screen':
             for command in ('LV RESUME', 'LV SCENE fan', 'LV DEMO live'):
                 self.command(command)
@@ -845,11 +893,11 @@ class BoardWorker(Thread):
             raise Rejected('The demo pack is missing the clip or its audio track.')
         return duration, audio_format
 
-    def start_update(self, update, install=False):
+    def start_update(self, update, install=False, cancel=None):
         self.session.update_start('install' if install else 'verify', Path(update.path).name)
         self.emit('update_start', install)
         return self.start_upload('install' if install else 'verify', self.transfer,
-                                 self.ip, update, install, self.cancel)
+                                 self.ip, update, install, cancel or self.cancel)
 
     def start_upload(self, kind, call, *args):
         board = bool(self.http_reported)
@@ -984,7 +1032,46 @@ class BoardWorker(Thread):
             self.capture_trace = False
             self.tick()
 
-    def play(self, highlight, source):
+    def require_stop_route(self):
+        """A looping video only ends when the user stops it, so refuse to start one the board cannot stop.
+        POST /asset/stop with nothing playing is harmless: the board clears its stop flag when a play begins."""
+        if not self.ip:
+            raise Rejected('Connect Wi-Fi to loop the video: Stop reaches the board over Wi-Fi.')
+        try:
+            code, _ = self.wait(self.network.submit(self.http.stop, self.ip))
+        except (OSError, ValueError, RuntimeError, HTTPException):
+            raise Rejected('Could not check that the board can stop a looping video.') from None
+        if code != 200:
+            raise Rejected('This firmware cannot stop a looping video. Use the demo image.')
+
+    def erase_slot(self):
+        """Erase the inactive update slot ahead of an install, so the install starts writing at once.
+        The board pauses audio and masks interrupts per sector, so the picture holds for the whole erase."""
+        if not self.ip:
+            raise Rejected('Connect Wi-Fi to erase the update slot.')
+        self.emit('erase', ('start', 'Erasing the update slot. The picture holds until it is done…'))
+        self.emit('status', 'Erasing the update slot…')
+        self.recorder.event('erase_start')
+        try:
+            code, result = self.wait(self.network.submit(self.http.control, self.ip, 'erase'))
+        except (OSError, ValueError, HTTPException):
+            self.emit('erase', ('failed', 'The board did not answer the erase.'))
+            self.refresh_status()
+            raise Rejected('The board did not answer the erase.') from None
+        if code != 200 or not result.get('ok'):
+            reason = result.get('reason', 'unknown')
+            self.refresh_status()
+            self.emit('erase', ('failed', f'Erase refused ({reason}).'))
+            raise Rejected(f'Erase refused ({reason}).')
+        seconds = result.get('ms_erase', 0) / 1000
+        text = (f'Slot erased in {seconds:.1f} s. Install will start writing at once.' if seconds >= 0.05
+                else 'Slot was already erased. Install will start writing at once.')
+        self.recorder.event('erase_done', text, ms_erase=result.get('ms_erase', 0))
+        self.refresh_status()
+        self.emit('erase', ('done', text))
+        self.emit('status', text)
+
+    def play(self, highlight, source, forever=False):
         # None means one ordinary playback. The highlight variants carry an
         # explicit audio boolean so video-only still runs the update workflow.
         is_highlight = highlight is not None
@@ -1018,7 +1105,9 @@ class BoardWorker(Thread):
             self.tick()
             needs_audio = highlight is True if from_flash else is_highlight
             seconds_per_loop, audio_format = self.ensure_clip(source, clip, needs_audio)
-            loops = self.settings.loops if is_highlight else 1
+            loops = self.settings.loops if is_highlight else LOOP_FOREVER if forever else 1
+            if forever:
+                self.require_stop_route()
             if is_highlight and not self.replay:
                 try:
                     size = self.http.bytes_for(update)
@@ -1042,6 +1131,7 @@ class BoardWorker(Thread):
             traced = self.start_trace()
             self.playing, self.play_sample = True, advance
             self.play_stats = dict(playing=True, audio=False, p99_us=None, late=0, dropped=0, underruns=0,
+                                   still_ms=0, worst_gap_ms=0, seen_frame=False,
                                    min_ring=None, ring=self.info.get('audio_ring'),
                                    audio_format=audio_format if highlight is not False else None)
             self.emit('play_stats', dict(self.play_stats))
@@ -1049,7 +1139,7 @@ class BoardWorker(Thread):
             self.emit('status', 'Playing video from flash…' if from_flash else 'Playing video…')
             argument = ' noaudio' if highlight is False else ''
             waiting_for_play = True
-            self.stop_sent = False
+            self.stop_sent = self.stop_deferred = False
             self.play_active = True
             command = f'ASSET PLAY {clip} {loops}{argument}'
             self.session.play_start(highlight, clip, source, command, traced)
@@ -1133,6 +1223,15 @@ class BoardWorker(Thread):
                 if pending and not pending.done():
                     cancel.stop()
                     self.wait(pending)
+                if self.live_update is not None:
+                    self.live_update = None
+                    self.emit('status', 'The install did not start: the video ended first.')
+                if self.live_cancel is not None:
+                    # Stop ends the video, never a slot write: let the install finish before the panel unlocks.
+                    if self.upload is not None and not self.upload.future.done():
+                        self.emit('status', 'Video stopped. Finishing the install…')
+                        self.wait(self.upload.future)
+                    self.live_cancel = None
 
     def finish_play_stats(self):
         if self.play_stats and self.play_stats['playing']:

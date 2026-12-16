@@ -21,6 +21,10 @@ typedef enum {
 #if CC35_OTA_INSTALL
     ASSET_HTTP_OTA_INSTALL, ASSET_HTTP_OTA_STATUS, ASSET_HTTP_OTA_ACCEPT,
     ASSET_HTTP_OTA_REJECT, ASSET_HTTP_OTA_REBOOT,
+#if !CC35_OTA_LITE
+    /* The lite image's request switch maps every other control route to reboot, so it never parses this one. */
+    ASSET_HTTP_OTA_ERASE,
+#endif
 #endif
 #endif
 } asset_http_route_t;
