@@ -1,11 +1,13 @@
 # Demo questions and answers
 
-Answers to four questions about the CC35xx display demo:
+Answers to the questions we were asked about the CC35xx display demo:
 
 1. [How is CPU utilization calculated?](#1-how-is-cpu-utilization-calculated)
 2. [What did we change in the TI SDK and in LVGL?](#2-what-did-we-change-in-the-ti-sdk-and-in-lvgl)
 3. [Which media uses LZ4?](#3-which-media-uses-lz4)
 4. [How are the frame statistics computed, with and without audio?](#4-how-are-the-frame-statistics-computed-with-and-without-audio)
+5. [What is pre-erase, and why does the screen keep updating during it?](#5-what-is-pre-erase-and-why-does-the-screen-keep-updating-during-it)
+6. [Where is everything stored, and where does each thing play from?](#6-where-is-everything-stored-and-where-does-each-thing-play-from)
 
 Everything here describes the 16 MB demo image (`CC35_FLASH_MB=16 CC35_DEMO=1`) as of 2026-12-16. Measurements were taken on the board on the date given. Everything else was read from the code.
 
@@ -23,7 +25,34 @@ Everything here describes the 16 MB demo image (`CC35_FLASH_MB=16 CC35_DEMO=1`) 
 
 So the large number on the Chip card is the load over the last half second, not an average since boot.
 
-**The thread and group lists use a second measurement.** FreeRTOS also records how long each task ran, using the real-time clock. That clock counts in 8 µs units but advances about every 30 µs. Each task's share is its run time divided by the interval. Groups add up tasks by name. Because the two methods are independent, the total and the list can differ by a few points.
+### How the categories are measured (Wi-Fi, UI, Video and the rest)
+
+The categories come from a second measurement, which times every task separately:
+
+1. At every task switch, FreeRTOS adds the time since the previous switch to the task that was running. The time comes from the real-time clock, which advances about every 30 µs.
+2. With each update, the board sends how long each task ran since the last one ([sys_stats.c](../platform/cc35xx/sys_stats.c)).
+3. The panel divides each task's time by the length of the interval. That gives the thread list.
+4. The panel adds up the tasks that belong together, by task name. That gives the categories (`CPU_GROUPS` in [protocol.py](../tools/demo_gui/protocol.py)).
+
+| Category | Tasks in it | Work it includes |
+|---|---|---|
+| **UI** | `lvgl` | Drawing the LVGL screens. Near zero during full-screen video, because LVGL is paused. |
+| **Video** | `lcd_console`, `audio` | Reading and decompressing frames, sending them to the display, and feeding the audio output |
+| **Wi-Fi** | `transport`, `tcpip_thread`, `wifi`, `cme`, `eventThread`, `http`, `http_accept` | The network software, **plus** decrypting, checking and writing an update, and erasing the update slot. The `http` task does all of those. |
+| **Update** | Tasks named `siv…` or `ota…` | Normally 0 in this image, because update work runs inside `http` and is counted under Wi-Fi |
+| **Idle** | `IDLE` | Nothing to run |
+| **Other** | Everything else: `sys_log`, `input`, `Tmr_Svc` | Telemetry, buttons and knob, timers |
+
+So a category is the time spent in a set of tasks, not the time spent on a topic. The clearest example is an update: it appears as Wi-Fi even when the CPU is busy with encryption or flash.
+
+The same clip in both states, measured on 2026-12-06:
+
+| | Wi-Fi | Video | Idle |
+|---|---:|---:|---:|
+| While verifying an update | 46.8% | 34.4% | 16.6% |
+| After the update check | 1.6% | 31.5% | 64.7% |
+
+The large CPU number and the categories are measured independently, so they can differ by a few points.
 
 ### What counts as busy
 
@@ -53,16 +82,18 @@ Sources: [video-brakeout.md](ido-project_maps/video-brakeout.md), [benchmark-exp
 
 ## 2. What did we change in the TI SDK and in LVGL?
 
-**Short answer.** We changed no files in LVGL and none in the installed SDK. LVGL is the official 9.6.0 release with our configuration and our own display driver around it. For the SDK, the build makes patched copies of two source files, one for encryption and one for firmware update. Our own code replaces or bypasses a few other parts, mainly the display transfer path.
+**Short answer.** We changed no files in LVGL and none in the installed SDK. LVGL is the official 9.6.0 release, and it draws the interface. The fast path for video is our own code beside it, including our own LZ4 decoder: the board does not use the one that comes with LVGL. For the SDK, the build makes patched copies of two source files, one for encryption and one for firmware update. Our own code replaces or bypasses a few other parts, mainly the display transfer path.
 
 ### LVGL
 
 We compared our copy with the official v9.6.0 release. All 2,783 files have the same content; four differ only in line endings. Our copy leaves out some upstream files, and it has not changed since we imported it.
 
-What we do around it:
+"No files changed" does not mean we use LVGL as it comes. What we wrote or configured around it:
 
 | What | Why |
 |---|---|
+| **Our own LZ4 decoder** ([asset_lz4.c](../assets/asset_lz4.c), build option `CC35_LZ4_FAST=2`, the default). LVGL also ships a stock LZ4 decoder. We don't use it for media on the board. | About 2.6× faster: 8.1 ms per frame instead of 21.0 ms. See [our own decoder](#our-own-decoder). |
+| Our own video and audio players ([av_player.c](../platform/cc35xx/av_player.c), [asset_player.c](../platform/cc35xx/asset_player.c)) | Band-by-band decoding while the display transfer runs, with audio sync |
 | About 50 settings changed from the template ([lv_conf.h](../config/lv_conf.h)): 26 widget types, 3 themes and 8 pixel formats off, refresh period 16 ms instead of 33 ms | Smaller image, faster refresh |
 | LVGL's 64 KB memory pool and its speed-critical functions placed in internal RAM | Speed |
 | Our own display port ([lvport.c](../platform/cc35xx/lvport.c)): LVGL draws one 34-row band while the previous one is sent | Matches the chip's DMA limits |
@@ -120,7 +151,7 @@ These ratios compare with uncompressed 16-bit pixels at 240×240. They include s
 
 ### Our own decoder
 
-The board uses our own LZ4 decoder ([asset_lz4.c](../assets/asset_lz4.c)), written for the Cortex-M33. It reads standard LZ4 data but copies several bytes at a time. Measured on 2026-11-28 with the real clip:
+The board uses our own LZ4 decoder ([asset_lz4.c](../assets/asset_lz4.c)), written for the Cortex-M33, not the stock one bundled with LVGL. It reads standard LZ4 data but copies several bytes at a time. The PC tool that builds the packs does use the bundled library, so the files stay standard LZ4. Measured on 2026-11-28 with the real clip:
 
 | | Stock decoder | Ours |
 |---|---:|---:|
@@ -146,7 +177,7 @@ At 30 fps each frame has 33.3 ms.
 | Clock | Audio samples actually played | CPU cycle timer, counted from the start of the clip |
 | Frame is **late** when | It finishes after the next frame's audio position | It finishes after its own deadline |
 | Falls two or more frames behind | Jumps to the current frame and counts the skipped ones | Never skips. Shows the backlog as fast as it can until it catches up. |
-| Flash erase during the clip | Audio pauses, the picture holds, then both continue where they stopped | The timer keeps running, so the player has to catch up. Not yet measured on the board. |
+| Flash erase during the clip | Audio pauses, the picture holds, then both continue where they stopped | The player isn't waiting for audio, so it should keep showing frames between sector erases, more slowly. Not yet measured on the board. |
 
 Code: [av_player.c](../platform/cc35xx/av_player.c) and [asset_av.c](../assets/asset_av.c) with audio, [asset_player.c](../platform/cc35xx/asset_player.c) without.
 
@@ -182,9 +213,117 @@ On 2026-12-05 we erased a whole update slot while a clip with audio was playing.
 | Gaps over 50 ms ("dropped") | 1 |
 | **Longest gap** | **17.1 s** |
 
-Most figures look perfect, because no frame was slow: the player was waiting for the paused audio. Only the longest gap shows the freeze, which is why the panel now displays it. Erasing the slot before the clip avoids it. In three such runs on 2026-12-04, the clip played at 30 fps throughout the install, with no late or skipped frames.
+Most figures look perfect, because no frame was slow: the player was waiting for the paused audio. Only the longest gap shows the freeze, which is why the panel now displays it. Erasing the slot before the clip avoids it ([section 5](#5-what-is-pre-erase-and-why-does-the-screen-keep-updating-during-it)). In three such runs on 2026-12-04, the clip played at 30 fps throughout the install, with no late or skipped frames.
 
 ### Limits
 
 - The figures show when pixels were sent, not when the display's glass changed or when sound left the speaker.
 - The 33.3 ms and 50 ms limits assume a 30 fps clip. A 15 fps clip would show every frame as "dropped".
+
+## 5. What is pre-erase, and why does the screen keep updating during it?
+
+**Short answer.** Flash must be erased before it can be written, and erasing a whole update slot takes about 17 seconds. Pre-erase does that before the video instead of during it. The feature is ours; the SDK only provides the function that erases the slot. The screen keeps updating because the slot is erased in 1,649 small steps, and the interface gets to run between them.
+
+### What the SDK provides and what we added
+
+| TI SDK | Ours |
+|---|---|
+| Erase one 4 KB sector, with interrupts off until it finishes | A separate erase command, `POST /ota/erase`, and the panel's **Pre-erase** button |
+| `psa_fwu_clean()`: erase a whole slot, one sector after another | Preparing the slot from any state, including one left by an interrupted update. This needed a change in our patched copy of `psa_fwu.c`. |
+| | Safety checks: refused while a transfer runs, while an update waits for a reboot, or during a trial, when that slot holds the version to roll back to |
+| | Pausing the audio cleanly and resuming it, and recording the erase time |
+| | Skipping the erase at install when the slot is already clean |
+
+In the SDK's normal flow, the erase is part of the update, so it happens at the moment the video is playing. Code: [siv_fwu.c](../firmware/siv_demo/app/siv_fwu.c), [ota_verify.c](../platform/cc35xx/ota/ota_verify.c).
+
+### How we got there
+
+1. **Keep the audio running through the erase.** In November we tried larger audio buffers, and then an audio interrupt running from internal RAM. In the board tests the sound still broke up. The last version was never tested on the board. The demo image doesn't use any of this ([erase-audio.md](erase-audio.md)).
+2. **Move the erase.** On 2026-12-04 we showed that with the slot erased beforehand, the install no longer disturbs the video. Pre-erase turns that into a button.
+
+| Install during a clip with audio (three runs each) | Picture stands still | Frame rate while writing |
+|---|---:|---:|
+| Slot erased during the clip | 17.0–17.1 s | 29.95–29.97 fps |
+| Slot erased beforehand | 0 s | 29.98–29.99 fps |
+
+The install still writes flash during the video. Those writes are short, 65 ms at most in these runs, and the player's buffering covers them.
+
+### Why the screen keeps updating
+
+- **The display holds its own picture.** The panel has its own image memory, so nothing goes blank when the CPU is busy.
+- **The erase is done in small steps.** Each sector takes about 10 ms. During that time interrupts are off and no other task can run. Then interrupts come back on before the next sector.
+- **The interface has priority.** The erase runs in the `http` task at priority 1. LVGL runs at priority 8, so when it has something to draw, it goes first.
+- **LVGL doesn't need the audio.** Pre-erase is available only when no clip is playing, so the screen shows the LVGL interface. A clip with audio is different: it waits for the audio clock, which is paused, so it stands still for the whole erase.
+
+**The interface does slow down.** FreeRTOS counts time in 1 ms ticks and loses ticks while interrupts are off. LVGL uses that count for its animations, so they should run in slow motion until the erase ends.
+
+We recorded a whole-slot erase on 2026-12-05, during a clip with audio:
+
+| Observation | Value |
+|---|---|
+| CPU time used by the `http` task | about 98% |
+| Other tasks | Kept running between sectors |
+| Telemetry set to every 250 ms, on the same tick | Arrived about every 3 s, so roughly 12× slower |
+
+We have not recorded the interface's frame rate during a pre-erase. The slow motion is what we expect from this recording and the code.
+
+During an erase, the panel's CPU figure goes to about 100% and the work appears under **Wi-Fi**, because the `http` task does it.
+
+## 6. Where is everything stored, and where does each thing play from?
+
+**Short answer.** The panel's **RAM** clip is sent over Wi-Fi into external RAM and plays from there. The **Flash** clip is part of the firmware image and plays directly from flash. In both cases the CPU decompresses into small buffers in internal RAM, and the display is fed from those.
+
+### Where each thing plays from
+
+| What | Stored in | Path when it plays |
+|---|---|---|
+| Video, panel source **RAM** (`v_real`) | External RAM (PSRAM), uploaded over Wi-Fi | PSRAM → LZ4 decode → internal RAM → display |
+| Video, panel source **Flash** (`v_new`) | Main flash, inside the running firmware image | Flash, read in place → LZ4 decode → internal RAM → display |
+| Audio of a clip | The same pack as its video | PSRAM or flash → 4 KB buffer in internal RAM → audio output |
+| LVGL interface, fan, watch, music bars | Code, fonts and graphics in the firmware image | Drawn live into internal RAM → display |
+| Saved media pack (not used by the panel) | Main flash, asset store | Copied to PSRAM at startup, then plays as RAM |
+| Video from the external flash chip (not used by the panel, no audio) | Separate flash chip on its own SPI bus | Chip → 1 MB buffer in PSRAM → LZ4 decode → internal RAM → display |
+| Firmware update | Arrives over Wi-Fi | 4 KB pieces in internal RAM, decrypted and checked → inactive slot in main flash |
+
+The last step is always internal RAM because the chip's display transfer (DMA) can't read PSRAM or flash directly.
+
+### Main flash (16 MB)
+
+| Region | Start | Size (bytes) | Contents |
+|---|---|---:|---|
+| Boot sector | `0x000000` | 8,192 | Startup data |
+| Bootloader, 2 copies | `0x002000` | 2 × 417,792 | TI |
+| Wi-Fi processor firmware, 2 copies | `0x0ce000` | 2 × 466,944 | TI |
+| Storage manifest | `0x1b2000` | 4,096 | |
+| Asset store | `0x1b3000` | 1,310,720 | One saved media pack |
+| Settings storage | `0x2f3000` | 131,072 | Reserved, not used |
+| Key storage | `0x313000` | 40,960 | |
+| **Application slot 1** | `0x31d000` | 6,754,304 | Our firmware, including the Flash clip |
+| **Application slot 2** | `0x98e000` | 6,754,304 | The other version |
+| Unused | `0xfff000` | 4,096 | |
+
+One slot runs while the other receives the update. Pre-erase clears only the slot that isn't running, so the code and the Flash clip in use are never erased.
+
+The Flash clip's pack is 3.04 MB and is part of every firmware image that includes it, so it adds to the size of the update file.
+
+### External RAM (PSRAM, 8 MB)
+
+| Use | Size (bytes) |
+|---|---:|
+| Uploaded media pack (the RAM demo pack uses 4,985,777) | up to 6,482,816 |
+| Buffer for the external flash chip | 1,048,576 |
+| Frame-by-frame recording for reports | 525,376 |
+| Memory for Wi-Fi and the operating system | 327,680 |
+| Startup area and pack header | 4,160 |
+
+A pack in PSRAM survives a software reboot but not a power cycle.
+
+### Internal RAM
+
+| Use | Size (bytes) |
+|---|---:|
+| Display buffers: 2 in fast memory (default), 2 in normal memory | 4 × 16,320 |
+| LVGL memory pool | 65,536 |
+| Audio buffer, about 23 ms at 44.1 kHz | 4,096 |
+
+Details: [siv-ota.md](siv-ota.md#flash-map), [memory-layout.md](ido-project_maps/memory-layout.md), [memory-map.md](memory-map.md).
