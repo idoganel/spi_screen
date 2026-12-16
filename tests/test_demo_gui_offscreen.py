@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 # The offscreen platform has no font database of its own; without the Windows fonts every glyph
@@ -164,25 +164,32 @@ class WindowTest(unittest.TestCase):
         window.refresh_controls()
         self.assertTrue(window.install.isEnabled() and window.video_loop.isEnabled())
         # A loop is running: the panel is busy, but Install still works.
-        window.busy, window.looping = True, True
+        window.worker = Mock()
+        window.video_loop.click()
         window.receive('play', (True, None))
         self.assertTrue(window.install.isEnabled())
         self.assertFalse(window.video_loop.isEnabled())
-        # An ordinary video (not a loop) keeps Install locked, as before.
-        window.looping = False
-        window.refresh_controls()
+        window.install.click()
+        self.assertTrue(window.live_busy)
         self.assertFalse(window.install.isEnabled())
-        # Reboot: locked until the install has staged an image, then it works during the loop (ends the video).
-        window.looping = True
-        window.refresh_controls()
+        window.receive('result', dict(ok=False, reason='tag'))
+        self.assertFalse(window.live_busy)
+        self.assertTrue(window.install.isEnabled())
+        window.install.click()
+        self.assertEqual(window.worker.request_live_install.call_count, 2)
+        window.receive('result', dict(ok=True, staged=True))
+        self.assertFalse(window.install.isEnabled() or window.stop.isEnabled())
         self.assertFalse(window.reboot.isEnabled())
+        # Even a staged slot must not enable Reboot before playback and cleanup are done.
         window.receive('connection', dict(board=True, ip='192.0.2.28', product=True, version='0.8.0.0',
                                           ota=dict(ota, reboot_pending=True), ota_mode='install', flash_mb=16,
                                           noaudio=True, demos=()))
+        self.assertFalse(window.reboot.isEnabled())
+        window.receive('play', (False, None))
+        self.assertFalse(window.reboot.isEnabled())
+        window.receive('busy', False)
         self.assertTrue(window.reboot.isEnabled())
-        window.looping = False
-        window.refresh_controls()
-        self.assertFalse(window.reboot.isEnabled())  # an ordinary video still locks it
+        window.worker = None
         # Frame timing shows a freeze that the frame-time histogram never sees.
         base = dict(playing=True, audio=False, p99_us=25700, late=0, dropped=0, underruns=0, min_ring=3, ring=4,
                     audio_format=None, still_ms=0, worst_gap_ms=0)
@@ -192,10 +199,31 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(window.frame_counts.text(), 'late 0 · dropped 0 · STILL 7.2 s')
         window.show_play_stats(dict(base, playing=False, worst_gap_ms=7509))
         self.assertEqual(window.frame_counts.text(), 'late 0 · dropped 0 · longest still 7.5 s')
-        # Once the install is under way it cannot be started twice.
-        window.looping, window.live_busy = True, True
-        window.refresh_controls()
-        self.assertFalse(window.install.isEnabled())
+        window.close()
+
+    def test_fan_controls_pause_but_readings_continue_for_every_play(self):
+        window = Window(Settings(), DEFAULT_PATH, start=False)
+        window.receive('connection', dict(board=True, ip='192.0.2.28', product=True, version='0.8.0.0',
+                                          ota={}, ota_mode='install', flash_mb=16, tasklog=True, demos=()))
+        window.worker = Mock()
+        for button, audio in ((window.video, None), (window.video_loop, None), (window.av, True), (window.silent, False)):
+            with self.subTest(button=button.text()):
+                button.click()
+                window.receive('play', (True, audio))
+                self.assertEqual(window.install.isEnabled(), button is window.video_loop)
+                for control in (*window.presets, window.slider):
+                    self.assertFalse(control.isEnabled())
+                    self.assertIn('between plays', control.toolTip())
+                window.receive('fan_stream', (2940, 60, 2940))
+                self.assertEqual(window.rpm.value.text(), '2,940 RPM')
+                self.assertEqual(window.slider.value(), 60)
+                window.worker.fan.assert_not_called()
+                window.receive('play', (False, audio))
+                for control in (*window.presets, window.slider):
+                    self.assertTrue(control.isEnabled())
+                    self.assertFalse(control.toolTip())
+                window.receive('busy', False)
+        window.worker = None
         window.close()
 
     def test_network_card_states_and_values(self):

@@ -39,9 +39,8 @@ CPU_POLL_SECONDS = 1
 UI_POLL_SECONDS = 3
 # Board stream periods (SYS LOG, ms).
 LOG_MS, RECORD_LOG_MS = 500, 250
-PANEL_VERSION = 'GUI7'
-# POST /asset/stop is dropped if the board has not started the play yet, so ask again for a while.
-STOP_TRIES, STOP_RETRY_SECONDS = 12, 0.25
+PANEL_VERSION = 'GUI8'
+STOP_RETRY_SECONDS = 0.25
 # Video loop: ASSET PLAY accepts up to 1000 loops, which is the nearest the board has to "until stopped".
 LOOP_FOREVER = 1000
 # The whole-slot erase measured 17 s on the W25Q12PW (chip-limits #14); leave room for a slower part.
@@ -178,6 +177,18 @@ class Upload:
             return self.pc
 
 
+class Playback:
+    """Requests belong to one ASSET PLAY, even if the console disconnects."""
+
+    def __init__(self, looping):
+        self.looping = looping
+        self.ended = Event()
+        self.stop_job = None
+        self.stop_deferred = False
+        self.live_update = self.live_cancel = None
+        self.install_status = ''
+
+
 class BoardWorker(Thread):
     def __init__(self, settings, emit, replay=None):
         super().__init__(name='demo-board', daemon=True)
@@ -198,11 +209,7 @@ class BoardWorker(Thread):
         self.record_stop_requested = Event()
         self.stop_requested = Event()
         self.cancel = None
-        # An install started while a video plays (Loop). The job queue is not read during a play, so the
-        # request is picked up by tick(). Its own Cancel keeps Stop from aborting a half-written slot.
-        self.live_update = self.live_cancel = None
-        self.live_refresh = False
-        self.stop_deferred = False
+        self.playback = None
         self.console = None
         self.telemetry = Telemetry()
         self.http_reported = None
@@ -217,8 +224,6 @@ class BoardWorker(Thread):
                         uptime_ms=None, session_bytes=0)
         self.link_was_up = False
         self.joining = False
-        self.play_active = False
-        self.stop_sent = False
         # The board also prints its update verdict on the UART ("OTA DATA verify {json}").
         # It is the fallback when the board rejects early and resets the TCP connection
         # before the HTTP reply reaches the PC (seen on a tampered file, 2026-11-28).
@@ -327,29 +332,30 @@ class BoardWorker(Thread):
 
     def request_live_install(self, update):
         """GUI thread: install `update` now, during the running play. False if no play is ready for it."""
-        if not (self.play_active and self.ip and self.upload is None and self.live_update is None
-                and not self.stop_requested.is_set()):
+        play = self.playback
+        if not (play and play.looping and not play.ended.is_set() and self.ip and self.upload is None
+                and play.live_update is None and not self.stop_requested.is_set()):
             return False
-        self.live_update = update
+        play.live_update = update
         return True
 
     def close(self):
         self.stop_transfer()
-        if self.live_cancel:
-            self.live_cancel.stop()
+        play = self.playback
+        if play and play.live_cancel:
+            play.live_cancel.stop()
         self.quit.set()
 
     def tick(self):
+        # Called inside Console.read(). Only poll here: another read could consume ASSET OK.
         self.poll_upload()
-        if self.live_update is not None and self.play_active and self.upload is None and self.ip:
-            update, self.live_update = self.live_update, None
-            self.live_cancel = Cancel()
-            self.live_refresh = True
-            self.start_update(update, True, self.live_cancel)
-        if self.live_refresh and self.upload is None and self.live_update is None and self.play_active:
-            # The install is done: read the slots now, so Reboot unlocks without waiting for the video to end.
-            self.live_refresh = False
-            self.refresh_status()
+        play = self.playback
+        active = play and not play.ended.is_set()
+        if active and play.live_update is not None and self.upload is None:
+            # A separate Cancel keeps Stop from aborting a half-written slot.
+            play.live_cancel = Cancel()
+            self.start_update(play.live_update, True, play.live_cancel)
+            play.live_update = None
         if self.record_stop_requested.is_set() and not self.capture_trace:
             self.record_stop_requested.clear()
             self.stop_recording()
@@ -359,32 +365,34 @@ class BoardWorker(Thread):
             self.cancel.stop()
         # While an install writes, the board's HTTP server answers only status (busy), so a stop sent now would
         # be refused and the loop would run on. Send it when the install is done.
-        installing = self.live_cancel is not None and self.upload is not None
-        if installing and self.play_active and not self.stop_sent and not self.stop_deferred:
-            self.stop_deferred = True
-            self.emit('status', 'Stop is waiting for the install to finish…')
-        if self.play_active and not self.stop_sent and not installing:
-            self.stop_sent = True
-            self.network.submit(self.stop_play)
+        if active and play.stop_job is None:
+            if play.live_cancel and self.upload:
+                if not play.stop_deferred:
+                    play.stop_deferred = True
+                    self.emit('status', 'Stop is waiting for the install to finish…')
+            else:
+                play.stop_job = self.network.submit(self.stop_play, play, self.ip)
 
-    def stop_play(self):
+    def stop_play(self, play, ip):
         """Runs on the HTTP queue, after the cancelled upload has released the board's HTTP server."""
-        for _ in range(STOP_TRIES):
-            if not self.play_active:
-                return
+        failures = 0
+        while not play.ended.is_set():
             try:
-                code, result = self.http.stop(self.ip) if self.ip else (404, {})
+                code, result = self.http.stop(ip) if ip else (404, {})
             except (OSError, ValueError, RuntimeError, HTTPException):
-                break
-            if code == 200 and result.get('playing'):
+                code, result = None, {}
+            if play.ended.is_set() or self.quit.is_set():
+                return
+            if code == 200 and result.get('playing') == 1:
                 self.emit('status', 'Stopping…')
                 return
-            if code != 200:
-                break
-            time.sleep(STOP_RETRY_SECONDS)
-        # No stop route (older firmware) or no answer: the play can only run to its end.
-        if self.play_active:
-            self.emit('status', 'Stopping after this loop…')
+            if code == 404 and not play.looping:
+                self.emit('status', 'Stopping after this loop…')
+                return
+            failures += 1
+            if failures == 3:
+                self.emit('status', 'Still retrying Stop…')
+            play.ended.wait(STOP_RETRY_SECONDS)
 
     def show_task_load(self, load):
         groups, tasks, window_ms = load
@@ -429,7 +437,7 @@ class BoardWorker(Thread):
             elif value.startswith('TIMEBASE source='):
                 self.timebase = fields(value, 'TIMEBASE ').get('source')
                 self.recorder.facts(timebase=self.timebase)
-            elif (self.recorder.active and self.play_active and 'frames=' in value
+            elif (self.recorder.active and self.playing and 'frames=' in value
                   and value.startswith(('ASSET AV ', 'ASSET PLAY '))):
                 try:
                     result = fields(value, '')
@@ -765,9 +773,6 @@ class BoardWorker(Thread):
             try:
                 action, value, source = self.jobs.get_nowait()
             except Empty:
-                if self.live_refresh and self.upload is None:
-                    self.live_refresh = False
-                    self.refresh_status()
                 with self.fan_lock:
                     duty, self.fan_pending = self.fan_pending, None
                 if duty is not None and self.product:
@@ -956,13 +961,23 @@ class BoardWorker(Thread):
             # A successful reply acknowledges the full body between stream samples.
             self.emit_net(session_bytes=self.net['session_bytes'] + total - upload.shown)
         self.emit('transfer_done', (result.get('kb_s'), kind == 'pack' and bool(result.get('ok'))))
+        self.upload = None
         if kind != 'pack':
             cpu = upload.cpu_sum / upload.cpu_seconds if upload.cpu_seconds else None
             elapsed = time.monotonic() - upload.began
             self.session.update_result(result, total, elapsed, cpu)
             self.emit('update_facts', update_facts(result, total, elapsed, cpu, upload.drops, kind == 'install'))
+            play = self.playback
+            if kind == 'install' and play:
+                if result.get('ok') and result.get('staged'):
+                    play.install_status = 'Install complete. Reboot to start the trial.'
+                    if not play.ended.is_set():
+                        self.recorder.event('install_stop', 'Install staged. Ending the loop.', play=self.session.play)
+                        self.stop_transfer()
+                else:
+                    play.install_status = f'Install failed ({result.get("reason", "image not staged")}).'
+                    self.emit('status', play.install_status)
             self.emit('result', result)
-        self.upload = None
 
     def transfer(self, ip, update, install, cancel, progress):
         self.ota_notice = None
@@ -1033,7 +1048,7 @@ class BoardWorker(Thread):
             self.tick()
 
     def require_stop_route(self):
-        """A looping video only ends when the user stops it, so refuse to start one the board cannot stop.
+        """Refuse to start a looping video the board cannot stop.
         POST /asset/stop with nothing playing is harmless: the board clears its stop flag when a play begins."""
         if not self.ip:
             raise Rejected('Connect Wi-Fi to loop the video: Stop reaches the board over Wi-Fi.')
@@ -1087,6 +1102,7 @@ class BoardWorker(Thread):
         paused = False
         waiting_for_play = False
         traced = False
+        playback = Playback(forever)
 
         def advance(sample):
             nonlocal pending, first_frame_at, seconds, frames
@@ -1135,12 +1151,11 @@ class BoardWorker(Thread):
                                    min_ring=None, ring=self.info.get('audio_ring'),
                                    audio_format=audio_format if highlight is not False else None)
             self.emit('play_stats', dict(self.play_stats))
+            self.playback = playback
             self.emit('play', (True, highlight))
             self.emit('status', 'Playing video from flash…' if from_flash else 'Playing video…')
             argument = ' noaudio' if highlight is False else ''
             waiting_for_play = True
-            self.stop_sent = self.stop_deferred = False
-            self.play_active = True
             command = f'ASSET PLAY {clip} {loops}{argument}'
             self.session.play_start(highlight, clip, source, command, traced)
             try:
@@ -1150,7 +1165,7 @@ class BoardWorker(Thread):
                 waiting_for_play = False
                 raise
             finally:
-                self.play_active = False
+                playback.ended.set()
             waiting_for_play = False
             self.play_sample = None
             self.playing = False
@@ -1204,34 +1219,39 @@ class BoardWorker(Thread):
             else:
                 if not stopped and from_flash:
                     self.emit('summary', 'Played from flash')
-                self.emit('status', 'Video stopped.' if stopped else
-                          'Video complete. Played from flash.' if from_flash else 'Video complete.')
+                if playback.live_cancel is None:
+                    self.emit('status', 'Video stopped.' if stopped else
+                              'Video complete. Played from flash.' if from_flash else 'Video complete.')
         finally:
             self.play_sample = None
             self.playing = False
             self.finish_play_stats()
             try:
+                # Drain an in-flight HTTP request before another ASSET PLAY can start.
+                if playback.stop_job:
+                    playback.stop_job.result()
                 if paused and not waiting_for_play:
                     self.command('LV RESUME')
                     self.resume_needed = False
                 if traced and not waiting_for_play:
                     self.stop_trace(self.session.play)
+                if playback.live_update is not None:
+                    self.emit('status', 'The install did not start: the video ended first.')
+                # On UART loss, connect() resumes the display and reads the slots after reconnecting.
+                if playback.live_cancel and not self.resume_needed:
+                    if self.upload:
+                        self.emit('status', 'Video ended. Finishing the install…')
+                        self.wait(self.upload.future)
+                    self.refresh_status()
+                    self.emit('status', playback.install_status)
             finally:
+                self.playback = None
                 self.session.play_end(self.stop_requested.is_set())
                 self.emit('play', (False, highlight))
                 cancel, self.cancel = self.cancel, None
                 if pending and not pending.done():
                     cancel.stop()
                     self.wait(pending)
-                if self.live_update is not None:
-                    self.live_update = None
-                    self.emit('status', 'The install did not start: the video ended first.')
-                if self.live_cancel is not None:
-                    # Stop ends the video, never a slot write: let the install finish before the panel unlocks.
-                    if self.upload is not None and not self.upload.future.done():
-                        self.emit('status', 'Video stopped. Finishing the install…')
-                        self.wait(self.upload.future)
-                    self.live_cancel = None
 
     def finish_play_stats(self):
         if self.play_stats and self.play_stats['playing']:

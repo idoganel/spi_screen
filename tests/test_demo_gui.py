@@ -4,9 +4,10 @@ from pathlib import Path
 from queue import Empty, Queue
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 import time
 import unittest
-from unittest.mock import Mock, call
+from unittest.mock import DEFAULT, Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -590,40 +591,146 @@ class ReplayTests(unittest.TestCase):
         self.assertGreaterEqual(commands.count('HTTP stop'), 2)
         self.assertIn('LV RESUME', commands[commands.index('ASSET PLAY v_real 1000'):])
 
-    def test_install_during_a_looping_video(self):
-        # Install must be pressable while Loop plays: the worker is inside the play, so it takes the request on a tick.
+    def start_loop(self):
         self.replay.bench = 'install'
-        self.replay.script['ASSET PLAY v_real 1000'] = self.replay.script['ASSET PLAY v_real 6']
+        self.replay.loaded = True
         self.start()
         self.assertFalse(self.worker.request_live_install(Settings().highlight_update))  # nothing playing yet
         self.worker.submit('video_loop')
         self.until('play', lambda value: value == (True, None))
-        self.assertTrue(self.worker.request_live_install(Settings().highlight_update))
-        self.assertFalse(self.worker.request_live_install(Settings().highlight_update))  # one at a time
-        self.until('update_start', lambda install: install is True)
-        self.assertTrue(self.until('result')['ok'])
-        self.worker.stop_transfer()
-        self.until('status', lambda status: status == 'Video stopped.')
+
+    def check_install_end(self, staged=True):
+        self.until('connection', lambda data: data['ota'].get('reboot_pending') is staged)
+        status = self.until('status')
+        if staged:
+            self.assertEqual(status, 'Install complete. Reboot to start the trial.')
+        else:
+            self.assertIn('tag', status)
         self.until('busy', lambda value: not value)
         commands = self.replay.commands
         play = commands.index('ASSET PLAY v_real 1000')
-        self.assertIn('HTTP install', commands[play:])
-        self.assertLess(commands.index('HTTP install'), commands.index('LV RESUME', play))
+        self.assertEqual([cmd for cmd in commands[play:] if cmd in ('LV RESUME', 'HTTP status')],
+                         ['LV RESUME', 'HTTP status'])
 
-    def test_slot_status_is_read_when_the_install_finishes_not_when_the_loop_ends(self):
-        # Reboot unlocks from the slot status, so it must be refreshed during the play, not after it.
-        self.replay.bench = 'install'
-        self.replay.script['ASSET PLAY v_real 1000'] = self.replay.script['ASSET PLAY v_real 6']
-        self.start()
-        self.worker.submit('video_loop')
-        self.until('play', lambda value: value == (True, None))
+    def test_install_ends_loop_then_reads_slots_before_unlocking(self):
+        self.start_loop()
+        self.worker.recorder.event = Mock()
         self.assertTrue(self.worker.request_live_install(Settings().highlight_update))
-        self.until('result')
-        self.until('connection', lambda data: data['ota'].get('state') == 'staged')
-        # The loop is still playing when the staged state arrives.
-        self.assertTrue(self.worker.play_active)
+        self.assertFalse(self.worker.request_live_install(Settings().highlight_update))  # one at a time
+        self.until('update_start', lambda install: install is True)
+        self.assertIn('erase/start', self.until('update_facts'))
+        self.assertTrue(self.until('result')['staged'])
+        self.until('log', lambda line: 'interrupted=1' in line)
+        self.check_install_end()
+        commands = self.replay.commands
+        play = commands.index('ASSET PLAY v_real 1000')
+        self.assertEqual(commands[play + 1:play + 5], ['HTTP install', 'HTTP stop', 'LV RESUME', 'HTTP status'])
+        self.assertIn('install_stop', [event.args[0] for event in self.worker.recorder.event.call_args_list])
+
+    def test_failed_install_can_retry_in_same_loop(self):
+        self.start_loop()
+        with patch.dict(self.replay.script, {'HTTP install': [(0, '{"ok":false,"reason":"tag"}')]}):
+            self.assertTrue(self.worker.request_live_install(Settings().highlight_update))
+            self.until('status', lambda text: 'tag' in text)
+            self.assertFalse(self.until('result')['ok'])
+        self.assertTrue(self.replay.current.playing)
+        self.assertTrue(self.worker.request_live_install(Settings().highlight_update))
+        self.assertTrue(self.until('result')['staged'])
+        self.check_install_end()
+        commands = self.replay.commands
+        play = commands.index('ASSET PLAY v_real 1000')
+        self.assertEqual(commands[play + 1:play + 4], ['HTTP install', 'HTTP install', 'HTTP stop'])
+
+    def stop_during_install(self, staged):
+        self.start_loop()
+        release = Event()
+
+        def install(ip, update, rate, progress, installing, cancel):
+            release.wait(5)
+            if staged:
+                self.replay.phase = 'staged'
+                return 200, {'ok': True, 'staged': True}
+            return 422, {'ok': False, 'reason': 'tag'}
+
+        self.replay.update = install
+        self.assertTrue(self.worker.request_live_install(Settings().highlight_update))
+        self.until('update_start')
+        cancel = self.worker.playback.live_cancel
         self.worker.stop_transfer()
-        self.until('busy', lambda value: not value)
+        self.until('status', lambda text: 'waiting for the install' in text)
+        release.set()
+        self.assertEqual(self.until('result')['ok'], staged)
+        self.until('log', lambda line: 'interrupted=1' in line)
+        self.check_install_end(staged)
+        self.assertFalse(cancel.event.is_set())
+
+    def test_stop_during_successful_install(self):
+        self.stop_during_install(True)
+
+    def test_stop_during_failed_install(self):
+        self.stop_during_install(False)
+
+    def test_clip_runs_out_before_install_finishes(self):
+        self.start_loop()
+        release = Event()
+
+        def install(*args):
+            release.wait(6)
+            self.replay.phase = 'staged'
+            return 200, {'ok': True, 'staged': True}
+
+        self.replay.update = install
+        self.assertTrue(self.worker.request_live_install(Settings().highlight_update))
+        self.until('status', lambda text: 'Finishing the install' in text)
+        release.set()
+        self.assertTrue(self.until('result')['staged'])
+        self.check_install_end()
+        self.assertEqual(self.replay.commands.count('HTTP stop'), 1)  # loop probe only
+
+    def test_stop_retries_busy_then_network_error(self):
+        self.replay.loaded = True
+        self.start()
+        self.replay.stop = Mock(wraps=self.replay.stop, side_effect=[(409, {}), OSError(), DEFAULT])
+        self.worker.submit('video')
+        self.until('play')
+        self.worker.stop_transfer()
+        self.until('status', lambda text: text == 'Video stopped.')
+        self.assertEqual(self.replay.stop.call_count, 3)
+
+    def test_loop_retries_even_a_404_and_playing_zero(self):
+        self.start_loop()
+        self.replay.stop = Mock(wraps=self.replay.stop, side_effect=[
+            (404, {}), (200, {'playing': 0}), TimeoutError(), DEFAULT])
+        self.worker.stop_transfer()
+        self.until('status', lambda text: 'retrying Stop' in text)
+        self.until('status', lambda text: text == 'Video stopped.')
+        self.assertEqual(self.replay.stop.call_count, 4)
+
+    def test_old_stop_cannot_interrupt_next_play(self):
+        self.start_loop()
+        first = self.worker.playback
+        with patch.object(self.replay, 'stop', return_value=(409, {})):
+            self.worker.stop_transfer()
+            self.until('status', lambda text: 'retrying Stop' in text)
+            self.assertTrue(self.replay.current.interrupt())
+            self.until('busy', lambda value: not value)
+        self.worker.submit('video', source='flash')
+        self.until('play', lambda value: value[0])
+        # Even a delayed HTTP job from the first play must exit without sending a request.
+        self.worker.network.submit(self.worker.stop_play, first, self.worker.ip).result(timeout=2)
+        self.until('status', lambda text: text == 'Video complete. Played from flash.')
+        self.assertEqual(self.replay.commands.count('HTTP stop'), 1)  # loop probe only
+
+    def test_console_loss_discards_live_install_state_and_refreshes_on_reconnect(self):
+        self.start_loop()
+        self.assertTrue(self.worker.request_live_install(Settings().highlight_update))
+        self.until('update_start')
+        self.replay.current.read = Mock(side_effect=OSError('UART lost'))
+        self.until('connection', lambda data: not data['board'])
+        self.assertIsNone(self.worker.playback)
+        self.until('connection', lambda data: data['ota'].get('reboot_pending'))
+        commands = self.replay.commands
+        self.assertLess(commands.index('LV RESUME'), commands.index('HTTP status', commands.index('HTTP install')))
 
     def test_video_loop_is_refused_when_the_board_cannot_stop_it(self):
         self.replay.stop_supported = False

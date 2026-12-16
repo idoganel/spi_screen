@@ -915,7 +915,7 @@ class Window(QMainWindow):
         self.video = button('Video', lambda: self.request('video'))
         # Short label: the Display card is a third of the window wide and the row also holds the demo list.
         self.video_loop = button('Loop', lambda: self.request('video_loop'), 'compact')
-        self.video_loop.setToolTip('Video loop: play the clip over and over until Stop')
+        self.video_loop.setToolTip('Repeat the clip until Stop or a successful install, up to 1000 times')
         self.video_loop.setMinimumWidth(0)  # the theme's button minimum would widen the whole dashboard
         self.demo = ComboBox()
         self.demo.setPlaceholderText('LVGL demo')
@@ -1054,7 +1054,7 @@ class Window(QMainWindow):
         self.pre_erase.setToolTip('Erase the inactive update slot ahead of an install. The picture holds while it runs '
                                   '(about 17 s on the 16 MB board); the install then starts writing at once.')
         self.pre_erase.setMinimumWidth(0)
-        self.reboot = button('Reboot', self.reboot_clicked)
+        self.reboot = button('Reboot', lambda: self.request('reboot'))
         self.accept = button('Accept', lambda: self.request('accept'))
         self.rollback = button('Rollback', lambda: self.request('rollback'))
         # Two rows: the card is narrow. Choose and send on the first, the trial steps and the tampered file on the second.
@@ -1266,7 +1266,8 @@ class Window(QMainWindow):
         # Stop reaches the board over Wi-Fi, so a loop that could not be stopped is never offered.
         self.video_loop.setEnabled(bool(product and ip and ready))
         for item in (*self.presets, self.slider):
-            item.setEnabled(bool(product and not self.closing))
+            item.setEnabled(bool(product and not self.closing and not self.playing))
+            item.setToolTip('The board takes fan commands only between plays.' if self.playing else '')
         self.demo.setVisible(bool(self.connection.get('demos')))
         self.verify.setEnabled(bool(ip and ready))
         self.tampered.setVisible(any(item.tampered for item in self.settings.updates))
@@ -1276,12 +1277,11 @@ class Window(QMainWindow):
         # Only the 16 MB product has the erase route; the lite image erases as part of its install.
         self.pre_erase.setVisible(capable and self.connection.get('flash_mb', 0) >= 16)
         selected = self.settings.updates[self.updates.currentIndex()]
-        live = self.looping and self.playing and not self.live_busy and not self.closing
+        live = self.looping and self.playing and self.stop_requested and not self.live_busy and not self.closing
         self.install.setEnabled(bool(ip and (ready or live) and not selected.tampered and not trial and not staged))
         # In a trial the inactive slot is the rollback image, and a staged image is waiting for its reboot.
         self.pre_erase.setEnabled(bool(ip and ready and not trial and not staged))
-        # `staged` only turns true once the install has finished, so during a loop Reboot ends the video and reboots.
-        self.reboot.setEnabled(bool(ip and (ready or (self.looping and self.playing)) and staged))
+        self.reboot.setEnabled(bool(ip and ready and staged))
         self.accept.setEnabled(bool(ip and ready and trial and ota.get('accept') and not staged))
         self.rollback.setEnabled(bool(ip and ready and trial and not staged))
         self.settings_button.setEnabled(ready)
@@ -1387,17 +1387,6 @@ class Window(QMainWindow):
         ssid = self.profile.currentText() if self.profile.isVisible() else None
         self.request('reconnect', ssid)
         self.status.setText('Reconnecting Wi-Fi…')
-
-    def reboot_clicked(self):
-        if self.looping and self.playing and self.worker:
-            self.worker.stop_transfer()
-            self.stop_requested = False
-            self.status.setText('Stopping the video, then rebooting…')
-            self.busy = True
-            self.worker.submit('reboot')
-            self.refresh_controls()
-        else:
-            self.request('reboot')
 
     def send_update(self, action):
         update = self.settings.updates[self.updates.currentIndex()]
@@ -1675,6 +1664,11 @@ class Window(QMainWindow):
             self.thread_fit.start()
         elif event == 'result':
             self.show_result(value)
+            if self.live_busy:
+                self.live_busy = False
+                if value.get('ok') and value.get('staged'):
+                    self.stop_requested = False
+                self.refresh_controls()
         elif event == 'reboot':
             # A finished rollback leaves no update in flight, so the stepper returns to its start.
             rolled_back = value.startswith('Rolled back')
