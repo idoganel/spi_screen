@@ -1051,7 +1051,7 @@ class Window(QMainWindow):
         self.install = button('Install', lambda: self.send_update('install'), 'primary')
         # Erases the inactive slot now, so the install that follows has no 17 s freeze to sit through.
         self.pre_erase = button('Pre-erase', lambda: self.request('erase'), 'compact')
-        self.pre_erase.setToolTip('Erase the inactive update slot ahead of an install. The picture holds while it runs '
+        self.pre_erase.setToolTip('Erase the inactive update slot ahead of an install. The screen may slow down while it runs '
                                   '(about 17 s on the 16 MB board); the install then starts writing at once.')
         self.pre_erase.setMinimumWidth(0)
         self.reboot = button('Reboot', lambda: self.request('reboot'))

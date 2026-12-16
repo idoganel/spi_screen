@@ -1061,10 +1061,10 @@ class BoardWorker(Thread):
 
     def erase_slot(self):
         """Erase the inactive update slot ahead of an install, so the install starts writing at once.
-        The board pauses audio and masks interrupts per sector, so the picture holds for the whole erase."""
+        The board pauses audio and masks interrupts per sector, so the UI on screen runs slowly until it is done."""
         if not self.ip:
             raise Rejected('Connect Wi-Fi to erase the update slot.')
-        self.emit('erase', ('start', 'Erasing the update slot. The picture holds until it is done…'))
+        self.emit('erase', ('start', 'Erasing the update slot. The screen may run slowly until it is done…'))
         self.emit('status', 'Erasing the update slot…')
         self.recorder.event('erase_start')
         try:
