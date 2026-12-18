@@ -94,11 +94,12 @@ Wire it unpowered. The speaker outputs are bridged, not ground. I2S uses a priva
 
 The jumpers for UART must point at the XDS110.
 
-### Six WS2812B LEDs (optional SPI0 bench)
+### Six WS2812B LEDs (SPI0, enabled in the 16 MB demo)
 
-With `CC35_LED_POC=1 CC35_XFLASH=0`, BP.15 (GPIO29, 1.8 V) feeds the
+With `CC35_LED=1 CC35_XFLASH=0`, BP.15 (GPIO29, 1.8 V) feeds the
 converter's low-side channel. BP.7 also carries SPI0 clock but stays
-unconnected. Use the [LED wiring and checks](led-poc.md) before powering up.
+unconnected. The strip starts automatically at boot. Disconnect X1 and
+use the [LED wiring and checks](led-poc.md) before powering up.
 
 ### X1 external flash (optional, SPI0 on VIO2)
 

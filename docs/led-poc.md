@@ -1,15 +1,14 @@
 # Six WS2812B LEDs on SPI0
 
-This console bench leaves the LCD, fan, I2S and both buttons wired as in
-[the product pinout](pinout.md). It exercises the LED transport independently
-of the music and OTA screens. Host tests and firmware builds cannot verify
-the converter's signal edges or actual CPU cost.
+The 16 MB demo starts the strip in AUTO at 25% brightness. The LCD, fan,
+I2S and buttons keep the [product pinout](pinout.md). The LED task has
+passed host tests and an unsigned firmware build. The [board retest](#board-retest)
+is pending.
 
-## Board results, 2026-12-18
+## Original bench results, 2026-12-18
 
-**The strip sustained 29.93 updates/s under full-screen LVGL, I2S and Wi-Fi
-load. During video playback the animation froze for the duration of the
-clip.** The [scheduling fix](#proposed-video-fix) is pending.
+**The bench sustained 29.93 updates/s under full-screen LVGL, I2S and Wi-Fi
+load. During video playback the animation froze for the entire clip.**
 
 Board #2X (LS420DOM, 16 MB W25Q12PW) ran the LED bench built from
 `359e541` plus the working-tree changes, version `0.6.0.1`. The fan was
@@ -65,48 +64,52 @@ clip twice with 44.1 kHz stereo audio and concurrent Wi-Fi verification.
 include the command boundaries. The animation resumed after playback.
 The local captures are `build/led-load-check.log` and `build/led-av-check.log`.
 
-## Proposed video fix
+## LED task
 
-The console task calls `led_poc_poll()` once per iteration in
-[main_app.c](../firmware/cc35xx/app/main_app.c). The same task processes
-`ASSET PLAY` through [asset_player.c](../platform/cc35xx/asset_player.c).
-It stays inside [av_player_play()](../platform/cc35xx/av_player.c) for
-the entire clip. DMA can finish an existing transfer, but no code submits
-the next LED frame until playback returns.
+The bench submitted LED transfers from the console loop, which stays inside
+`ASSET PLAY` for the whole clip. [led_strip.c](../platform/cc35xx/led_strip.c)
+now gives the SPI0 handle, aligned DMA buffer, counters and animation state
+to a static FreeRTOS task named `led`. It runs one priority below media,
+with a minimum of 1. The demo uses 7 for LEDs, 8 for media and 9 for audio.
 
-1. Move animation timing into a dedicated FreeRTOS task below the audio
-   and video priorities. Wake it on a 33 ms cadence during RUN, skip
-   missed periods and sleep while idle.
-2. Make that task the sole owner of the SPI0 handle, DMA buffer and
-   animation state in [led_poc.c](../platform/cc35xx/led_poc.c). Send
-   RUN, TEST and OFF requests from the console through a queue. Preserve
-   the existing DMA driver, SPI0 reset guard and transfer error handling.
-3. Expose a synchronized status snapshot with the frame count, error
-   count and longest interval between consecutive RUN frames. Measure
-   that interval separately from `max_transfer_us`, which cannot detect
-   time spent waiting for the next submission.
+AUTO and RUN wait on a one-entry request queue until the next 33 ms
+deadline. Normal transfer time counts toward the period. If the next
+deadline also passes, the task skips missed frames and waits a new period.
+OFF and the static TEST pattern wait indefinitely for commands. The console
+receives a copy of the reply and status through a second static queue. A
+250 ms timeout returns `LED ERROR busy`. The pending command can still
+complete. The console drains its reply before submitting another command.
 
-**Retest after the fix.** Load `build/demo-real-av.bin` into PSRAM, start
-`LED RUN`, record `LED STATUS`, then issue `ASSET PLAY v_real 2`. Start
-the same verify-only transfer about 0.5 s into playback. Read `LED STATUS`
-again immediately afterward. Expect roughly 300 LED updates over ten
-seconds and continuous visible motion. Check the longest LED interval for
-pauses, all 300 video frames presented with zero late or dropped frames,
-zero audio underruns or SPI errors, and successful verification. Repeat
-with LEDs off to compare CPU idle time.
+[led_strip.h](../platform/cc35xx/led_strip.h) exposes three nonblocking
+task-context inputs. A short critical section protects each update and
+the per-frame snapshot. Rendering and SPI run outside it. The pure
+[selector](../platform/cc35xx/led_fx.c) applies this order in AUTO.
+
+1. `led_strip_ota(phase, permille)` takes priority while verifying, erasing
+   or writing. Progress saturates at 1000. Passed and failed stay visible
+   for 3 seconds after arrival, even if idle follows immediately.
+2. `led_strip_ambient(rgb)` supplies a 0xRRGGBB color for 250 ms. Black
+   is a valid sample. Each new sample renews the window.
+3. `led_strip_fan(duty_pct)` supplies the fallback duty, capped at 100%.
+
+Only tests publish inputs in LED1. The fan and OTA effects use the cyan
+chase, and ambient fills all six pixels with the supplied color. LED2–LED4
+will add producers and replace the corresponding `led_fx_*.c` effects.
+A common brightness percentage scales every RGB channel after rendering.
 
 ## Build
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -MakeVariables "CC35_FLASH_MB=16 VERSION=0.6.0.1 CC35_XFLASH=0 CC35_LED_POC=1"
+powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -MakeVariables "CC35_DEMO=1 CC35_FLASH_MB=16 VERSION=0.6.0.2"
 ```
 
-This produces a signed W25Q12PW product build in `build/mb16/0.6.0.1/`.
-Use it only on the 16 MB layout. The default build omits the driver.
-The bench uses the existing SysConfig SPI0 instance named `CONFIG_SPI_XFLASH`.
-It excludes the X1 flash driver, OTA lite and the SDK LCD DMA experiment.
-Disconnect the strip before switching back to an X1 flash build. The LEDs
-will see every flash command because they have no chip select.
+The 16 MB demo targets W25Q12PW and defaults to `CC35_LED=1 CC35_XFLASH=0`.
+Only use the resulting image in `build/mb16/0.6.0.2/` on the 16 MB layout.
+Other presets default to `CC35_LED=0`. To opt in, set `CC35_LED=1 CC35_XFLASH=0`.
+The strip uses the existing SysConfig SPI0 instance `CONFIG_SPI_XFLASH`.
+The build rejects X1 flash, OTA lite and SDK LCD DMA when LEDs are enabled.
+Disconnect the strip before switching to X1. The LEDs have no chip select
+and see every flash command.
 
 ## Wire with power off
 
@@ -130,34 +133,50 @@ Other 3.3 V BCK routes conflict with the panel or console, or require
 the [GPIO4 ADC buffer bypass](spi-pinmux.md#6-shortlist-2026-11-21-owner-moving-the-ec11qdec-to-vio2).
 The 1.8 V route avoids board modifications.
 
-## Bench procedure
+## Console commands
 
-Use the application console at 4,000,000 baud, 8N1 (COM25 on LS420DOM).
-`python -B tools/console.py COM25 0.4 "LED STATUS"` uses this rate by
-default. Commands are uppercase.
-The driver opens SPI0 on the first send. Until then the strip may retain
-its previous colors.
+Use uppercase commands at 4,000,000 baud, 8N1 (COM25 on LS420DOM).
 
 | Command | Expected result |
 | --- | --- |
-| `LED OFF` | `LED OK` and all six dark |
-| `LED TEST` | `LED OK` and dim red, green, blue, yellow, cyan, magenta from DIN |
-| `LED RUN` | `LED OK` and a moving cyan light, roughly 30 updates/s |
-| `LED STATUS` | `LED running=1 frames=… errors=0 max_transfer_us=…` during RUN. Repeat to see frames advance |
-| `LED OFF` | Motion stops, all dark. STATUS shows `running=0` and a stable frame count |
+| `LED AUTO` | `LED OK`, select effects automatically at about 30 frames/s (boot default) |
+| `LED RUN` | `LED OK`, force the cyan chase regardless of inputs |
+| `LED TEST` | `LED OK`, static red, green, blue, yellow, cyan, magenta from DIN |
+| `LED OFF` | `LED OK`, one dark frame then a stable frame count |
+| `LED BRIGHT <0-100>` | `LED OK`, scale the next animation frame or refresh TEST immediately. Default 25. Zero keeps animation timing active |
+| `LED STATUS` | `LED running=1 frames=… errors=0 max_transfer_us=… mode=auto effect=fan bright=25 max_gap_us=…` |
 
-The console loop schedules RUN. Long synchronous commands can pause it.
-A failed transfer stops RUN and increments errors. A manual failure prints
-`LED ERROR SPI0`. The next send tries to reopen the bus. `LED OK` confirms
-SDK completion only. WS2812B has no readback.
+`frames` counts successful SPI transfers including manual frames.
+`max_gap_us` measures the longest interval between consecutive animated
+frame completions on the RTC microsecond clock. AUTO and RUN reset that
+measurement. `max_transfer_us` tracks time inside the SPI transfer,
+including scheduling delays. Neither field measures CPU time.
 
-For a load comparison, run `AUDIO TONE 440 30000` at a comfortable volume
-with the screen active. Use `LED OFF`, then `SYS RESET`, wait five seconds
-and record `SYS CPU` and `AUDIO STATUS`. Repeat with `LED RUN` and the same
-workload. Compare idle percentage, console task time and audio underruns.
-Expect no new underruns, no LCD corruption and no LED errors. Check
-`LED STATUS` before and after the window. Its maximum is elapsed time
-inside the transfer including scheduling delays, not CPU time.
+A failed transfer increments `errors`, stops animation and closes the
+handle. A synchronous failure prints `LED ERROR SPI0`. The next send
+tries to reopen the bus. The strip provides no acknowledgment and can
+retain its last colors after a failure.
+
+## Board retest
+
+1. Use the signed 16 MB demo with the strip wired as above and Wi-Fi
+   joined. Load the five-second A/V clip into PSRAM with
+   `python -B tools/packload.py <COM> build/demo-real-av.bin --dest psram`.
+2. On the console issue `LED AUTO`, `SYS RESET`, then `LED STATUS`.
+   Record the frame count and issue `ASSET PLAY v_real 2`.
+3. About 0.5 s into playback, start the following verify-only transfer
+   from another terminal with the board IP and a matching SIV file.
+   ```text
+   python -B tools/siv_push.py <ip> <siv> --verify --rate 250
+   ```
+4. Immediately after playback read `LED STATUS`, `SYS CPU` and
+   `AUDIO STATUS`. Expect continuous motion, about 300 additional LED
+   frames in 10 s, `max_gap_us` below about 70,000 and `errors=0`.
+   Check that verification passes and all 300 video frames are presented
+   with zero late frames, drops, audio underruns and SPI errors.
+5. Repeat steps 2–4 with `LED OFF` in place of `LED AUTO`. Expect
+   `running=0`, a stable frame count and the same playback and verification
+   results. Compare the two idle percentages from `SYS CPU`.
 
 ## Signal check
 
