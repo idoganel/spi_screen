@@ -1,5 +1,8 @@
 #include "fan.h"
 #include "prof.h"
+#if CC35_LED
+#include "led_strip.h"
+#endif
 
 #include <FreeRTOS.h>
 #include <task.h>
@@ -206,6 +209,9 @@ int fan_init(void)
     fan_pwm_start();
     fan_tach_start();
     fan_duty = 0;
+#if CC35_LED
+    led_strip_fan(fan_duty);
+#endif
     fan_ready = 1;
     return 0;
 }
@@ -219,6 +225,11 @@ int fan_set_duty(unsigned duty_pct)
     HWREG(FAN_PWM_BASE + GPTIMER_O_C2CC) = compare;
     fan_duty = (uint8_t)duty_pct;
     fan_metrics_duty(&fan_window, duty_pct);
+#if CC35_LED
+    /* Keep console and UI updates in PWM order. This only nests the
+     * task critical section to store the latest duty, even before LED start. */
+    led_strip_fan(duty_pct);
+#endif
     taskEXIT_CRITICAL();
     return 0;
 }

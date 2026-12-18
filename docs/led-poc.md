@@ -265,3 +265,34 @@ two steps erase and program the inactive slot.
    Expect green progress, `"staged":true` and the green pulse. To see amber
    during install, skip step 4 with an inactive slot that needs cleaning.
    Staging leaves a reboot pending.
+
+## Fan heat
+
+In AUTO, the strip follows the last commanded PWM duty whenever OTA and
+ambient light are inactive. The fan publishes 0% at initialization and
+updates the strip on successful console or UI changes. The effect works
+with the fan unplugged because it uses duty, independent of tachometer RPM.
+
+| Duty | Colour at the crest | Motion |
+| --- | --- | --- |
+| 0% | Cyan | All six breathe together once every 4 s |
+| 1% | Cyan | One pass from DIN to LED 6 every 3.33 s |
+| 50% | White | One pass every 0.88 s |
+| 100% | Orange | One pass every 0.50 s |
+
+On the first idle frame, the LED at DIN lights first and the others fade
+in over 0.5 s. While running, the colours blend between the stops above
+and the wave speed rises linearly with duty. Even the dimmest part of the
+wave stays lit. The LED task keeps the phase and fade in static state
+inside `led_fx_fan`. Each new duty eases from the current colour and speed
+over 0.5 s, including a change made during a fade.
+
+1. Boot the signed 16 MB demo with the strip wired as above. With playback
+   and updates idle, send `LED AUTO`, `LED BRIGHT 25` and `LED STATUS`.
+   Expect `LED OK` for both settings and `mode=auto effect=fan bright=25`.
+2. Send `FAN 0`, `FAN 1`, `FAN 50`, then `FAN 100` at least five seconds
+   apart. Check each `FAN OK duty=…%` reply and compare the glow behind
+   the diffuser with the table. Watch for smooth movement without a flash
+   or a restart at DIN on speed changes.
+3. Send `FAN 0` again. Expect the wave to fade back into a uniform cyan
+   breath. Check `LED STATUS` again for increasing `frames` and `errors=0`.
