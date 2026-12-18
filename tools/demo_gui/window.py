@@ -514,7 +514,14 @@ class Elided(QLabel):
         self.fit()
 
     def fit(self):
-        self.setText(self.fontMetrics().elidedText(self.full, Qt.TextElideMode.ElideRight, max(0, self.contentsRect().width())))
+        # elidedText works in fractional widths, so its result can still be a pixel wider than the label.
+        metrics, width = self.fontMetrics(), max(0, self.contentsRect().width())
+        text = metrics.elidedText(self.full, Qt.TextElideMode.ElideRight, width)
+        limit = width
+        while text and limit > 0 and metrics.horizontalAdvance(text) > width:
+            limit -= 1
+            text = metrics.elidedText(self.full, Qt.TextElideMode.ElideRight, limit)
+        self.setText(text)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
