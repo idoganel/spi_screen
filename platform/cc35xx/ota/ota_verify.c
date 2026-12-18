@@ -1,5 +1,8 @@
 #include "ota_verify.h"
 
+#if CC35_LED
+#include "led_strip.h"
+#endif
 #if CC35_OTA_INSTALL
 #include "audio_i2s.h"
 #include "siv_app.h"
@@ -58,6 +61,14 @@ static uint32_t ota_verify_now(void)
     return HWREG(RTC_BASE + RTC_O_TIME1U);
 }
 
+#if CC35_LED
+static unsigned ota_verify_permille(const siv_ota_stream *s)
+{
+    /* A 16 MB board can accept a body large enough to overflow received * 1000. */
+    return s->length ? (unsigned)((uint64_t)s->received * 1000u / s->length) : 0;
+}
+#endif
+
 #if CC35_BENCH_TRACE && !CC35_OTA_LITE
 static void ota_verify_trace(int end, uint32_t value)
 {
@@ -79,6 +90,9 @@ static void ota_verify_phase(const char *phase)
 int siv_app_flash_pause(void)
 {
     ota_verify_phase("erasing");
+#if CC35_LED
+    led_strip_ota(LED_STRIP_OTA_ERASING, 0);
+#endif
 #if !CC35_ERASE_AUDIO
     int error = audio_i2s_pause_for_flash();
     if (error) { return error; }
@@ -119,6 +133,9 @@ void ota_verify_boot(void)
     if (ota_verify_state.slots.trial) {
         cc35_console_write("OTA TRIAL version=" CC35_IMAGE_VERSION "\r\n");
     }
+#if CC35_LED
+    else { led_strip_ota(LED_STRIP_OTA_IDLE, 0); }
+#endif
 }
 
 void ota_verify_progress(ota_lite_progress *progress)
@@ -167,6 +184,9 @@ static void ota_verify_json(char out[OTA_JSON_BYTES], const ota_result *r)
 
 void ota_verify_reject(char out[OTA_JSON_BYTES], const char *reason, const asset_http_t *request)
 {
+#if CC35_LED
+    led_strip_ota(LED_STRIP_OTA_FAILED, 0);
+#endif
     taskENTER_CRITICAL();
     uint32_t cap = request && request->has_rate ? request->rate : ota_rate;
     taskEXIT_CRITICAL();
@@ -245,6 +265,9 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
 #endif
     taskEXIT_CRITICAL();
     if (result.reason) {
+#if CC35_LED
+        led_strip_ota(LED_STRIP_OTA_FAILED, 0);
+#endif
         siv_wipe(input, SIV_OTA_BURST);
         ota_verify_json(out, &result);
         return 409;
@@ -259,6 +282,14 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
     s->observe_chunk = ota_verify_trace;
 #endif
     uint32_t start = ota_verify_now(), last_read = start, sample = start;
+#if CC35_LED
+    uint32_t led_last_us = start;
+    led_strip_ota_phase_t led_phase = LED_STRIP_OTA_IDLE;
+    if (request->route == ASSET_HTTP_OTA_VERIFY) {
+        led_phase = LED_STRIP_OTA_VERIFYING;
+        led_strip_ota(led_phase, 0);
+    }
+#endif
     siv_ota_rate bucket;
     siv_ota_rate_init(&bucket, result.cap, start);
     siv_ota_charge(&bucket, count);
@@ -278,6 +309,16 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
         uint32_t now = ota_verify_now();
         result.total_us += (uint32_t)(now - sample);
         sample = now;
+#if CC35_LED
+        /* Flash resume also runs for standalone erase and failure cleanup.
+         * Only a successful first install chunk starts the green fill. */
+        if (!reason && (led_phase == LED_STRIP_OTA_IDLE ? s->update.next != 0 :
+                        now - led_last_us >= 250000u)) {
+            if (led_phase == LED_STRIP_OTA_IDLE) { led_phase = LED_STRIP_OTA_WRITING; }
+            led_strip_ota(led_phase, ota_verify_permille(s));
+            led_last_us = now;
+        }
+#endif
 #if CC35_OTA_INSTALL
         uint32_t total = s->update.container.plaintext_len;
         uint32_t percent = total ? (uint32_t)((uint64_t)s->bytes * 100u / total) : 0;
@@ -344,6 +385,10 @@ int ota_verify_http(int socket, const asset_http_t *request, uint8_t *input,
 #endif
     ota_verify_state.active = 0;
     taskEXIT_CRITICAL();
+#if CC35_LED
+    led_strip_ota(result.reason ? LED_STRIP_OTA_FAILED : LED_STRIP_OTA_PASSED, ota_verify_permille(s));
+    if (request->route == ASSET_HTTP_OTA_VERIFY) { led_strip_ota(LED_STRIP_OTA_IDLE, 0); }
+#endif
     ota_verify_json(out, &result);
     char line[OTA_JSON_BYTES + 24];
 #if CC35_OTA_INSTALL
@@ -424,6 +469,9 @@ int ota_verify_control(siv_ota_route route, char out[OTA_JSON_BYTES])
         ota_verify_reject(out, reason, NULL);
         return 409;
     }
+#if CC35_LED
+    if (route == OTA_ROUTE_REJECT) { led_strip_ota(LED_STRIP_OTA_FAILED, 0); }
+#endif
     strcpy(out, "{\"ok\":true,\"reboot_pending\":true}");
     return 200;
 }
@@ -458,6 +506,9 @@ int ota_verify_erase(char out[OTA_JSON_BYTES])
         ota_verify_reject(out, reason, NULL);
         return 500;
     }
+#if CC35_LED
+    led_strip_ota(LED_STRIP_OTA_IDLE, 0);
+#endif
     snprintf(out, OTA_JSON_BYTES, "{\"ok\":true,\"erased\":true,\"ms_erase\":%" PRIu32 "}", target.start_us / 1000u);
     char line[OTA_JSON_BYTES + 24];
     snprintf(line, sizeof(line), "OTA DATA erase %s\r\n", out);

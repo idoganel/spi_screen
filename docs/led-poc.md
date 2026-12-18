@@ -229,3 +229,39 @@ Check for gaps between symbols on LV1. If LV1 looks correct but short
 high pulses collapse at DIN, try shorter wiring or a fast push-pull
 translator rated for 1.8 V input and 5 V output. An SPI or I2C label
 alone gives no guarantee that the 300 ns pulses survive.
+
+## Update progress
+
+In AUTO, [the OTA worker](../platform/cc35xx/ota/ota_verify.c) calls
+`led_strip_ota(phase, permille)` on phase changes and at most four times
+per second for progress. The fill tracks received HTTP body bytes divided
+by Content-Length, scaled to 0–1000. It includes the header and tags.
+Only the result indicates whether the board accepted the complete file.
+
+| Input | What to look for through the diffuser |
+| --- | --- |
+| Verifying | Blue fills from DIN. A soft highlight takes 1 s each way along the filled part. At 25% the second LED is half lit relative to its full coverage. |
+| Erasing | All six breathe amber about once per second during slot preparation, standalone erase or cleanup. The tick can slow during flash erase. There is no byte count. |
+| Writing | Green fills like blue, starting after the first successful install chunk. |
+| Passed | A verified file or staged image gives one green pulse over 1 s, then steady green for 2 s. |
+| Failed | Rejection gives three red flashes, each 200 ms on and 200 ms off, then steady red for 1.8 s. |
+| Idle | A successful standalone erase returns to ambient or fan immediately. A pass or failure stays visible for 3 s even if idle follows. |
+
+For a board check, use the signed 16 MB demo, Wi-Fi joined, and a newer
+matching demo update and its tampered copy from
+[`build-16mb-demo.ps1`](../scripts/build-16mb-demo.ps1). Start outside
+a trial with no reboot pending. Allow 3 s between transfers. The last
+two steps erase and program the inactive slot.
+
+1. Send `LED AUTO` and `LED BRIGHT 25` on the console. During a transfer
+   check `LED STATUS` for `mode=auto effect=ota` and `errors=0`.
+2. Run `python -B tools/siv_push.py <ip> <good.siv> --verify --rate 100`.
+   Expect blue progress, `"ok":true`, the green pulse, then normal AUTO.
+3. Repeat with `<tampered.siv>`. Expect HTTP 422, `"reason":"tag"` and
+   the red sequence. A bad first chunk can fail before blue is visible.
+4. Run `python -B tools/siv_push.py <ip> --erase`. Expect amber until
+   `"erased":true`, then normal AUTO. A READY slot can finish within one frame.
+5. Run `python -B tools/siv_push.py <ip> <good.siv> --install --rate 100`.
+   Expect green progress, `"staged":true` and the green pulse. To see amber
+   during install, skip step 4 with an inactive slot that needs cleaning.
+   Staging leaves a reboot pending.
