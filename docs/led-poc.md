@@ -2,8 +2,37 @@
 
 The 16 MB demo starts the strip in AUTO at 25% brightness. The LCD, fan,
 I2S and buttons keep the [product pinout](pinout.md). The LED task has
-passed host tests and an unsigned firmware build. The [board retest](#board-retest)
-is pending.
+keeps animating through video with audio and a Wi-Fi update check
+([LED1 board result](#led1-board-result-2026-12-18)).
+
+## LED1 board result, 2026-12-18
+
+Board #2X (LS420DOM, W25Q12PW), signed demo image `0.6.0.2` (`b3b906c`),
+`v_real` from PSRAM with 44.1 kHz audio, played twice, and a verify-only
+transfer of `update-0.4.0.0.siv` at 250 KB/s started 0.5 s into the play.
+The steps are in [Board retest](#board-retest). Fan output at 100% during the
+run as the look-now signal.
+
+| Measurement | `LED AUTO` | `LED OFF` |
+| --- | ---: | ---: |
+| LED frames during the play | 310 | 0 |
+| LED errors | 0 | 0 |
+| Video frames / late / dropped | 300 / 0 / 0 | 300 / 0 / 0 |
+| Audio underruns / I2S errors | 0 / 0 | 0 / 0 |
+| A/V offset min / avg / max | 0 / 24 / 26 ms | 0 / 24 / 26 ms |
+| Video decode avg / max | 9,076 / 11,492 µs | 9,048 / 11,199 µs |
+| CPU idle (`SYS CPU`) | 32.44% | 33.18% |
+| `led` task CPU | 0.37% | 0 |
+| `lcd_console` task CPU | 25.99% | 25.92% |
+| Verification | passed, 219 KB/s | passed, 225 KB/s |
+
+The LEDs cost about 0.7 points of idle time and change nothing measurable in
+playback. The longest LED gap during the play stayed within one period. The
+one longer gap, 58–76 ms, comes from `ASSET SRC psram`, which the console runs
+at media priority before a play starts: `LED STATUS` after each command
+showed 34 ms after `LED AUTO` and 58 ms right after `ASSET SRC psram`, with no
+change from `LV PAUSE`, `LV RESUME`, `SYS RESET`, `SYS CPU` or `SYS MEM`.
+It happens once, before the clip, so it was left alone.
 
 ## Original bench results, 2026-12-18
 
