@@ -85,6 +85,8 @@ spi_warnings(spi_icon_atlas)
 target_compile_definitions(spi_icon_atlas PRIVATE _CRT_SECURE_NO_WARNINGS)
 
 enable_testing()
+# EXP1 private test
+add_test(NAME export_public COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_export_public.py")
 foreach(scene widgets benchmark music stress)
     add_test(NAME lvdemo_${scene} COMMAND python -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lvdemo.py"
         $<TARGET_FILE:spi_sim> ${scene})
