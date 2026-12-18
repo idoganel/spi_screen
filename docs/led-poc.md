@@ -71,6 +71,24 @@ about 2–3 updates/s during the erase, like the interface animations. A
 tick-independent wake (an RTC-based tick) would be needed to fix it, not an
 LED change.
 
+CPU cost with all three effects, measured the same way as LED1 (`v_real`
+twice with audio, verify-only `update-0.4.0.0.siv` at 250 KB/s, image
+`0.6.0.5`):
+
+| Measurement | `LED AUTO` | `LED OFF` |
+| --- | ---: | ---: |
+| CPU idle (`SYS CPU`) | 29.70% | 30.35% |
+| `led` task CPU | 0.43% | 0 |
+| `lcd_console` task CPU (plays the clip, samples ambient) | 26.73% | 26.73% |
+| Video decode avg / max | 9,131 / 11,489 µs | 9,113 / 11,999 µs |
+| Video frames / late / underruns | 300 / 0 / 0 | 300 / 0 / 0 |
+
+The effects cost 0.65 points of idle, about the same as LED1's chase (0.74).
+The ambient sampling (150 pixel reads a frame) does not show in the player
+task. Both columns idle about 2.7 points lower than the LED1 run, with or
+without LEDs, which points to the Wi-Fi conditions (11–16 receive stalls in
+the update check), not to the LEDs.
+
 Visual check of the colours (fan heat, ambient following the video, blue,
 green, red and amber) is the owner's.
 
