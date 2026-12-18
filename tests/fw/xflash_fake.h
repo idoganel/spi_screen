@@ -1,6 +1,8 @@
 #ifndef XFLASH_FAKE_H
 #define XFLASH_FAKE_H
 #include <stdbool.h>
+#define CONFIG_GPIO_SPI_XFLASH_PICO 29
+#define SPI_POL0_PHA1 9
 #define __attribute__(x)
 typedef unsigned StaticSemaphore_t;
 typedef unsigned *SemaphoreHandle_t;

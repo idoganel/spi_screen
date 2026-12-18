@@ -94,6 +94,12 @@ Wire it unpowered. The speaker outputs are bridged, not ground. I2S uses a priva
 
 The jumpers for UART must point at the XDS110.
 
+### Six WS2812B LEDs (optional SPI0 bench)
+
+With `CC35_LED_POC=1 CC35_XFLASH=0`, BP.15 (GPIO29, 1.8 V) feeds the
+converter's low-side channel. BP.7 also carries SPI0 clock but stays
+unconnected. Use the [LED wiring and checks](led-poc.md) before powering up.
+
 ### X1 external flash (optional, SPI0 on VIO2)
 
 Only for builds with `CC35_XFLASH=1` (the default 4 MB product). The 16 MB demo and the FE1c stress builds use

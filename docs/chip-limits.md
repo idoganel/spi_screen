@@ -389,3 +389,20 @@ Do not treat an offline build as a hardware measurement.
 - **Evidence.** In SDK 10.20.00.39, FreeRTOS `tasks.c:3799` checks the
   per-handle scan flag and `tasks.c:3841` passes `pdTRUE` on the whole-system
   path. [SDK hook and upgrade checks](software-limitations.md#28-freertos-task-registry-and-posix-cleanup-gui4b)
+
+## 18. No documented host DMA request route for GPT1
+
+- **Scenario.** Stream 144 PWM widths to six WS2812B LEDs without delaying
+  audio interrupts during playback or an update.
+- **UART.** We found no TX inversion setting in `hw_uartlin.h` to produce the idle-low WS2812B signal without an external inverter.
+- **GPT1.** We found no documented route to host DMA, so the CPU would have to load each PWM width every 1.25 us.
+- **Limit.** SWRU626 sections 13 (GPTIMER DMA and DMARW) and 5 (event
+  selectors) describe a timer request. The host DMA channel assignments
+  in section 11.3.1 and the channel mux register list UART, SPI, I2C,
+  SDMMC, SDIO, DCAN, ADC, PDM and HIF. Neither list includes GPTIMER.
+  SDK 10.20.00.39 `driverlib/dma.h` likewise stops at UART2, index 12.
+  This is a documentation limit. No undocumented route was tried.
+- **Cost and choice.** A CPU feeder would have a 1.25 us deadline per bit
+  for about 180 us. The [LED bench](led-poc.md) uses SPI0 DMA instead,
+  spending 656 bytes of DMEM and reserving the optional external flash bus.
+  GPIO19 carries the audio clock, so MOSI uses GPIO29 at 1.8 V.
