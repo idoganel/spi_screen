@@ -15,7 +15,14 @@ typedef struct {
     uint32_t phase_ms;
     unsigned duty_pct;
     bool have_ambient;
-    uint32_t ambient_rgb;
+    bool ambient_columns;
+    bool ambient_blend;
+    union {
+        uint32_t ambient_rgb; /* Uniform input when ambient_columns is false. */
+        uint32_t ambient_colors[LED_STRIP_COUNT];
+    };
+    uint32_t ambient_from[LED_STRIP_COUNT];
+    uint32_t ambient_changed_ms;
     uint32_t ambient_ms;
     uint32_t start_ms;
 } led_fx_inputs_t;
