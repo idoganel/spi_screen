@@ -1,9 +1,11 @@
 # Six WS2812B LEDs on SPI0
 
 The 16 MB demo starts the strip in AUTO at 25% brightness. The LCD, fan,
-I2S and buttons keep the [product pinout](pinout.md). The LED task has
+I2S and buttons keep the [product pinout](pinout.md). The LED task
 keeps animating through video with audio and a Wi-Fi update check
-([LED1 board result](#led1-board-result-2026-12-18)).
+([LED1 board result](#led1-board-result-2026-12-18)). Update progress, fan
+heat and video ambient light run on the board
+([LED2-LED4 board result](#led2-led4-board-result-2026-12-18)).
 
 ## LED1 board result, 2026-12-18
 
@@ -33,6 +35,44 @@ at media priority before a play starts: `LED STATUS` after each command
 showed 34 ms after `LED AUTO` and 58 ms right after `ASSET SRC psram`, with no
 change from `LV PAUSE`, `LV RESUME`, `SYS RESET`, `SYS CPU` or `SYS MEM`.
 It happens once, before the clip, so it was left alone.
+
+## LED2-LED4 board result, 2026-12-18
+
+Board #2X, signed demo image `0.6.0.4` (`2dfd5b5`) flashed over the
+programmer, then `0.6.0.5` (same code) installed over Wi-Fi. `LED AUTO`,
+25% brightness, `v_real` from PSRAM. A script polled `LED STATUS` every
+0.3–0.5 s to log the active effect. `LED AUTO` clears `max_gap_us`, so each
+gap below belongs to its own step. `errors=0` in every step.
+
+| Step | Effect seen | Worst LED gap | Other results |
+| --- | --- | ---: | --- |
+| `FAN 100`, `50`, `10`, `0`, 6–8 s each | `fan` | 38 ms | |
+| `ASSET PLAY v_real 1` (with audio) | `ambient` at the end, `fan` 0.1 s later | | 150 frames, 0 late / dropped / underruns, A/V 0/24/25 ms, frame gap max 34.9 ms |
+| `ASSET PLAY v_real 1 noaudio` | `ambient` at the end, `fan` 0.3 s later | | 150 frames, 29.999 fps, 0 late, frame gap max 33.7 ms |
+| Verify `update-0.6.0.0.siv`, 4.75 MB at 248 KB/s | `ota`, result held about 3 s | 35 ms | passed, 0 stalls |
+| Verify the tampered copy | `ota` (red) for 3 s, then `fan` | | `reason=tag` on the first 4 KiB chunk |
+| Install `update-0.6.0.0.siv` over `0.6.0.4` | `ota` (red) | 44 ms | refused at once, `reason=downgrade` |
+| Install `update-0.6.0.5-tampered-late.siv` | `ota` for 5.4 s, then `fan` | 51 ms | HTTP 422, old image kept |
+| Install `update-0.6.0.5.siv`, 1.77 MB | `ota` for 14 s, held 3 s, then `fan` | 51 ms | staged; reboot, accept, reboot: runs `0.6.0.5` |
+| `POST /ota/erase` with a staged image | `ota` (red) | 45 ms | HTTP 409 `reboot_pending`, nothing erased |
+| `POST /ota/erase` of the old slot | `ota` (amber) for 8.4 s | **392 ms** | `ms_erase=8361` |
+
+The console runs a clip itself, so `LED STATUS` answers only after
+`ASSET OK`. The `ambient` reading there is the last 250 ms of the clip. The
+colours during the clip are a visual check.
+
+The slot was already blank before both installs, so neither install erased
+first. A real erase is the one step where the LEDs slow down. The SDK masks
+interrupts for each 4 KiB erase ([chip-limits #8](chip-limits.md)), and
+FreeRTOS loses the ticks that fall in that window. Anything timed in ticks
+then runs about 12× slower ([demo Q&A, section 5](demo-qa.md)): the LED's
+33 ms period stretched to 392 ms. The amber breathing therefore steps at
+about 2–3 updates/s during the erase, like the interface animations. A
+tick-independent wake (an RTC-based tick) would be needed to fix it, not an
+LED change.
+
+Visual check of the colours (fan heat, ambient following the video, blue,
+green, red and amber) is the owner's.
 
 ## Original bench results, 2026-12-18
 
