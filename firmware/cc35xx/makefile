@@ -84,6 +84,11 @@ ifeq ($(CC35_FLASH_MB),16)
 ifeq ($(CC35_OTA_LITE),1)
 $(error CC35_FLASH_MB=16 builds the full product; CC35_OTA_LITE=1 is the 4 MB lite image)
 endif
+ifeq ($(CC35_DEMO),1)
+# The demo panel uses SPI0 for the strip and streams from PSRAM.
+CC35_XFLASH ?= 0
+CC35_LED ?= 1
+endif
 CC35_SIV_OTA ?= 1
 VERSION ?= 0.3.0.0
 ifneq ($(words $(VERSION)),1)
@@ -402,21 +407,21 @@ endif
 else
 SIV_FWU_LIB := ti/utils/FWU/lib/ticlang/FWU.a
 endif
-# The strip has no chip select. Only the LED bench may drive SPI0 MOSI.
-CC35_LED_POC ?= 0
-ifeq ($(CC35_LED_POC),1)
+# The strip has no chip select. It must own SPI0 MOSI exclusively.
+CC35_LED ?= 0
+ifeq ($(CC35_LED),1)
 ifneq ($(CC35_OTA_LITE)$(CC35_XFLASH)$(CC35_LCD_DMA_SDK),000)
-$(error CC35_LED_POC requires CC35_XFLASH=0, CC35_OTA_LITE=0 and CC35_LCD_DMA_SDK=0)
+$(error CC35_LED requires CC35_XFLASH=0, CC35_OTA_LITE=0 and CC35_LCD_DMA_SDK=0)
 endif
-CFLAGS += -DCC35_LED_POC=1
-else ifeq ($(CC35_LED_POC),0)
-SOURCES := $(filter-out %/led_poc.c,$(SOURCES))
+CFLAGS += -DCC35_LED=1
+else ifeq ($(CC35_LED),0)
+SOURCES := $(filter-out $(REPO_DIR)/platform/cc35xx/led_%.c,$(SOURCES))
 else
-$(error CC35_LED_POC must be 0 or 1)
+$(error CC35_LED must be 0 or 1)
 endif
 ifeq ($(CC35_XFLASH),0)
 SOURCES := $(filter-out %/xflash.c %/xflash_core.c %/xflash_console.c %/asset_xflash.c %/asset_xpack.c %/asset_xstore.c %/asset_stream.c,$(SOURCES))
-ifeq ($(CC35_LED_POC),0)
+ifeq ($(CC35_LED),0)
 SOURCES := $(filter-out %/spi0_guard.c,$(SOURCES))
 endif
 endif
@@ -460,7 +465,7 @@ ifeq ($(CC35_VIDEO_XFER),host16dmem)
 	@echo WARNING: host16dmem: panel shows only the first frame on board #2X, 2026-11-28, not usable
 endif
 	@echo CC35_XFLASH=$(CC35_XFLASH)
-	@echo CC35_LED_POC=$(CC35_LED_POC)
+	@echo CC35_LED=$(CC35_LED)
 	@echo CC35_DEMO=$(CC35_DEMO) CC35_LVGL_DEMOS=$(CC35_LVGL_DEMOS)
 	@echo CC35_BENCH_TRACE=$(CC35_BENCH_TRACE) CC35_FAN_DIAG=$(CC35_FAN_DIAG) CC35_SYS_TASKLOG=$(CC35_SYS_TASKLOG)
 	@echo CC35_LCD_DMA_SDK=$(CC35_LCD_DMA_SDK)

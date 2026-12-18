@@ -1,5 +1,5 @@
 #include "spi0_guard.h"
-#if CC35_XFLASH || CC35_LED_POC
+#if CC35_XFLASH || CC35_LED
 #include <FreeRTOS.h>
 #include <semphr.h>
 #include <task.h>

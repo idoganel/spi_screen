@@ -396,7 +396,7 @@ upgrade, check that behavior and compare the timer clock calculation in
   4 KiB CPU bounce path. The SDK timeout is converted from 250 ms to ClockP
   ticks using `ClockP_getSystemTickPeriod()`.
   Erases/programs are not retried. Clock/probe reopen uses the same guard.
-- **LED bench.** With `CC35_LED_POC=1`, `platform/cc35xx/led_poc.c` uses
+- **LED strip.** With `CC35_LED=1`, the task in `platform/cc35xx/led_strip.c` uses
   the same guard around SPI0 open, transfer and failure close. This build
   excludes external flash and the SDK LCD ISR cancellation path. A reset
   mid-frame can latch wrong colors. On an SDK upgrade, recheck the reset

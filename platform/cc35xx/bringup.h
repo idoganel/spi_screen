@@ -20,6 +20,8 @@
 #define CC35_PRIO_MEDIA 1
 #define CC35_PRIO_AUDIO 2
 #endif
+/* Let video and audio meet their deadlines, but never run LEDs at idle priority. */
+#define CC35_PRIO_LED (CC35_PRIO_MEDIA > 1 ? CC35_PRIO_MEDIA - 1 : 1)
 #define CC35_PRIO_SYS_LOG 4
 void cc35_start(void (*task)(void *));
 void cc35_console_init(void);

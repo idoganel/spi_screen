@@ -11,8 +11,8 @@
 #include "lcd_console.h"
 #include "lvport.h"
 #include "fan.h"
-#if CC35_LED_POC
-#include "led_poc.h"
+#if CC35_LED
+#include "led_strip.h"
 #endif
 #include "sys_stats.h"
 #if CC35_LVGL_DEMOS
@@ -132,8 +132,9 @@ static void cc35_app(void *arg)
 #endif
     cc35_memory_report();
     lcd_console_help();
-#if CC35_LED_POC
-    led_poc_help();
+#if CC35_LED
+    if (led_strip_start()) { cc35_console_write("LED START ERROR\r\n"); }
+    led_strip_help();
 #endif
 #if CC35_XFLASH
     xflash_console_help();
@@ -161,9 +162,6 @@ static void cc35_app(void *arg)
 #endif
 #endif
         uint32_t now = (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS;
-#if CC35_LED_POC
-        led_poc_poll(now);
-#endif
         if ((used || overflow) && now - last_byte >= 5000) {
             wifi_join_zero(line, sizeof(line)); used = 0; overflow = 0;
             cc35_console_write("ERROR incomplete line cleared\r\n> ");
@@ -186,8 +184,8 @@ static void cc35_app(void *arg)
                 else if (sys_timeline_command(line)) { }
                 else if (lcd_console_diagnostics(line)) { }
                 else if (fan_console_command(line)) { }
-#if CC35_LED_POC
-                else if (led_poc_command(line, now)) { }
+#if CC35_LED
+                else if (led_strip_command(line)) { }
 #endif
                 else if (!strcmp(line, "BENCH INFO")) {
                     snprintf(banner, sizeof(banner), "BENCH build=%s variant=%s spi_hz=%lu hsm=%s prio=%s trace=%u hif=%s"
@@ -246,6 +244,9 @@ static void cc35_app(void *arg)
                     lcd_console_command(line);
                     if (help) {
                         lvport_help();
+#if CC35_LED
+                        led_strip_help();
+#endif
 #if CC35_HSM_I2S_TEST
                         hsm_i2s_test_help();
 #endif
