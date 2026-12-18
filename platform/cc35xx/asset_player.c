@@ -1,3 +1,55 @@
+#include "asset_pack.h"
+#include "st7789.h"
+#if CC35_LED
+#include "led_fx.h"
+
+static void asset_player_ambient(const uint8_t *pixels, st7789_order_t order, uint32_t *colors)
+{
+    /* Sample the centres of 5 x 5 cells per column. Accumulate in 565
+     * precision and round only once, when scaling the mean to 8 bits. */
+    const unsigned hi = order == ST7789_ORDER_NATIVE ? 1u : 0u;
+    const unsigned lo = 1u - hi;
+    for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) {
+        unsigned r = 0, g = 0, b = 0;
+        for (unsigned y = 3; y < ASSET_BAND_ROWS; y += 7) {
+            const uint8_t *row = pixels + (y * 240u + i * 40u) * 2u;
+            for (unsigned x = 4; x < 40; x += 8) {
+                unsigned pixel = ((unsigned)row[2 * x + hi] << 8) | row[2 * x + lo];
+                r += pixel >> 11;
+                g += (pixel >> 5) & 63u;
+                b += pixel & 31u;
+            }
+        }
+        r = (r * 255u + 25u * 31u / 2) / (25u * 31u);
+        g = (g * 255u + 25u * 63u / 2) / (25u * 63u);
+        b = (b * 255u + 25u * 31u / 2) / (25u * 31u);
+        colors[i] = (r << 16) | (g << 8) | b;
+    }
+}
+#endif
+
+static int asset_player_send(void *context, unsigned band, const void *pixels, uint32_t bytes)
+{
+    (void)context;
+#if CC35_VIDEO_XFER == 1
+    const st7789_order_t order = ST7789_ORDER_NATIVE;
+#else
+    const st7789_order_t order = ST7789_ORDER_WIRE;
+#endif
+    int error = st7789_set_window(0, (uint16_t)(band * ASSET_BAND_ROWS), 240,
+        (uint16_t)(band == 7 ? 2 : ASSET_BAND_ROWS)) ||
+        st7789_write_async(pixels, bytes / 2, order);
+#if CC35_LED
+    /* Both players share this callback. The LCD test has no play context.
+     * Read the immutable band while the LCD DMA is in flight. */
+    if (!error && context && band == 0 && bytes == ASSET_BAND_BYTES) {
+        asset_player_ambient(pixels, order, context);
+    }
+#endif
+    return error;
+}
+
+#ifndef ASSET_PLAYER_AMBIENT_TEST
 #include "asset_player.h"
 #include "play_stop.h"
 #include "asset_runtime.h"
@@ -21,7 +73,6 @@
 #include "idle.h"
 #include "sys_metrics.h"
 #include "sys_stats.h"
-#include "st7789.h"
 #include "ui_assets.h"
 #include "video_prefetch.h"
 #include "video_profile.h"
@@ -274,19 +325,6 @@ static void asset_player_swap(uint8_t *pixels, uint32_t bytes)
 }
 #endif
 
-static int asset_player_send(void *context, unsigned band, const void *pixels, uint32_t bytes)
-{
-    (void)context;
-#if CC35_VIDEO_XFER == 1
-    const st7789_order_t order = ST7789_ORDER_NATIVE;
-#else
-    const st7789_order_t order = ST7789_ORDER_WIRE;
-#endif
-    return st7789_set_window(0, (uint16_t)(band * ASSET_BAND_ROWS), 240,
-        (uint16_t)(band == 7 ? 2 : ASSET_BAND_ROWS)) ||
-        st7789_write_async(pixels, bytes / 2, order);
-}
-
 #if CC35_VIDEO_PROFILE
 static int asset_player_mem_bench(void)
 {
@@ -430,10 +468,16 @@ static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
     uint32_t start_tick = (uint32_t)xTaskGetTickCount(), idle = cc35_idle_ticks();
     asset_pipeline_t pipeline;
     asset_pipeline_begin(&pipeline);
+#if CC35_LED
+    uint32_t ambient[LED_STRIP_COUNT] = {0};
+#endif
     asset_playback_io_t io = {
         .buffers = {(uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, CC35_VIDEO_XFER == 1, 0),
                     (uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, CC35_VIDEO_XFER == 1, 1)},
         .clock = asset_player_clock, .wait = asset_player_wait, .send = asset_player_send,
+#if CC35_LED
+        .context = ambient,
+#endif
 #if CC35_VIDEO_XFER == 1
         .swap = asset_player_swap,
 #endif
@@ -503,6 +547,10 @@ static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
             compressed += stats.compressed; decoded += stats.decoded; sent += stats.sent;
             if (stats.decode > maximum) { maximum = stats.decode; }
             if (errors) { break; }
+#if CC35_LED
+            /* SKIP leaves the cached top intact, even on an all-SKIP frame. */
+            led_strip_ambient(ambient);
+#endif
             ++frames;
             uint32_t stamp_us = sys_video_frame_stamp(frame_start_us, done_us, stats.sent != 0, &latency_us);
             uint32_t now = prof_cycles();
@@ -966,3 +1014,4 @@ size_t asset_player_snapshot(char *out, size_t capacity)
     if (capacity - used < 3) { return 0; } memcpy(out + used, "]}", 3); return used + 2;
 }
 #endif
+#endif /* ASSET_PLAYER_AMBIENT_TEST */

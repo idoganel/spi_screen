@@ -13,6 +13,18 @@ if(MSVC)
 endif()
 add_test(NAME led_strip_effects_scheduler_waveform_dma COMMAND test_led_strip)
 set_tests_properties(led_strip_effects_scheduler_waveform_dma PROPERTIES TIMEOUT 10)
+foreach(xfer 0 1)
+    add_executable(test_led_fx_ambient_${xfer} test_led_fx_ambient.c ../../platform/cc35xx/led_fx.c
+        ../../platform/cc35xx/led_fx_ota.c ../../platform/cc35xx/led_fx_fan.c
+        ../../platform/cc35xx/led_fx_ambient.c)
+    target_include_directories(test_led_fx_ambient_${xfer} PRIVATE . ../../platform/cc35xx ../../assets)
+    target_compile_definitions(test_led_fx_ambient_${xfer} PRIVATE LED_STRIP_HOST_TEST=1 CC35_LED=1
+        CC35_MEDIA_PRIO=2 CC35_VIDEO_XFER=${xfer})
+    if(MSVC)
+        target_compile_options(test_led_fx_ambient_${xfer} PRIVATE /W4 /WX)
+    endif()
+    add_test(NAME led_fx_ambient_xfer_${xfer} COMMAND test_led_fx_ambient_${xfer})
+endforeach()
 add_executable(test_xflash test_xflash.c ../../platform/cc35xx/xflash_core.c ../../platform/cc35xx/st7789_dma_diag.c)
 target_include_directories(test_xflash PRIVATE ../../platform/cc35xx)
 target_compile_definitions(test_xflash PRIVATE _CRT_SECURE_NO_WARNINGS)

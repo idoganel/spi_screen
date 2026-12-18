@@ -92,11 +92,29 @@ void led_strip_fan(unsigned duty_pct)
     taskEXIT_CRITICAL();
 }
 
-void led_strip_ambient(uint32_t rgb)
+void (led_strip_ambient)(const uint32_t rgb[LED_STRIP_COUNT])
 {
+    /* Playback is the sole ambient writer. Resolve an interrupted fade
+     * outside the critical section, at full brightness like the LED task. */
+    uint32_t now = led_strip_now_ms();
+    bool fresh = led_strip_inputs.have_ambient &&
+                 now - led_strip_inputs.ambient_ms < LED_FX_AMBIENT_MS;
+    uint32_t colors[LED_STRIP_COUNT], from[LED_STRIP_COUNT];
+    for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) {
+        colors[i] = rgb[i] & 0xffffffu;
+    }
+    bool changed = !fresh || memcmp(colors, led_strip_inputs.ambient_colors, sizeof(colors)) != 0;
+    if (changed && fresh) { led_fx_ambient(&led_strip_inputs, now, from); }
+
     taskENTER_CRITICAL();
-    led_strip_inputs.ambient_rgb = rgb & 0xffffffu;
-    led_strip_inputs.ambient_ms = led_strip_now_ms();
+    if (changed) {
+        if (fresh) { memcpy(led_strip_inputs.ambient_from, from, sizeof(from)); }
+        memcpy(led_strip_inputs.ambient_colors, colors, sizeof(colors));
+        led_strip_inputs.ambient_changed_ms = now;
+        led_strip_inputs.ambient_blend = fresh;
+        led_strip_inputs.ambient_columns = true;
+    }
+    led_strip_inputs.ambient_ms = now;
     led_strip_inputs.have_ambient = true;
     taskEXIT_CRITICAL();
 }

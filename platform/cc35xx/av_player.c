@@ -9,6 +9,9 @@
 #include "prof.h"
 #include "st7789.h"
 #include "video_profile.h"
+#if CC35_LED
+#include "led_strip.h"
+#endif
 #if CC35_WIFI
 #include "asset_service.h"
 #endif
@@ -237,6 +240,11 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
             decode += frame_decode;
             if (frame_decode > maximum) { maximum = frame_decode; }
             if (!error) {
+#if CC35_LED
+                /* The shared send callback replaces these colours on band 0.
+                 * Refresh even if no bands were sent for this frame. */
+                led_strip_ambient((const uint32_t *)io->context);
+#endif
                 asset_av_present(&av, frame, audio_i2s_position() - base);
                 /* Pixel frames complete after decode and SPI (~25 ms for a full frame), but a frame
                  * with only SKIP bands completes at once, which made the gap before it

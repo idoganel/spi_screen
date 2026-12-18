@@ -56,7 +56,7 @@ the POC into the base of the product. Ordered by dependency; sizes are rough.
 | EXP1 | Repeatable export of a clean public copy (allowlist, rewrites, leak check, MIT licence, public README) for a new repository with fresh history (spec `docs/tasks/EXP1.md`) | Implemented 2026-12-18. See [public export](public-export.md). Private and exported Win32 checks, leak scan and unsigned firmware build passed. Signing untested. |
 | LED2 | Update progress on the LEDs (spec `docs/tasks/LED2.md`) | in progress |
 | LED3 | Fan speed shown as heat on the LEDs (spec `docs/tasks/LED3.md`) | in progress |
-| LED4 | Ambient light from the video on the LEDs (spec `docs/tasks/LED4.md`) | in progress |
+| LED4 | Ambient light from the video on the LEDs (spec `docs/tasks/LED4.md`) | Implemented 2026-12-18. Wire and native host tests passed. Unsigned link and [board check](led-poc.md#video-ambient-light) pending |
 | VP2 | Video pipeline phase 2: per-band XOR-delta coding, pack format revision (planned; `docs/tasks/VP2.md`, host model: 54% of today on the YouTube cut) | Storage and decode for real footage | M | VP1 |
 | SIV3 | SIV2 on TI's 16 MB flash board (flash part to be named by the owner; Toolbox 4.3.23 calls IS25WJ128F and MX25U12843G experimental; 16 MB OTA map, about 6.7 MB per vendor slot) | Product-size updates | S | SIV2, hardware |
 | I2S1 | Opt-in board test: continuous I2S tone under HSM load, with CPU-only control and LCD DMA, to confirm or rule out the SDK comment "no I2S while the HSM is in use" (`docs/software-limitations.md` #17, owner request 2026-11-25) — **built 2026-11-25, host-verified, board pending** (`docs/tasks/I2S1-board-handoff.md`) | Decides whether audio may play during an encrypted update or TLS | S | A5 |

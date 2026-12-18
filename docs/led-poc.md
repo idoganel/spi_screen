@@ -200,3 +200,41 @@ Check for gaps between symbols on LV1. If LV1 looks correct but short
 high pulses collapse at DIN, try shorter wiring or a fast push-pull
 translator rated for 1.8 V input and 5 V output. An SPI or I2C label
 alone gives no guarantee that the 300 ns pulses survive.
+
+## Video ambient light
+
+In AUTO, full-screen playback extends the top of the picture onto the
+strip. Mount the DIN end on the left. LED 1 follows x=0–39, LED 2 follows
+x=40–79 and so on through LED 6 at x=200–239. Each colour averages a
+5×5 grid in rows 0–33. The shared LCD callback reads RGB565 in wire
+order or, after the host16dmem swap, native order.
+
+Both players pass six left-to-right `0xRRGGBB` values to
+`led_strip_ambient(colors)` after every successful frame. A skipped top
+band keeps the last six averages, even when the whole frame is skipped.
+The first sample after expiry appears immediately. Changes blend over
+100 ms, starting from the current colour if another cut arrives mid-fade.
+The effect expands the channel range by about 12.5% where there is room
+and treats a brightest channel below 16 as black. The common brightness
+cap still applies. OTA takes priority. The fan effect resumes on the first
+LED tick at least 250 ms after the last sample.
+
+To check on the signed 16 MB demo with no OTA active, close the console
+and load the local five-second test clips into PSRAM (replace COM25 as needed).
+
+```powershell
+python -B tools/assetpack.py testpack build/led4-av.bin --av
+python -B tools/packload.py COM25 build/led4-av.bin --dest psram --console-baud 4000000
+```
+
+1. Reopen the console at 4,000,000 baud, 8N1. Use `LED TEST` to confirm
+   red is on the left and magenta on the right. Set `LED BRIGHT 25`,
+   then `LED AUTO` and record `LED STATUS`.
+2. Run `ASSET PLAY av_motion 2` and `ASSET PLAY av_motion 2 noaudio`.
+   Look for the same left-to-right colours following the upper edge in
+   both runs, with smooth cuts. Expect 300 frames per run and no errors.
+3. Run `ASSET PLAY av_sync 1`. The white flashes should give soft pulses.
+   Between flashes the strip should stay dark for the held black frames,
+   without coloured speckles or the fan pattern.
+4. Wait 350 ms after playback and check `LED STATUS` for
+   `mode=auto effect=fan`, an advancing frame count and `errors=0`.
