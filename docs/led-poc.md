@@ -34,6 +34,30 @@ build/ring-test.mp4 --seconds 10 --fps 30`. It was uploaded with
 `tools/packpush.py`, which takes about 10 s against about 100 s over the
 serial `packload.py`.
 
+CPU cost of the ring, measured as for LED1 and LED2-LED4: `v_real` twice
+with audio, verify-only `update-0.4.0.0.siv` at 250 KB/s, `SYS CPU` over the
+10 s play. Three runs per column, mean (range):
+
+| Measurement | `LED AUTO` | `LED OFF` | Six-LED strip, 2026-12-18 (AUTO / OFF) |
+| --- | ---: | ---: | ---: |
+| CPU idle | 29.91% (29.84–29.95) | 30.85% (30.53–31.09) | 29.70% / 30.35% |
+| `led` task | 0.52% (0.51–0.52) | 0 | 0.43% / 0 |
+| `lcd_console` (player and edge sampling) | 27.10% | 27.03% | 26.73% / 26.73% |
+| Video decode avg | 9,073–9,116 µs | 9,055–9,079 µs | 9,131 / 9,113 µs |
+| Late frames / underruns | 0 / 0 | 0 / 0 | 0 / 0 |
+
+- The ring costs about 0.9 points of idle while it runs, against 0.65 for
+  the strip. The `led` task accounts for 0.52 points (16 pixels to encode
+  instead of 6). The rest is interrupts and task switches, which `SYS CPU`
+  does not charge to a task.
+- The edge sampling runs during every play, even with `LED OFF`, so the
+  on/off columns cannot show it. Against the strip build, `lcd_console`
+  rose about 0.35 points, which works out at about 115 µs a frame (LED5
+  estimated 80 µs). That figure compares a single strip run with three
+  ring runs from different days.
+- In total the ring costs about 1.3 points against a build without LEDs,
+  and nothing measurable in playback.
+
 Not run on the ring: the green install fill and the amber erase. They
 share the code paths checked on the strip on 2026-12-18.
 
