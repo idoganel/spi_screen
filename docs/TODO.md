@@ -43,7 +43,7 @@ Open checks that need a board. Task specs and finished work are in [ROADMAP.md](
 
 **Afterwards.** Put the result in [demo-qa.md](demo-qa.md), sections 4 and 5.
 
-## 3. LEDs freeze for 2.6 s at the end of a Wi-Fi pack upload
+## 3. LEDs freeze for 2.6 s at the end of a Wi-Fi pack upload (done)
 
 **Found.** 2026-12-19, LED5 ring test, image `0.6.0.6`. `LED AUTO`, then a 6.3 MB `tools/packpush.py` upload without play: worst LED gap 2,622 ms. The play that followed had a 67 ms worst gap.
 
@@ -53,9 +53,20 @@ The upload reply and `/status` → `last_upload` report elapsed time on the LED 
 
 **Host measurement.** Win32 Release `test_assets`, ten passes over the same 6,300,000 bytes, median of three runs. The old CRC reached 164.9 MB/s and the byte table reached 310.3 MB/s. Counting both CRCs gives about 6.4 ms/MB on the host.
 
-**Board estimates, pending measurement.** If CRC work accounted for most of the old gap and the M33 sees a similar speedup, allow about 220 ms/MB during reception (2,622 ms ÷ 6.3 MB ÷ 1.88). The 300-frame ring clip has 2,400 descriptors (28,800 bytes, a few ms) and no audio. For clips with audio, validation checks one descriptor per frame (at most 150 per track) and a few ADPCM bytes per block. Allow a few ms for retention, which writes a 64-byte header between two cache flushes. None of these steps scans the full payload. With up to one 15 ms sleep for the paused LVGL task, expect roughly 5–30 ms for the finish on the fan screen.
+**Board result, 2026-12-20: done.** Board #2X, `LED AUTO` before each upload, `tools/packpush.py` without play, Wi-Fi already joined.
 
-- [ ] Compare signed 16 MB demos `0.6.0.6` and `0.6.0.7` on board #2X with Wi-Fi already joined. For each run issue `LED AUTO` to reset the gap, then `LED STATUS`, run `python -B tools/packpush.py <IP> build/ring-test.bin` without play, wait for another LED frame and issue `LED STATUS` again. Record `max_gap_us`, errors, upload seconds (`bytes / (1000 × host_kb_s)`) and the new `finish_ms` and `crc_ms`. Look for `finish_ms < 50`, no multi-second LED gap and zero new LED errors.
+| | `0.6.0.6` (before), 3 runs | `0.6.0.7` (UPL1), 3 runs |
+| --- | ---: | ---: |
+| Worst LED gap, 6.3 MB `ring-test.bin` | 2,617 / 2,623 / 2,679 ms | 46 / 36 / 38 ms |
+| `finish_ms` (console task) | about 2,600 (not reported) | 11.5 / 11.4 / 11.4 |
+| `crc_ms` (HTTP task, during the upload) | none | 2,358 / 2,176 / 2,296 |
+| Board upload speed | 604 / 570 / 630 KB/s | 736 / 451 / 671 KB/s |
+| LED errors | 0 | 0 |
+
+- The demo pack (4.99 MB, video and audio) took `finish_ms` 13.5–19.5 ms with a 49 ms worst LED gap, and played clean afterwards.
+- A copy with one byte flipped in the middle, sent with a raw HTTP POST because `packpush.py` refuses a pack with a bad CRC, was rejected with HTTP 422 `reason=crc` in 2.8 ms.
+- The upload reply should now arrive about 2.6 s sooner. The Wi-Fi speed varied too much between runs (451–736 KB/s) to show that in these numbers.
+- On the board the CRC runs at about 2.8 MB/s for both CRCs together, about 0.36 s per MB. That is only about 15% faster per pass than the old 4-bit table, not the 1.9× seen on the host, so the cost is probably reading the data back from PSRAM. It now runs in the lowest-priority task while the data arrives at about 0.6 MB/s, so it does not slow the upload. If it ever matters: CRC the receive buffer before the copy to PSRAM, or derive the whole-pack CRC from the entry CRCs with CRC combining.
 
 ## 4. Half-second stall when Wi-Fi joins again
 
