@@ -42,3 +42,21 @@ Open checks that need a board. Task specs and finished work are in [ROADMAP.md](
 **Record.** Frame rate during the erase, longest and p99 frame gap, late frames, erase time, and how much later than normal the clip ends. Take the times from the frame trace or another real-time clock source. The 1 ms system tick loses time during an erase.
 
 **Afterwards.** Put the result in [demo-qa.md](demo-qa.md), sections 4 and 5.
+
+## 3. LEDs freeze for 2.6 s at the end of a Wi-Fi pack upload
+
+**Found.** 2026-12-19, LED5 ring test, image `0.6.0.6`. `LED AUTO`, then a 6.3 MB `tools/packpush.py` upload without play: worst LED gap 2,622 ms. The play that followed had a 67 ms worst gap.
+
+**Cause (from the code, not yet timed).** `asset_player_receive_finish()` runs `asset_pack_open()` in the console task (priority 8, above the LED task at 7). It checks the CRC of the whole pack in PSRAM with the 4-bit table in `assets/asset_pack.c`, about 2.4 MB/s. LVGL is paused during an upload, so only the LEDs show it.
+
+**Options.**
+- [ ] Time `asset_pack_open()` on the board for a 6.3 MB pack to confirm.
+- [ ] Compute the CRC while the HTTP task (priority 1) receives the body, so the finish step only compares it. This also returns the upload reply about 2.6 s sooner.
+- [ ] Or use a 256-entry byte table (1 KB, about twice as fast), or pause the check every 30 ms so the LED task can run.
+
+## 4. Half-second stall when Wi-Fi joins again
+
+**Found.** 2026-12-19, image `0.6.0.6`. `tools/wifi.py join` while the board was already joined: worst LED gap 34 ms before, 577 ms after. The first join after a boot showed a 542 ms LED transfer. The screen stalls too.
+
+- [ ] Find which step holds the CPU or masks interrupts (profile write to flash, disconnect/reconnect).
+- [ ] Decide whether it matters: it happens only on a join, not during a demo.

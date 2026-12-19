@@ -6,7 +6,42 @@ seen from the front. [Calibrate the ring](#ring-mapping) before checking
 the fan, update and video effects through the diffuser. The LCD, fan,
 I2S and buttons keep the [product pinout](pinout.md).
 
-The three dated results below cover the original six-LED strip. Ring measurements are pending.
+The ring result comes first. The three dated results after it cover the
+original six-LED strip.
+
+## LED5 ring board result, 2026-12-19
+
+Board #2X, 16-LED ring in the case, signed demo image `0.6.0.6`
+(`8a10944`), installed over Wi-Fi. The programmer wrote slot 1, but
+the board kept booting `0.6.0.5` from slot 2, which an earlier Wi-Fi
+install had made primary. Fan as the look-now signal, owner watching the
+ring.
+
+| Step | Owner saw | Board |
+| --- | --- | --- |
+| `LED RING 0 CW`, `LED TEST` | red at 12, green next clockwise, blue at 3, rest dim white | default mapping correct: `CC35_LED_RING_TOP=0`, `CC35_LED_RING_CW=1` |
+| `FAN 100`, `50`, `10`, `0`, `LED RUN` | worked | 0 errors, worst gap 34–65 ms |
+| `v_real` with audio, twice | too plain to judge | 300 frames, 0 late, 0 underruns, A/V 0/24/26 ms |
+| `ring_test` (below), twice | "looks great", no freeze during the video | 29.999 fps, 0 late, worst LED gap 67 ms |
+| Verify `update-0.6.0.6.siv`, then a tampered file | worked | passed in 13.7 s; tampered rejected with `reason=tag` on chunk 1 |
+
+`ring_test` is a 10 s 240×240 clip made for the ring: 6 s of a colour
+wheel turning clockwise once every 3 s, then 4 s of a warm dot
+running round the border, 15 px in, once every 2 s. It was generated with
+numpy and ffmpeg (`build/ring-test.mp4`, git-ignored) and packed with
+`tools/assetpack.py build build/ring-test.bin --video ring_test
+build/ring-test.mp4 --seconds 10 --fps 30`. It was uploaded with
+`tools/packpush.py`, which takes about 10 s against about 100 s over the
+serial `packload.py`.
+
+Not run on the ring: the green install fill and the amber erase. They
+share the code paths checked on the strip on 2026-12-18.
+
+Two stalls showed up that the ring did not cause ([TODO](TODO.md) items 3 and 4):
+
+- The LEDs freeze for 2.6 s at the end of a 6.3 MB Wi-Fi pack upload,
+  while the board checks the pack's CRC above the LED task's priority.
+- `tools/wifi.py join` stalls everything for about 0.55 s once.
 
 ## LED1 board result, 2026-12-18
 
