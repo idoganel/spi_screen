@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#define LED_STRIP_COUNT 16u
+
 typedef enum {
     LED_STRIP_OTA_IDLE,
     LED_STRIP_OTA_VERIFYING,
@@ -15,13 +17,14 @@ typedef enum {
 /* Nonblocking latest values from task context. RGB is 0xRRGGBB. */
 void led_strip_ota(led_strip_ota_phase_t phase, unsigned permille);
 void led_strip_fan(unsigned duty_pct);
-/* The video producer supplies six colours from left to right. */
-void led_strip_ambient(const uint32_t rgb[6]);
+/* Ring positions run clockwise from 12 o'clock as seen from the front. */
+void led_strip_ambient(const uint32_t rgb[LED_STRIP_COUNT]);
 
 /* Preserve the original single-colour call as a broadcast. */
 static inline void led_strip_ambient_solid(uint32_t rgb)
 {
-    const uint32_t colors[6] = {rgb, rgb, rgb, rgb, rgb, rgb};
+    uint32_t colors[LED_STRIP_COUNT];
+    for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) { colors[i] = rgb; }
     led_strip_ambient(colors);
 }
 #define led_strip_ambient(rgb) _Generic((rgb), uint32_t *: led_strip_ambient, \

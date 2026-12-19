@@ -1,11 +1,12 @@
-# Six WS2812B LEDs on SPI0
+# 16-LED WS2812B ring on SPI0
 
-The 16 MB demo starts the strip in AUTO at 25% brightness. The LCD, fan,
-I2S and buttons keep the [product pinout](pinout.md). The LED task
-keeps animating through video with audio and a Wi-Fi update check
-([LED1 board result](#led1-board-result-2026-12-18)). Update progress, fan
-heat and video ambient light run on the board
-([LED2-LED4 board result](#led2-led4-board-result-2026-12-18)).
+The 16 MB demo starts one chain of 16 LEDs around the 240×240 display
+in AUTO at 25% brightness. Positions run clockwise from 12 o'clock as
+seen from the front. [Calibrate the ring](#ring-mapping) before checking
+the fan, update and video effects through the diffuser. The LCD, fan,
+I2S and buttons keep the [product pinout](pinout.md).
+
+The three dated results below cover the original six-LED strip. Ring measurements are pending.
 
 ## LED1 board result, 2026-12-18
 
@@ -175,39 +176,54 @@ the per-frame snapshot. Rendering and SPI run outside it. The pure
 1. `led_strip_ota(phase, permille)` takes priority while verifying, erasing
    or writing. Progress saturates at 1000. Passed and failed stay visible
    for 3 seconds after arrival, even if idle follows immediately.
-2. `led_strip_ambient(rgb)` supplies a 0xRRGGBB color for 250 ms. Black
-   is a valid sample. Each new sample renews the window.
+2. `led_strip_ambient(colors)` supplies 16 clockwise 0xRRGGBB colours for
+   250 ms. A single colour broadcasts to the entire ring. Black is valid.
+   Each new sample renews the window.
 3. `led_strip_fan(duty_pct)` supplies the fallback duty, capped at 100%.
 
-Only tests publish inputs in LED1. The fan and OTA effects use the cyan
-chase, and ambient fills all six pixels with the supplied color. LED2–LED4
-will add producers and replace the corresponding `led_fx_*.c` effects.
 A common brightness percentage scales every RGB channel after rendering.
+The wire encoder alone translates ring positions to physical chain indices.
+RUN overrides AUTO with one soft cyan dot travelling clockwise every 2 s.
 
 ## Build
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -MakeVariables "CC35_DEMO=1 CC35_FLASH_MB=16 VERSION=0.6.0.2"
+powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -MakeVariables "CC35_DEMO=1 CC35_FLASH_MB=16 VERSION=0.6.0.6"
 ```
 
 The 16 MB demo targets W25Q12PW and defaults to `CC35_LED=1 CC35_XFLASH=0`.
-Only use the resulting image in `build/mb16/0.6.0.2/` on the 16 MB layout.
+Only use the resulting image in `build/mb16/0.6.0.6/` on the 16 MB layout.
 Other presets default to `CC35_LED=0`. To opt in, set `CC35_LED=1 CC35_XFLASH=0`.
-The strip uses the existing SysConfig SPI0 instance `CONFIG_SPI_XFLASH`.
+The ring uses the existing SysConfig SPI0 instance `CONFIG_SPI_XFLASH`.
 The build rejects X1 flash, OTA lite and SDK LCD DMA when LEDs are enabled.
-Disconnect the strip before switching to X1. The LEDs have no chip select
+Disconnect the ring before switching to X1. The LEDs have no chip select
 and see every flash command.
+
+The unsigned 16 MB demo links below used the same 62,358-byte short
+test pack and version `0.6.0.6`. The LED buffer stays in DMEM and the
+task stack stays at 2,048 bytes. Sizes from `tools/memmap.py` are in bytes.
+
+| Region | Six LEDs used | Ring used | Change | Ring free |
+| --- | ---: | ---: | ---: | ---: |
+| Main flash | 1,756,388 | 1,757,184 | +796 | 4,987,904 |
+| DMEM | 492,565 | 492,805 | +240 | 27,947 |
+| DTCM | 54,577 | 54,653 | +76 | 10,882 |
 
 ## Wire with power off
 
 | Connection | Destination |
 | --- | --- |
 | Converter LV | Verified 1.8 V VIO2 reference near J11/J14 |
-| Converter HV | Regulated 5 V strip supply |
-| Ground | Common ground for LaunchPad, both converter sides and strip |
+| Converter HV | Regulated 5 V ring supply |
+| Ground | Common ground for LaunchPad, both converter sides and ring |
 | BP.15 / GPIO29 | LV1 |
-| HV1 | DIN of the first LED, following the arrows toward LED 6 |
-| Strip +5 V | 5 V supply sized for the strip |
+| HV1 | DIN of chain index 0. Follow the arrows through index 15 and leave the last DOUT open |
+| Ring +5 V | Regulated 5 V supply sized for all 16 LEDs |
+
+Assuming 60 mA per LED at full white (20 mA per channel), the ring draws
+up to about **240 mA** on average at the default 25% cap or **960 mA**
+at `LED BRIGHT 100`. Allow for full-current PWM peaks, controller idle
+current and supply margin. These are LED estimates, excluding the board.
 
 Keep the data wires short. Leave BP.7 (clock), BP.14 (input) and BP.18
 (flash select) unconnected. Keep 3.3 V and 5 V off VIO2. Check the
@@ -227,11 +243,12 @@ Use uppercase commands at 4,000,000 baud, 8N1 (COM25 on LS420DOM).
 | Command | Expected result |
 | --- | --- |
 | `LED AUTO` | `LED OK`, select effects automatically at about 30 frames/s (boot default) |
-| `LED RUN` | `LED OK`, force the cyan chase regardless of inputs |
-| `LED TEST` | `LED OK`, static red, green, blue, yellow, cyan, magenta from DIN |
+| `LED RUN` | `LED OK`, force one clockwise cyan dot, 2 s per turn |
+| `LED TEST` | `LED OK`, red at 12, green one step clockwise, blue at 3, the rest dim white |
+| `LED RING <0-15> <CW\|CCW>` | `LED OK`, set the top index and chain direction until reset. TEST refreshes immediately |
 | `LED OFF` | `LED OK`, one dark frame then a stable frame count |
 | `LED BRIGHT <0-100>` | `LED OK`, scale the next animation frame or refresh TEST immediately. Default 25. Zero keeps animation timing active |
-| `LED STATUS` | `LED running=1 frames=… errors=0 max_transfer_us=… mode=auto effect=fan bright=25 max_gap_us=…` |
+| `LED STATUS` | `LED running=1 frames=… errors=0 max_transfer_us=… mode=auto effect=fan bright=25 max_gap_us=… top=0 cw=1` |
 
 `frames` counts successful SPI transfers including manual frames.
 `max_gap_us` measures the longest interval between consecutive animated
@@ -241,12 +258,28 @@ including scheduling delays. Neither field measures CPU time.
 
 A failed transfer increments `errors`, stops animation and closes the
 handle. A synchronous failure prints `LED ERROR SPI0`. The next send
-tries to reopen the bus. The strip provides no acknowledgment and can
+tries to reopen the bus. The ring provides no acknowledgment and can
 retain its last colors after a failure.
+
+## Ring mapping
+
+1. Face the display. Send `LED BRIGHT 25`, `LED RING 0 CW`, then `LED TEST`.
+   Red now marks chain index 0 and green marks index 1.
+2. If green is clockwise from red, use `CW` (`CC35_LED_RING_CW=1`).
+   Otherwise use `CCW` (`CC35_LED_RING_CW=0`). Count **steps** from red
+   toward green until you reach 12 o'clock, starting with red as zero.
+   That count is `CC35_LED_RING_TOP`.
+3. Send `LED RING <count> <direction>`, for example `LED RING 5 CCW`.
+   Red should now be at 12, green one step clockwise and blue at 3.
+   The other 13 LEDs glow dim white. Check `LED STATUS` for `top=5 cw=0`
+   in this example, then try `LED RUN` and return to `LED AUTO`.
+4. Reset restores the build settings (defaults `top=0 cw=1`). For a fixed
+   mount, add both settings to the make variables, for example
+   `CC35_LED_RING_TOP=5 CC35_LED_RING_CW=0`.
 
 ## Board retest
 
-1. Use the signed 16 MB demo with the strip wired as above and Wi-Fi
+1. Use the signed 16 MB demo with the ring wired and mapped as above and Wi-Fi
    joined. Load the five-second A/V clip into PSRAM with
    `python -B tools/packload.py <COM> build/demo-real-av.bin --dest psram`.
 2. On the console issue `LED AUTO`, `SYS RESET`, then `LED STATUS`.
@@ -270,13 +303,14 @@ retain its last colors after a failure.
 The SDK sleeps the calling task on a DMA completion semaphore. TX channel
 4 reads one aligned DMEM buffer. RX uses channel 5 and the SDK discard
 buffer. The [SPI0 reset guard](software-limitations.md#15-spi0-reset-guard-for-the-second-spi-bus-x1)
-also covers LCD reopen. The CPU prepares 144 symbols before each transfer.
+also covers LCD reopen. The CPU prepares 384 symbols before each transfer.
 There is no per-bit interrupt or frame-long interrupt mask.
 
-Probe LV1 and HV1 with the strip connected during RUN. The target trace
+Probe LV1 and HV1 with the ring connected during RUN. The target trace
 is one mode 1 transfer at 80 MHz / 12, MSB first. The 256 zero bytes
-at each end give 307.2 us low before and after the 144 GRB bits. Expect
-172.8 us of pulses and 787.2 us total bus time per update.
+at each end give 307.2 µs low before and after the 384 GRB bits. Expect
+460.8 µs of pulses and **1,075.2 µs** total bus time at 6.67 MHz.
+The 896-byte transfer (2 × 256 + 16 × 24) fits one 16,383-byte SDK DMA job.
 
 | LED bit | SPI byte | High | Low |
 | --- | --- | --- | --- |
@@ -298,11 +332,11 @@ Only the result indicates whether the board accepted the complete file.
 
 | Input | What to look for through the diffuser |
 | --- | --- |
-| Verifying | Blue fills from DIN. A soft highlight takes 1 s each way along the filled part. At 25% the second LED is half lit relative to its full coverage. |
-| Erasing | All six breathe amber about once per second during slot preparation, standalone erase or cleanup. The tick can slow during flash erase. There is no byte count. |
-| Writing | Green fills like blue, starting after the first successful install chunk. |
-| Passed | A verified file or staged image gives one green pulse over 1 s, then steady green for 2 s. |
-| Failed | Rejection gives three red flashes, each 200 ms on and 200 ms off, then steady red for 1.8 s. |
+| Verifying | Blue fills clockwise from 12 o'clock. The leading LED fades in with fractional coverage. At 40%, six LEDs are covered and the next has 40% coverage. A soft highlight circles the filled arc every 2 s. |
+| Erasing | The entire ring breathes amber about once per second during slot preparation, standalone erase or cleanup. The tick can slow during flash erase. There is no byte count. |
+| Writing | Green fills clockwise like blue, starting after the first successful install chunk. |
+| Passed | A verified file or staged image gives one green pulse across the ring over 1 s, then steady green for 2 s. |
+| Failed | The entire ring flashes red three times, each 200 ms on and 200 ms off, then stays red for 1.8 s. |
 | Idle | A successful standalone erase returns to ambient or fan immediately. A pass or failure stays visible for 3 s even if idle follows. |
 
 For a board check, use the signed 16 MB demo, Wi-Fi joined, and a newer
@@ -326,46 +360,58 @@ two steps erase and program the inactive slot.
 
 ## Fan heat
 
-In AUTO, the strip follows the last commanded PWM duty whenever OTA and
+In AUTO, the ring follows the last commanded PWM duty whenever OTA and
 ambient light are inactive. The fan publishes 0% at initialization and
-updates the strip on successful console or UI changes. The effect works
+updates the ring on successful console or UI changes. The effect works
 with the fan unplugged because it uses duty, independent of tachometer RPM.
 
 | Duty | Colour at the crest | Motion |
 | --- | --- | --- |
-| 0% | Cyan | All six breathe together once every 4 s |
-| 1% | Cyan | One pass from DIN to LED 6 every 3.33 s |
-| 50% | White | One pass every 0.88 s |
-| 100% | Orange | One pass every 0.50 s |
+| 0% | Cyan | All 16 breathe together once every 4 s |
+| 1% | Cyan | One clockwise turn every 3.33 s |
+| 50% | White | One clockwise turn every 0.88 s |
+| 100% | Orange | One clockwise turn every 0.50 s |
 
-On the first idle frame, the LED at DIN lights first and the others fade
-in over 0.5 s. While running, the colours blend between the stops above
-and the wave speed rises linearly with duty. Even the dimmest part of the
-wave stays lit. The LED task keeps the phase and fade in static state
-inside `led_fx_fan`. Each new duty eases from the current colour and speed
-over 0.5 s, including a change made during a fade.
+Two broad, opposite lobes rotate together. Each position sees two crests
+per turn. Even the dimmest part stays lit. The colours blend between the
+stops above and the speed rises linearly with duty. Each new duty eases
+from the current colour and speed over 0.5 s, including a change made
+during a fade. The LED task keeps the rotation phase across changes.
 
-1. Boot the signed 16 MB demo with the strip wired as above. With playback
+1. Boot the signed 16 MB demo with the ring wired and mapped as above. With playback
    and updates idle, send `LED AUTO`, `LED BRIGHT 25` and `LED STATUS`.
    Expect `LED OK` for both settings and `mode=auto effect=fan bright=25`.
 2. Send `FAN 0`, `FAN 1`, `FAN 50`, then `FAN 100` at least five seconds
    apart. Check each `FAN OK duty=…%` reply and compare the glow behind
    the diffuser with the table. Watch for smooth movement without a flash
-   or a restart at DIN on speed changes.
-3. Send `FAN 0` again. Expect the wave to fade back into a uniform cyan
+   or a restart at 12 o'clock on speed changes.
+3. Send `FAN 0` again. Expect the lobes to fade back into a uniform cyan
    breath. Check `LED STATUS` again for increasing `frames` and `errors=0`.
 
 ## Video ambient light
 
-In AUTO, full-screen playback extends the top of the picture onto the
-strip. Mount the DIN end on the left. LED 1 follows x=0–39, LED 2 follows
-x=40–79 and so on through LED 6 at x=200–239. Each colour averages a
-5×5 grid in rows 0–33. The shared LCD callback reads RGB565 in wire
-order or, after the host16dmem swap, native order.
+In AUTO, each LED follows the screen edge where a ray from the centre
+through its position meets the square. Positions 0, 4, 8 and 12 face the
+top, right, bottom and left midpoints. Positions 2, 6, 10 and 14 face
+the corners. The other rays meet an edge about 50 px from its midpoint.
+Each colour averages a precomputed 4×4 grid just inside the edge, 32 px
+along by 20 px deep, or 20×20 px at a corner.
 
-Both players pass six left-to-right `0xRRGGBB` values to
-`led_strip_ambient(colors)` after every successful frame. A skipped top
-band keeps the last six averages, even when the whole frame is skipped.
+The shared LCD send callback samples RGB565 in wire or native order.
+Band 0 supplies the top and band 6 the bottom, ending at row 237.
+The last two rows in band 7 are unused. Each side patch crossing bands
+1/2 or 4/5 keeps separate channel sums for its two halves. Band 3 covers
+the side midpoints. A skipped band keeps its last contribution.
+Both players publish 16 clockwise `0xRRGGBB` values after every successful
+frame, even when all bands were skipped.
+
+Estimated sampling time for a full frame is about **80 µs at 160 MHz**.
+The TI Clang `-Oz` pixel loop has 14 instructions including two byte loads.
+Allowing 22 cycles per pixel × 256 pixels, 22 per band/grid check × 112,
+14 per sampled row × 64, 160 per grid contribution × 20 and 60 per band
+× 8 gives about 12,700 cycles. This estimate excludes preemption, cold
+cache misses and the existing once-per-frame publication. Board timing is pending.
+
 The first sample after expiry appears immediately. Changes blend over
 100 ms, starting from the current colour if another cut arrives mid-fade.
 The effect expands the channel range by about 12.5% where there is room
@@ -377,18 +423,18 @@ To check on the signed 16 MB demo with no OTA active, close the console
 and load the local five-second test clips into PSRAM (replace COM25 as needed).
 
 ```powershell
-python -B tools/assetpack.py testpack build/led4-av.bin --av
-python -B tools/packload.py COM25 build/led4-av.bin --dest psram --console-baud 4000000
+python -B tools/assetpack.py testpack build/led5-av.bin --av
+python -B tools/packload.py COM25 build/led5-av.bin --dest psram --console-baud 4000000
 ```
 
-1. Reopen the console at 4,000,000 baud, 8N1. Use `LED TEST` to confirm
-   red is on the left and magenta on the right. Set `LED BRIGHT 25`,
-   then `LED AUTO` and record `LED STATUS`.
+1. Reopen the console at 4,000,000 baud, 8N1. Check the
+   [ring mapping](#ring-mapping), set `LED BRIGHT 25`, then `LED AUTO`
+   and record `LED STATUS`.
 2. Run `ASSET PLAY av_motion 2` and `ASSET PLAY av_motion 2 noaudio`.
-   Look for the same left-to-right colours following the upper edge in
-   both runs, with smooth cuts. Expect 300 frames per run and no errors.
+   Look for colours following all four sides and corners in both runs,
+   with smooth cuts. Expect 300 frames per run and no errors.
 3. Run `ASSET PLAY av_sync 1`. The white flashes should give soft pulses.
-   Between flashes the strip should stay dark for the held black frames,
+   Between flashes the ring should stay dark for the held black frames,
    without coloured speckles or the fan pattern.
 4. Wait 350 ms after playback and check `LED STATUS` for
    `mode=auto effect=fan`, an advancing frame count and `errors=0`.
