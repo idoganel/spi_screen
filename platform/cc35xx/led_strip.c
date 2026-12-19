@@ -20,6 +20,9 @@
 #endif
 
 _Static_assert(CONFIG_GPIO_SPI_XFLASH_PICO == 29, "LED strip expects BP.15 (1.8 V)");
+_Static_assert(CC35_LED_RING_TOP >= 0 && CC35_LED_RING_TOP < LED_STRIP_COUNT,
+               "CC35_LED_RING_TOP must be a chain index");
+_Static_assert(CC35_LED_RING_CW == 0 || CC35_LED_RING_CW == 1, "CC35_LED_RING_CW must be 0 or 1");
 
 /* SPIWFF3DMA rounds the divider up. 80 MHz / (2 * 6) gives 150 ns per
  * SPI bit. Each byte starts high and ends low, including across DMA words. */
@@ -29,15 +32,22 @@ _Static_assert(CONFIG_GPIO_SPI_XFLASH_PICO == 29, "LED strip expects BP.15 (1.8 
 #define LED_STRIP_REPLY_MS 250u
 
 typedef struct {
-    enum { LED_STRIP_MODE, LED_STRIP_BRIGHT, LED_STRIP_STATUS } op;
+    uint8_t top;
+    bool cw;
+} led_strip_ring_t;
+
+typedef struct {
+    enum { LED_STRIP_MODE, LED_STRIP_BRIGHT, LED_STRIP_STATUS, LED_STRIP_RING } op;
     led_strip_mode_t mode;
-    unsigned brightness;
+    uint8_t brightness;
+    led_strip_ring_t ring;
 } led_strip_request_t;
 
 typedef struct {
     led_strip_mode_t mode;
     led_fx_t effect;
-    unsigned brightness;
+    uint8_t brightness;
+    led_strip_ring_t ring;
     uint32_t frames, errors, max_transfer_us, max_gap_us;
 } led_strip_status_t;
 
@@ -61,6 +71,7 @@ static led_fx_inputs_t led_strip_inputs; /* Shared with producers. */
  * pulls the wire high while SPI is idle. */
 static uint8_t led_strip_wire[2 * LED_STRIP_PAD + 24 * LED_STRIP_COUNT]
     __attribute__((section(".internalRAM.bss"), aligned(4)));
+_Static_assert(sizeof(led_strip_wire) <= 16383u, "LED update must fit one SDK DMA job");
 static SPI_Handle led_strip_spi;
 static led_strip_status_t led_strip_status;
 static uint32_t led_strip_start_ms, led_strip_last_us;
@@ -112,7 +123,6 @@ void (led_strip_ambient)(const uint32_t rgb[LED_STRIP_COUNT])
         memcpy(led_strip_inputs.ambient_colors, colors, sizeof(colors));
         led_strip_inputs.ambient_changed_ms = now;
         led_strip_inputs.ambient_blend = fresh;
-        led_strip_inputs.ambient_columns = true;
     }
     led_strip_inputs.ambient_ms = now;
     led_strip_inputs.have_ambient = true;
@@ -126,8 +136,11 @@ static bool led_strip_running(led_strip_mode_t mode)
 
 static void led_strip_encode(const uint32_t *rgb)
 {
-    uint8_t *dest = led_strip_wire + LED_STRIP_PAD;
+    /* Only the wire encoder needs to know how the ring was mounted. */
+    led_strip_ring_t ring = led_strip_status.ring;
     for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) {
+        unsigned index = (ring.top + (ring.cw ? i : LED_STRIP_COUNT - i)) % LED_STRIP_COUNT;
+        uint8_t *dest = led_strip_wire + LED_STRIP_PAD + 24u * index;
         uint32_t grb = ((rgb[i] & 0xff00u) << 8) | ((rgb[i] >> 8) & 0xff00u) | (rgb[i] & 0xffu);
         for (uint32_t bit = 1u << 23; bit; bit >>= 1) {
             *dest++ = (grb & bit) ? 0xf8u : 0xc0u;
@@ -231,8 +244,9 @@ static void led_strip_service(void)
         reply.ok = 1;
         if (request.op == LED_STRIP_MODE) {
             reply.ok = led_strip_set_mode(request.mode);
-        } else if (request.op == LED_STRIP_BRIGHT) {
-            led_strip_status.brightness = request.brightness;
+        } else if (request.op == LED_STRIP_BRIGHT || request.op == LED_STRIP_RING) {
+            if (request.op == LED_STRIP_RING) { led_strip_status.ring = request.ring; }
+            else { led_strip_status.brightness = request.brightness; }
             if (led_strip_status.mode == LED_STRIP_TEST) { reply.ok = led_strip_frame(); }
         }
         reply.status = led_strip_status;
@@ -248,6 +262,8 @@ static void led_strip_task(void *arg)
 {
     (void)arg;
     led_strip_status.brightness = 25;
+    led_strip_status.ring.top = CC35_LED_RING_TOP;
+    led_strip_status.ring.cw = CC35_LED_RING_CW;
     (void)led_strip_set_mode(LED_STRIP_AUTO);
     for (;;) { led_strip_service(); }
 }
@@ -287,7 +303,9 @@ static int led_strip_submit(const led_strip_request_t *request, led_strip_reply_
 
 void led_strip_help(void)
 {
-    cc35_console_write("LED AUTO | RUN | TEST | OFF | BRIGHT <0-100> | STATUS (SPI0 GPIO29 BP.15 1.8V)\r\n");
+    cc35_console_write("LED AUTO | RUN | TEST | OFF | BRIGHT <0-100> | RING <0-15> <CW|CCW> | STATUS (SPI0 GPIO29 BP.15 1.8V)\r\n"
+                       "LED RING 0 CW then LED TEST. From front count steps from red (0) toward green to 12 o'clock for top.\r\n"
+                       "Green clockwise from red means CW (cw=1), else CCW (cw=0). Set LED RING and check red at 12, green next CW, blue at 3, rest dim white.\r\n");
 }
 
 static void led_strip_report(const led_strip_status_t *status)
@@ -296,11 +314,24 @@ static void led_strip_report(const led_strip_status_t *status)
     static const char *const effects[] = {"fan", "ambient", "ota", "chase", "test", "off"};
     char report[192];
     snprintf(report, sizeof(report),
-             "LED running=%d frames=%lu errors=%lu max_transfer_us=%lu mode=%s effect=%s bright=%u max_gap_us=%lu\r\n",
+             "LED running=%d frames=%lu errors=%lu max_transfer_us=%lu mode=%s effect=%s bright=%u max_gap_us=%lu top=%u cw=%u\r\n",
              led_strip_running(status->mode), (unsigned long)status->frames, (unsigned long)status->errors,
              (unsigned long)status->max_transfer_us, modes[status->mode], effects[status->effect],
-             status->brightness, (unsigned long)status->max_gap_us);
+             (unsigned)status->brightness, (unsigned long)status->max_gap_us,
+             (unsigned)status->ring.top, (unsigned)status->ring.cw);
     cc35_console_write(report);
+}
+
+static const char *led_strip_number(const char *p, unsigned limit, uint8_t *out)
+{
+    if (*p < '0' || *p > '9') { return NULL; }
+    unsigned value = 0;
+    do {
+        value = value * 10u + (unsigned)(*p++ - '0');
+        if (value > limit) { return NULL; }
+    } while (*p >= '0' && *p <= '9');
+    *out = (uint8_t)value;
+    return p;
 }
 
 int led_strip_command(const char *line)
@@ -313,13 +344,15 @@ int led_strip_command(const char *line)
     else if (!strcmp(line, "LED RUN")) { request.mode = LED_STRIP_RUN; }
     else if (!strcmp(line, "LED TEST")) { request.mode = LED_STRIP_TEST; }
     else if (!strcmp(line, "LED OFF")) { request.mode = LED_STRIP_OFF; }
-    else if (!strncmp(line, "LED BRIGHT ", 11) && line[11]) {
+    else if (!strncmp(line, "LED BRIGHT ", 11)) {
         request.op = LED_STRIP_BRIGHT;
-        for (const char *p = line + 11; *p; ++p) {
-            if (*p < '0' || *p > '9') { led_strip_help(); return 1; }
-            request.brightness = request.brightness * 10u + (unsigned)(*p - '0');
-            if (request.brightness > 100u) { led_strip_help(); return 1; }
-        }
+        const char *end = led_strip_number(line + 11, 100u, &request.brightness);
+        if (!end || *end) { led_strip_help(); return 1; }
+    } else if (!strncmp(line, "LED RING ", 9)) {
+        request.op = LED_STRIP_RING;
+        const char *dir = led_strip_number(line + 9, LED_STRIP_COUNT - 1u, &request.ring.top);
+        if (!dir || (strcmp(dir, " CW") && strcmp(dir, " CCW"))) { led_strip_help(); return 1; }
+        request.ring.cw = !strcmp(dir, " CW");
     } else {
         led_strip_help();
         return 1;

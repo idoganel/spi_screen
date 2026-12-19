@@ -1,30 +1,77 @@
 #include "asset_pack.h"
 #include "st7789.h"
 #if CC35_LED
-#include "led_fx.h"
+#include "led_strip.h"
 
-static void asset_player_ambient(const uint8_t *pixels, st7789_order_t order, uint32_t *colors)
+typedef struct {
+    uint16_t r, g, b;
+} asset_player_sum_t;
+
+typedef struct {
+    uint32_t colors[LED_STRIP_COUNT];
+    asset_player_sum_t halves[4][2];
+} asset_player_ambient_t;
+
+/* First sample and stride of each 4 x 4 grid in screen coordinates.
+ * Rays at 22.5 degrees hit 120*tan(22.5) ~= 50 px from an edge midpoint.
+ * Use 20 px depth, 32 px along an edge, 20 x 20 at the corners. The
+ * bottom samples end at y=237 so even those grids fit in band 6. */
+static const struct {
+    uint8_t x, y, dx, dy;
+    uint8_t split; /* 1..4 for grids straddling bands 1/2 or 4/5, else 0. */
+} asset_player_grid[] = {
+    {108,   2, 8, 5, 0}, {158,   2, 8, 5, 0}, {222,   2, 5, 5, 0}, {222,  58, 5, 8, 1},
+    {222, 108, 5, 8, 0}, {222, 158, 5, 8, 2}, {222, 222, 5, 5, 0}, {158, 222, 8, 5, 0},
+    {108, 222, 8, 5, 0}, { 58, 222, 8, 5, 0}, {  2, 222, 5, 5, 0}, {  2, 158, 5, 8, 3},
+    {  2, 108, 5, 8, 0}, {  2,  58, 5, 8, 4}, {  2,   2, 5, 5, 0}, { 58,   2, 8, 5, 0}
+};
+_Static_assert(sizeof(asset_player_grid) / sizeof(asset_player_grid[0]) == LED_STRIP_COUNT &&
+               ASSET_BAND_ROWS == 34u, "Recompute the ring grids and split rows for this geometry");
+
+static void asset_player_ambient(asset_player_ambient_t *ambient, unsigned band,
+                                 const uint8_t *pixels, st7789_order_t order)
 {
-    /* Sample the centres of 5 x 5 cells per column. Accumulate in 565
-     * precision and round only once, when scaling the mean to 8 bits. */
     const unsigned hi = order == ST7789_ORDER_NATIVE ? 1u : 0u;
     const unsigned lo = 1u - hi;
+    unsigned first = band * ASSET_BAND_ROWS;
     for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) {
+        unsigned y = asset_player_grid[i].y, dy = asset_player_grid[i].dy;
+        if (y >= first + ASSET_BAND_ROWS || y + 3u * dy < first) { continue; }
+        unsigned split = asset_player_grid[i].split;
+        unsigned half = y < first;
+        if (half) { y += 2u * dy; }
+        unsigned x = asset_player_grid[i].x, dx = asset_player_grid[i].dx;
         unsigned r = 0, g = 0, b = 0;
-        for (unsigned y = 3; y < ASSET_BAND_ROWS; y += 7) {
-            const uint8_t *row = pixels + (y * 240u + i * 40u) * 2u;
-            for (unsigned x = 4; x < 40; x += 8) {
-                unsigned pixel = ((unsigned)row[2 * x + hi] << 8) | row[2 * x + lo];
+        for (unsigned j = 0; j < (split ? 2u : 4u); ++j, y += dy) {
+            const uint8_t *row = pixels + 2u * ((y - first) * 240u + x);
+            for (unsigned k = 0; k < 4u; ++k) {
+                unsigned offset = 2u * k * dx;
+                unsigned pixel = ((unsigned)row[offset + hi] << 8) | row[offset + lo];
                 r += pixel >> 11;
                 g += (pixel >> 5) & 63u;
                 b += pixel & 31u;
             }
         }
-        r = (r * 255u + 25u * 31u / 2) / (25u * 31u);
-        g = (g * 255u + 25u * 63u / 2) / (25u * 63u);
-        b = (b * 255u + 25u * 31u / 2) / (25u * 31u);
-        colors[i] = (r << 16) | (g << 8) | b;
+        /* Either half can be skipped independently. Keep raw 565 sums
+         * so repeated partial updates never feed back a rounded mean. */
+        if (split) {
+            asset_player_sum_t *pair = ambient->halves[split - 1u];
+            pair[half] = (asset_player_sum_t){(uint16_t)r, (uint16_t)g, (uint16_t)b};
+            r += pair[1u - half].r;
+            g += pair[1u - half].g;
+            b += pair[1u - half].b;
+        }
+        r = (r * 255u + 16u * 31u / 2) / (16u * 31u);
+        g = (g * 255u + 16u * 63u / 2) / (16u * 63u);
+        b = (b * 255u + 16u * 31u / 2) / (16u * 31u);
+        ambient->colors[i] = (r << 16) | (g << 8) | b;
     }
+}
+
+void asset_player_publish_ambient(const void *context)
+{
+    const asset_player_ambient_t *ambient = context;
+    led_strip_ambient(ambient->colors);
 }
 #endif
 
@@ -42,8 +89,8 @@ static int asset_player_send(void *context, unsigned band, const void *pixels, u
 #if CC35_LED
     /* Both players share this callback. The LCD test has no play context.
      * Read the immutable band while the LCD DMA is in flight. */
-    if (!error && context && band == 0 && bytes == ASSET_BAND_BYTES) {
-        asset_player_ambient(pixels, order, context);
+    if (!error && context && band < 7u && bytes == ASSET_BAND_BYTES) {
+        asset_player_ambient(context, band, pixels, order);
     }
 #endif
     return error;
@@ -469,14 +516,14 @@ static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
     asset_pipeline_t pipeline;
     asset_pipeline_begin(&pipeline);
 #if CC35_LED
-    uint32_t ambient[LED_STRIP_COUNT] = {0};
+    asset_player_ambient_t ambient = {0};
 #endif
     asset_playback_io_t io = {
         .buffers = {(uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, CC35_VIDEO_XFER == 1, 0),
                     (uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, CC35_VIDEO_XFER == 1, 1)},
         .clock = asset_player_clock, .wait = asset_player_wait, .send = asset_player_send,
 #if CC35_LED
-        .context = ambient,
+        .context = &ambient,
 #endif
 #if CC35_VIDEO_XFER == 1
         .swap = asset_player_swap,
@@ -548,8 +595,8 @@ static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
             if (stats.decode > maximum) { maximum = stats.decode; }
             if (errors) { break; }
 #if CC35_LED
-            /* SKIP leaves the cached top intact, even on an all-SKIP frame. */
-            led_strip_ambient(ambient);
+            /* Renew the last edge colours even on an all-SKIP frame. */
+            asset_player_publish_ambient(io.context);
 #endif
             ++frames;
             uint32_t stamp_us = sys_video_frame_stamp(frame_start_us, done_us, stats.sent != 0, &latency_us);

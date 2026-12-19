@@ -29,7 +29,7 @@ void led_fx_ambient(const led_fx_inputs_t *in, uint32_t now_ms, uint32_t *rgb)
 {
     uint32_t age = now_ms - in->ambient_changed_ms;
     for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) {
-        uint32_t target = led_fx_ambient_color(in->ambient_columns ? in->ambient_colors[i] : in->ambient_rgb);
+        uint32_t target = led_fx_ambient_color(in->ambient_colors[i]);
         if (!in->ambient_blend || age >= LED_FX_FADE_MS) {
             rgb[i] = target;
             continue;

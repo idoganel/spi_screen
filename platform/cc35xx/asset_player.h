@@ -8,6 +8,10 @@ int asset_player_video_command(const char *line);
 #endif
 int asset_player_scene(lv_display_t *display);
 const char *asset_player_source(void);
+#if CC35_LED
+/* Publish the shared send callback's edge samples once per successful frame. */
+void asset_player_publish_ambient(const void *context);
+#endif
 /* Early boot, before LVGL or the asset service use a pack: re-validate the PSRAM
  * pack kept across a soft reset and select it, or report why not (prints one line). */
 void asset_player_restore(void);

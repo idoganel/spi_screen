@@ -10,7 +10,7 @@
 #include "st7789.h"
 #include "video_profile.h"
 #if CC35_LED
-#include "led_strip.h"
+#include "asset_player.h"
 #endif
 #if CC35_WIFI
 #include "asset_service.h"
@@ -241,9 +241,8 @@ int av_player_play(const asset_entry_t *video, const asset_entry_t *track,
             if (frame_decode > maximum) { maximum = frame_decode; }
             if (!error) {
 #if CC35_LED
-                /* The shared send callback replaces these colours on band 0.
-                 * Refresh even if no bands were sent for this frame. */
-                led_strip_ambient((const uint32_t *)io->context);
+                /* Renew the last edge colours even on an all-SKIP frame. */
+                asset_player_publish_ambient(io->context);
 #endif
                 asset_av_present(&av, frame, audio_i2s_position() - base);
                 /* Pixel frames complete after decode and SPI (~25 ms for a full frame), but a frame

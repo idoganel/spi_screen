@@ -36,10 +36,9 @@ static void test_breath(void)
 {
     now_ms = inputs.start_ms = UINT32_MAX - 4200u;
     led_fx_fan(&inputs, now_ms, rgb);
-    CHECK(rgb[0] == 0x008080u);
-    for (unsigned i = 1; i < LED_STRIP_COUNT; ++i) { CHECK(!rgb[i]); }
+    uniform(128);
     frame(250);
-    CHECK(rgb[1] < rgb[0]);
+    uniform(133);
     frame(750);
     uniform(192);
     frame(1000);
@@ -67,13 +66,24 @@ static unsigned level(unsigned i)
 static unsigned crest(void)
 {
     unsigned peak = 0, low = 255;
-    for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) {
+    for (unsigned i = 0; i < LED_STRIP_COUNT / 2u; ++i) {
+        CHECK(rgb[i] == rgb[i + LED_STRIP_COUNT / 2u]);
         unsigned v = level(i);
         if (v > level(peak)) { peak = i; }
         if (v < low) { low = v; }
     }
     CHECK(low >= 140 && low <= 155 && level(peak) >= 245);
     return peak;
+}
+
+/* The two lobes are identical. Unwrap travel in steps shorter than the
+ * distance between peaks, even at 2 turns/s (1.056 LEDs per 33 ms). */
+static unsigned advance(unsigned prev, unsigned next)
+{
+    unsigned period = LED_STRIP_COUNT / 2u;
+    unsigned delta = (next + period - prev) % period;
+    CHECK(delta <= 2u);
+    return delta;
 }
 
 static void test_wave(unsigned period_ms, unsigned color)
@@ -93,11 +103,8 @@ static void test_wave(unsigned period_ms, unsigned color)
             }
         }
         unsigned next = crest();
-        if (next != prev) {
-            CHECK(next == (prev + 1u) % LED_STRIP_COUNT);
-            ++steps;
-            prev = next;
-        }
+        steps += advance(prev, next);
+        prev = next;
     }
     CHECK(steps == LED_STRIP_COUNT);
     for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) {
@@ -111,18 +118,23 @@ static void test_wave(unsigned period_ms, unsigned color)
 
 static void test_acceleration(void)
 {
-    unsigned start = crest();
+    unsigned prev = crest(), steps = 0;
     change(100);
-    /* In the first quarter second the crest advances about 0.7 LEDs.
-     * An abrupt change to full speed would already have advanced three. */
-    for (unsigned i = 0; i < 10; ++i) { frame(25); }
-    CHECK((crest() + LED_STRIP_COUNT - start) % LED_STRIP_COUNT <= 1u);
-    for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) {
-        CHECK((rgb[i] >> 16) >= level(i) - 4u && (rgb[i] & 255u) >= level(i) - 4u);
+    for (unsigned t = 25; t <= 500; t += 25) {
+        frame(25);
+        unsigned next = crest();
+        steps += advance(prev, next);
+        prev = next;
+        if (t == 250) {
+            /* Halfway through easing, the colour is near white and the
+             * crest has travelled about 2.5 LEDs (eight at full speed). */
+            CHECK(steps == 2u || steps == 3u);
+            for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) {
+                CHECK((rgb[i] >> 16) >= level(i) - 4u && (rgb[i] & 255u) >= level(i) - 4u);
+            }
+        }
     }
-    for (unsigned i = 0; i < 10; ++i) { frame(25); }
-    unsigned distance = (crest() + LED_STRIP_COUNT - start) % LED_STRIP_COUNT;
-    CHECK(distance == 3u || distance == 4u);
+    CHECK(steps == 9u || steps == 10u);
 }
 
 int main(void)

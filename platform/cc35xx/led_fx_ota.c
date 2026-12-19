@@ -12,15 +12,13 @@ static void led_fx_ota_fill(const led_fx_inputs_t *in, uint32_t now_ms, uint32_t
     unsigned filled = LED_STRIP_COUNT * (in->permille < 1000u ? in->permille : 1000u);
     /* Progress reports reset phase_ms. Use the mode clock so the highlight
      * keeps travelling between reports. Distances are thousandths of an LED. */
-    unsigned sweep = (now_ms - in->start_ms) % 2000u;
-    if (sweep > 1000u) { sweep = 2000u - sweep; }
-    unsigned head = filled > 1000u ? (filled - 1000u) * sweep / 1000u : 0;
+    unsigned head = ((now_ms - in->start_ms) % 2000u) * filled / 2000u;
     uint32_t channel = in->phase == LED_STRIP_OTA_WRITING ? 0x000100u : 0x000001u;
     for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) {
         unsigned pos = i * 1000u;
-        unsigned distance = pos > head ? pos - head : head - pos;
-        unsigned level = 105u + (distance < 1500u ? (1500u - distance) / 10u : 0u);
-        unsigned coverage = filled > pos ? filled - pos : 0;
+        if (pos >= filled) { rgb[i] = 0; continue; }
+        unsigned level = 155u + led_fx_glow(pos, head, filled) / 10u;
+        unsigned coverage = filled - pos;
         if (coverage < 1000u) { level = (level * coverage + 500u) / 1000u; }
         rgb[i] = level * channel;
     }

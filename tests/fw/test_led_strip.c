@@ -45,6 +45,9 @@ static int xQueueSend(QueueHandle_t q, const void *item, TickType_t wait)
 }
 static int xQueueReceive(QueueHandle_t q, void *item, TickType_t wait);
 
+/* Simulate a board built with non-default mounting settings. */
+#define CC35_LED_RING_TOP 3
+#define CC35_LED_RING_CW 0
 #include "../../platform/cc35xx/led_strip.c"
 
 static int xQueueReceive(QueueHandle_t q, void *item, TickType_t wait)
@@ -66,8 +69,8 @@ uint32_t sys_stats_now_us(void) { return rtc; }
 
 static SPI_Config port;
 static unsigned locked, opens, jobs, fail;
-static uint32_t timer, pixels[6];
-static char response[192];
+static uint32_t timer, pixels[LED_STRIP_COUNT];
+static char response[384];
 
 void cc35_console_write(const char *text)
 {
@@ -91,12 +94,12 @@ SPI_Handle SPI_open(unsigned index, const SPI_Params *p)
 void SPI_close(SPI_Handle h) { CHECK(locked && h == &port && fail); }
 bool SPI_transfer(SPI_Handle h, SPI_Transaction *t)
 {
-    CHECK(locked && h == &port && t->count == 656 && !t->rxBuf);
+    CHECK(locked && h == &port && t->count == 896 && !t->rxBuf);
     const uint8_t *wire = t->txBuf;
     for (unsigned i = 0; i < 256; ++i) {
-        CHECK(wire[i] == 0 && wire[400 + i] == 0);
+        CHECK(wire[i] == 0 && wire[t->count - 256 + i] == 0);
     }
-    for (unsigned i = 0; i < 6; ++i) {
+    for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) {
         pixels[i] = 0;
         for (unsigned b = 0; b < 24; ++b) {
             uint8_t symbol = wire[256 + i * 24 + b];
@@ -105,7 +108,7 @@ bool SPI_transfer(SPI_Handle h, SPI_Transaction *t)
         }
     }
     ++jobs;
-    timer += 788;
+    timer += 1076;
     t->status = fail == 2 ? SPI_TRANSFER_FAILED : SPI_TRANSFER_COMPLETED;
     if (fail == 3) { --t->count; }
     return fail != 4;
@@ -116,9 +119,9 @@ static void test_effects(void)
     uint32_t rgb[LED_STRIP_COUNT];
     led_fx_inputs_t inputs = {0};
     CHECK(led_fx_render(&inputs, 0, LED_STRIP_AUTO, 25, rgb) == LED_FX_FAN);
-    CHECK(rgb[0] == 0x002020 && rgb[1] == 0);
+    for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) { CHECK(rgb[i] == 0x002020); }
     inputs.have_ambient = true;
-    inputs.ambient_rgb = 0xff8004;
+    for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) { inputs.ambient_colors[i] = 0xff8004; }
     inputs.ambient_ms = UINT32_MAX - 100;
     CHECK(led_fx_render(&inputs, 148, LED_STRIP_AUTO, 25, rgb) == LED_FX_AMBIENT);
     for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) { CHECK(rgb[i] == 0x3f2001); }
@@ -136,62 +139,90 @@ static void test_effects(void)
         CHECK(led_fx_render(&inputs, 1999, LED_STRIP_AUTO, 0, rgb) == LED_FX_OTA);
         for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) { CHECK(!rgb[i]); }
         CHECK(led_fx_render(&inputs, 2000, LED_STRIP_AUTO, 100, rgb) == LED_FX_AMBIENT);
-        CHECK(rgb[0] == inputs.ambient_rgb);
+        CHECK(rgb[0] == inputs.ambient_colors[0]);
         CHECK(led_fx_render(&inputs, 2249, LED_STRIP_AUTO, 25, rgb) == LED_FX_FAN);
+    }
+}
+
+static void test_chase(void)
+{
+    led_fx_inputs_t in = {.start_ms = UINT32_MAX - 350u};
+    uint32_t rgb[LED_STRIP_COUNT];
+    for (unsigned step = 0; step <= LED_STRIP_COUNT; ++step) {
+        led_fx_chase(&in, in.start_ms + step * 125u, rgb);
+        for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) {
+            unsigned d = (i + LED_STRIP_COUNT - step) % LED_STRIP_COUNT;
+            uint32_t expected = d == 0 ? 0x008080u : (d == 1 || d == LED_STRIP_COUNT - 1) ? 0x004040u : 0;
+            CHECK(rgb[i] == expected);
+        }
+    }
+}
+
+static void check_pattern(unsigned red, unsigned green, unsigned blue)
+{
+    CHECK(!strcmp(response, "LED OK\r\n"));
+    for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) {
+        /* The mock decodes the actual GRB chain, after brightness and mapping. */
+        uint32_t grb = i == red ? 0x002000u : i == green ? 0x200000u : i == blue ? 0x000020u : 0x040404u;
+        CHECK(pixels[i] == grb);
     }
 }
 
 static void test_commands(void)
 {
-    static const uint32_t grb[] = {0x002000, 0x200000, 0x000020, 0x202000, 0x200020, 0x002020};
     CHECK(!led_strip_command("LCD TEST"));
     CHECK(led_strip_command("LED RUN") && !strcmp(response, "LED ERROR busy\r\n"));
     CHECK(!opens && !jobs);
     timer = UINT32_MAX - 100;
     CHECK(!led_strip_start() && jobs == 1 && last_wait == 33);
     CHECK(led_strip_command("LED STATUS") && strstr(response, "mode=auto effect=fan bright=25"));
+    CHECK(strstr(response, "top=3 cw=0"));
     CHECK(led_strip_command("LED TEST"));
-    CHECK(!memcmp(pixels, grb, sizeof(grb)) && !strcmp(response, "LED OK\r\n"));
+    check_pattern(3, 2, 15);
+    CHECK(led_strip_command("LED RING 0 CW"));
+    check_pattern(0, 1, 4);
     CHECK(led_strip_command("LED BRIGHT 0") && last_wait == portMAX_DELAY);
-    for (unsigned i = 0; i < 6; ++i) { CHECK(!pixels[i]); }
+    for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) { CHECK(!pixels[i]); }
     CHECK(led_strip_command("LED BRIGHT 100") && pixels[0] == 0x008000);
     CHECK(led_strip_command("LED BRIGHT 101") && strstr(response, "BRIGHT <"));
     CHECK(led_strip_command("LED BRIGHT -1") && strstr(response, "BRIGHT <"));
     CHECK(led_strip_command("LED BRIGHT 1x") && strstr(response, "BRIGHT <"));
-    CHECK(led_strip_command("LED BRIGHT 25") && !memcmp(pixels, grb, sizeof(grb)));
-    CHECK(jobs == 5);
+    CHECK(led_strip_command("LED BRIGHT 25"));
+    check_pattern(0, 1, 4);
+    CHECK(jobs == 6);
     ticks = UINT32_MAX - 10;
     rtc = UINT32_MAX - 100;
     CHECK(led_strip_command("LED RUN"));
-    CHECK(pixels[0] == 0x200020 && pixels[1] == 0);
+    CHECK(pixels[0] == 0x200020 && pixels[1] == 0x100010 && pixels[15] == pixels[1]);
     ticks = 21;
     led_strip_service();
-    CHECK(jobs == 6 && last_wait == 1);
+    CHECK(jobs == 7 && last_wait == 1);
     ticks = 22;
     rtc += 33000;
     led_strip_service();
-    CHECK(jobs == 7 && pixels[0] == 0x1c001c && pixels[1] == 0x040004);
+    CHECK(jobs == 8 && pixels[0] > pixels[1] && pixels[1] > 0x100010 && pixels[15] < 0x100010);
     ticks = 60;
     rtc += 38000;
     led_strip_service();
     led_strip_service();
-    CHECK(jobs == 8 && last_wait == 28);
+    CHECK(jobs == 9 && last_wait == 28);
     ticks = 9000;
     rtc += 8940123;
     led_strip_service();
     led_strip_service();
-    CHECK(jobs == 9 && opens == 1 && last_wait == 33);
+    CHECK(jobs == 10 && opens == 1 && last_wait == 33);
     CHECK(led_strip_command("LED STATUS") && strstr(response, "mode=run effect=chase"));
     CHECK(strstr(response, "max_gap_us=8940123"));
     CHECK(led_strip_command("LED OFF"));
-    for (unsigned i = 0; i < 6; ++i) { CHECK(!pixels[i]); }
+    for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) { CHECK(!pixels[i]); }
     ticks = 9999;
     led_strip_service();
-    CHECK(last_wait == portMAX_DELAY && jobs == 10);
+    CHECK(last_wait == portMAX_DELAY && jobs == 11);
     led_strip_fan(110);
     led_strip_ambient(0xff8040);
-    CHECK(led_strip_inputs.duty_pct == 100 && jobs == 10);
-    CHECK(led_strip_command("LED AUTO") && pixels[0] == 0x203f10);
+    CHECK(led_strip_inputs.duty_pct == 100 && jobs == 11);
+    CHECK(led_strip_command("LED AUTO"));
+    for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) { CHECK(pixels[i] == 0x203f10); }
     CHECK(led_strip_command("LED STATUS") && strstr(response, "mode=auto effect=ambient"));
     CHECK(strstr(response, "max_gap_us=0"));
     led_strip_ota(LED_STRIP_OTA_PASSED, 1001);
@@ -226,8 +257,8 @@ static void test_errors(void)
     ticks += 33;
     led_strip_service();
     CHECK(led_strip_command("LED STATUS"));
-    CHECK(!strcmp(response, "LED running=0 frames=14 errors=5 max_transfer_us=788 "
-                            "mode=off effect=off bright=25 max_gap_us=0\r\n"));
+    CHECK(!strcmp(response, "LED running=0 frames=15 errors=5 max_transfer_us=1076 "
+                            "mode=off effect=off bright=25 max_gap_us=0 top=0 cw=1\r\n"));
     stalled = true;
     CHECK(led_strip_command("LED RUN") && !strcmp(response, "LED ERROR busy\r\n"));
     CHECK(led_strip_command("LED STATUS") && !strcmp(response, "LED ERROR busy\r\n"));
@@ -238,10 +269,39 @@ static void test_errors(void)
     CHECK(!led_strip_replies->full && !led_strip_requests->full);
 }
 
+static void test_ring(void)
+{
+    unsigned before = jobs;
+    CHECK(led_strip_command("LED RING 15 CW") && jobs == before); /* Still OFF. */
+    CHECK(led_strip_command("LED TEST"));
+    check_pattern(15, 0, 3);
+    CHECK(led_strip_command("LED RING 2 CCW") && jobs == before + 2);
+    check_pattern(2, 1, 14);
+    CHECK(led_strip_command("LED RING 0 CCW"));
+    check_pattern(0, 15, 12);
+    CHECK(led_strip_command("LED RING 16 CW") && strstr(response, "RING <"));
+    CHECK(led_strip_command("LED RING -1 CCW") && strstr(response, "RING <"));
+    CHECK(led_strip_command("LED RING 5") && strstr(response, "RING <"));
+    CHECK(led_strip_command("LED RING 5 CW!") && strstr(response, "RING <"));
+    CHECK(led_strip_command("LED STATUS") && strstr(response, "top=0 cw=0"));
+    CHECK(jobs == before + 3);
+    CHECK(led_strip_command("LED RUN") && pixels[0] == 0x200020);
+    ticks += 125;
+    led_strip_service();
+    CHECK(pixels[15] == 0x200020);
+    CHECK(led_strip_command("LED RING 8 CW") && jobs == before + 5);
+    ticks += 125;
+    led_strip_service();
+    CHECK(pixels[10] == 0x200020); /* Remapping did not reset the chase. */
+    CHECK(led_strip_command("LED STATUS") && strstr(response, "top=8 cw=1"));
+}
+
 int main(void)
 {
     test_effects();
+    test_chase();
     test_commands();
     test_errors();
+    test_ring();
     return 0;
 }

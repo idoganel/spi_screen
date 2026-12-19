@@ -4,7 +4,6 @@
 #include "led_strip.h"
 #include <stdbool.h>
 
-#define LED_STRIP_COUNT 6u
 #define LED_STRIP_PERIOD_MS 33u
 #define LED_FX_RESULT_MS 3000u
 #define LED_FX_AMBIENT_MS 250u
@@ -15,12 +14,8 @@ typedef struct {
     uint32_t phase_ms;
     unsigned duty_pct;
     bool have_ambient;
-    bool ambient_columns;
     bool ambient_blend;
-    union {
-        uint32_t ambient_rgb; /* Uniform input when ambient_columns is false. */
-        uint32_t ambient_colors[LED_STRIP_COUNT];
-    };
+    uint32_t ambient_colors[LED_STRIP_COUNT];
     uint32_t ambient_from[LED_STRIP_COUNT];
     uint32_t ambient_changed_ms;
     uint32_t ambient_ms;
@@ -35,7 +30,21 @@ typedef enum {
     LED_STRIP_AUTO, LED_STRIP_RUN, LED_STRIP_TEST, LED_STRIP_OFF
 } led_strip_mode_t;
 
-/* Effects fill all six 0xRRGGBB pixels at full brightness. */
+/* Smoothstep for weights in thousandths, flat at both ends. */
+static inline unsigned led_fx_smooth(unsigned x)
+{
+    return x * x * (3000u - 2u * x) / 1000000u;
+}
+
+/* Circular distance in thousandths of an LED, with a two-LED falloff. */
+static inline unsigned led_fx_glow(unsigned pos, unsigned head, unsigned length)
+{
+    unsigned distance = pos > head ? pos - head : head - pos;
+    if (length - distance < distance) { distance = length - distance; }
+    return distance < 2000u ? led_fx_smooth(1000u - distance / 2u) : 0u;
+}
+
+/* Effects fill the ring in clockwise order with full-brightness 0xRRGGBB. */
 void led_fx_chase(const led_fx_inputs_t *in, uint32_t now_ms, uint32_t *rgb);
 void led_fx_fan(const led_fx_inputs_t *in, uint32_t now_ms, uint32_t *rgb);
 void led_fx_ota(const led_fx_inputs_t *in, uint32_t now_ms, uint32_t *rgb);
