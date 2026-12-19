@@ -21,9 +21,10 @@ int asset_player_reset_pending(void);
 void asset_player_reset_poll(void);
 void asset_player_help(void);
 #if CC35_WIFI
+#include "asset_http.h"
 /* Console-task only, with LVGL paused for mutations. */
 void *asset_player_receive_begin(void);
-int asset_player_receive_finish(uint32_t size, uint32_t *crc, uint32_t *entries);
+asset_error_t asset_player_receive_finish(asset_http_cursor_t *cursor, uint32_t *entries);
 size_t asset_player_snapshot(char *out, size_t capacity);
 #endif
 #endif

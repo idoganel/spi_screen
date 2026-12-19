@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CHECK(expr) do { if(!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); exit(1); } } while(0)
 static uint32_t asset_test_seed = 0x12345678;
@@ -13,6 +14,46 @@ static uint8_t asset_test_random(void)
     asset_test_seed ^= asset_test_seed >> 17;
     asset_test_seed ^= asset_test_seed << 5;
     return (uint8_t)asset_test_seed;
+}
+
+/* The pre-UPL1 implementation serves as both oracle and speed baseline. */
+static uint32_t asset_test_nibble_update(uint32_t crc, const uint8_t *p, size_t size)
+{
+    static const uint32_t table[16] = {
+        0x00000000U, 0x1db71064U, 0x3b6e20c8U, 0x26d930acU, 0x76dc4190U, 0x6b6b51f4U, 0x4db26158U, 0x5005713cU,
+        0xedb88320U, 0xf00f9344U, 0xd6d6a3e8U, 0xcb61b38cU, 0x9b64c2b0U, 0x86d3d2d4U, 0xa00ae278U, 0xbdbdf21cU
+    };
+    for (size_t i = 0; i < size; ++i) {
+        crc ^= p[i];
+        crc = (crc >> 4) ^ table[crc & 15U];
+        crc = (crc >> 4) ^ table[crc & 15U];
+    }
+    return crc;
+}
+
+static void asset_test_crc_speed(void)
+{
+    enum { bytes = 6300000, passes = 10 };
+    uint8_t *data = malloc(bytes);
+    CHECK(data);
+    for (size_t i = 0; i < bytes; ++i) { data[i] = asset_test_random(); }
+    for (unsigned i = 0; i < 512; ++i) {
+        size_t n = i < 64 ? i : (unsigned)asset_test_random() * 256U + asset_test_random();
+        const uint8_t *p = data + i;
+        CHECK(asset_crc32(p, n) == ~asset_test_nibble_update(UINT32_MAX, p, n));
+    }
+    /* Chain the results so each timed pass depends on the preceding one. */
+    uint32_t old = UINT32_MAX, current = ASSET_CRC_INIT;
+    clock_t start = clock();
+    for (unsigned i = 0; i < passes; ++i) { old = asset_test_nibble_update(old, data, bytes); }
+    clock_t middle = clock();
+    for (unsigned i = 0; i < passes; ++i) { current = asset_crc32_update(current, data, bytes); }
+    clock_t end = clock();
+    CHECK(old == current && middle > start && end > middle);
+    double mb_ticks = (double)bytes * passes * CLOCKS_PER_SEC / 1000000.0;
+    printf("CRC32 (%u x %u bytes) nibble %.1f MB/s, byte %.1f MB/s\n",
+           (unsigned)passes, (unsigned)bytes, mb_ticks / (middle - start), mb_ticks / (end - middle));
+    free(data);
 }
 
 static void asset_test_crc(uint8_t *data, size_t size)
@@ -182,6 +223,7 @@ int main(void)
     CHECK(original.size == copy.size && memcmp(original.data, copy.data, original.size) == 0);
     asset_encode_destroy(&encoder);
     free(video.data); free(anim.data); free(alpha.data); free(image.data); free(appended.data);
+    asset_test_crc_speed();
     puts("Asset round trips, wire order, alpha plane, SKIP, RAW, seek, append, CRC and malformed inputs PASS");
     return 0;
 }

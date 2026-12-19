@@ -11,8 +11,10 @@ static char test_output[65536];
 static size_t test_sent;
 static unsigned test_begins, test_finishes, test_cancels, test_plays, test_stops;
 static int test_valid, test_busy, test_send_blocked;
-static uint32_t test_clock;
+static uint32_t test_clock, test_us;
 uint32_t xTaskGetTickCount(void) { return test_clock++; }
+void sys_stats_http(uint32_t bytes) { (void)bytes; }
+uint32_t sys_stats_now_us(void) { test_us += 125; return test_us; }
 void cc35_delay_ms(uint32_t ms) { test_clock += ms; }
 void cc35_console_write(const char *text) { (void)text; }
 void vTaskDelete(void *task) { (void)task; }
@@ -49,14 +51,16 @@ int asset_service_upload_pending(void) { return test_busy; }
 int asset_service_save(const char **reason)
 { *reason = test_busy ? "upload/reset busy" : test_valid ? NULL : "no valid retained PSRAM pack"; return *reason ? 409 : 202; }
 void *asset_service_begin(void) { ++test_begins;test_valid=0;memset(test_psram,0xa5,sizeof(test_psram));return test_psram+1; }
-int asset_service_finish(uint32_t size,int cancel,uint32_t *crc,uint32_t *entries)
+void asset_service_finish(asset_service_upload_t *upload, int cancel)
 {
     ++test_finishes; test_cancels+=(unsigned)cancel;
     CHECK(test_psram[0] == 0xa5 && test_psram[127] == 0xa5);
+    CHECK(upload->cursor.data == test_psram + 1);
     asset_pack_t pack = {0};
-    int error=cancel ? ASSET_ERR_BOUNDS : (int)asset_pack_open(&pack,test_psram+1,size);
-    *crc=error ? 0 : asset_read_u32(test_psram+29);*entries=error ? 0 : pack.count;
-    test_valid=!error;return error;
+    upload->result = cancel ? ASSET_ERR_BOUNDS : asset_http_finish(&upload->cursor, &pack);
+    upload->entries = pack.count;
+    upload->finish_us = 3004;
+    test_valid = !upload->result;
 }
 static int test_playing;
 int asset_service_stop(void) { ++test_stops; return test_playing; }
@@ -66,6 +70,7 @@ static void run(const char *header,const uint8_t *body,size_t bytes,size_t segme
 {
     test_size=strlen(header);memcpy(test_input,header,test_size);memcpy(test_input+test_size,body,bytes);test_size+=bytes;
     test_offset=test_sent=0;test_output[0]=0;test_segment=segment;test_clock=0;
+    test_us = UINT32_MAX - 200; /* Wrap between the first two RTC reads. */
     test_begins=test_finishes=test_cancels=test_plays=test_stops=0;
     web_client(1);
 }
@@ -80,17 +85,23 @@ int main(void)
         run("POST /pack HTTP/1.1\r\nContent-Length: 126\r\n\r\n",pack,126,segment);
         CHECK(strstr(test_output,"200 OK") && strstr(test_output,"\"ok\":true") && test_valid);
         CHECK(test_begins==1 && test_finishes==1 && !test_cancels);
+        CHECK(strstr(test_output, "\"entries\":1,") && strstr(test_output, "\"finish_ms\":3.004,"));
+        if (segment == 1) { CHECK(strstr(test_output, "\"crc_ms\":15.750}")); }
+        if (segment > test_size) { CHECK(strstr(test_output, "\"crc_ms\":0.125}")); }
     }
     run("POST /pack HTTP/1.1\r\nContent-Length: 126\r\n\r\n",pack,125,3);
     CHECK(strstr(test_output,"400 Error") && test_cancels==1 && !test_valid);
+    CHECK(strstr(test_output, "\"finish_ms\":3.004,\"crc_ms\":"));
     pack[125]^=1;
     run("POST /pack HTTP/1.1\r\nContent-Length: 126\r\n\r\n",pack,126,25);
     CHECK(strstr(test_output,"422 Error") && !test_cancels && !test_valid);
+    CHECK(strstr(test_output, "\"reason\":\"crc\",\"finish_ms\":3.004,\"crc_ms\":"));
     run("POST /pack HTTP/1.1\r\nContent-Length: 9000000\r\n\r\n",pack,0,1);
     CHECK(strstr(test_output,"413 Error") && !test_begins);
     run("POST /pack HTTP/1.1\r\n\r\n",pack,0,1);CHECK(strstr(test_output,"411 Error") && !test_begins);
     run("GET /status HTTP/1.1\r\n\r\n",pack,0,1);
     CHECK(strstr(test_output,"{\"wifi\":{\"up\":true},\"pack\":{") && strstr(test_output,"\"last_upload\":{") && !test_begins);
+    CHECK(strstr(test_output, "\"finish_ms\":3.004,\"crc_ms\":"));
     run("POST /play?id=demo&loops=2 HTTP/1.1\r\nContent-Length: 0\r\n\r\n",pack,0,1);
     CHECK(strstr(test_output,"202 Accepted") && test_plays==1);
     test_busy=1;

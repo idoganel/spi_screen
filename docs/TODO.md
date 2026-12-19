@@ -47,12 +47,15 @@ Open checks that need a board. Task specs and finished work are in [ROADMAP.md](
 
 **Found.** 2026-12-19, LED5 ring test, image `0.6.0.6`. `LED AUTO`, then a 6.3 MB `tools/packpush.py` upload without play: worst LED gap 2,622 ms. The play that followed had a 67 ms worst gap.
 
-**Cause (from the code, not yet timed).** `asset_player_receive_finish()` runs `asset_pack_open()` in the console task (priority 8, above the LED task at 7). It checks the CRC of the whole pack in PSRAM with the 4-bit table in `assets/asset_pack.c`, about 2.4 MB/s. LVGL is paused during an upload, so only the LEDs show it.
+**Implemented in [UPL1](tasks/UPL1.md).** The console (priority 8) used to scan about 12.6 MB for a 6.3 MB upload. The HTTP worker (priority 1) now checks the whole pack and each entry as it writes each chunk, using a 1,024-byte CRC table in flash. The console compares the results, validates the manifest and blocks, then commits the retained pack. Other callers still recompute the CRCs.
 
-**Options.**
-- [ ] Time `asset_pack_open()` on the board for a 6.3 MB pack to confirm.
-- [ ] Compute the CRC while the HTTP task (priority 1) receives the body, so the finish step only compares it. This also returns the upload reply about 2.6 s sooner.
-- [ ] Or use a 256-entry byte table (1 KB, about twice as fast), or pause the check every 30 ms so the LED task can run.
+The upload reply and `/status` → `last_upload` report elapsed time on the LED task's microsecond RTC. `crc_ms` sums the CRC intervals after each copy. `finish_ms` runs from the console taking the finish request through display return and snapshot refresh. Both include any preemption.
+
+**Host measurement.** Win32 Release `test_assets`, ten passes over the same 6,300,000 bytes, median of three runs. The old CRC reached 164.9 MB/s and the byte table reached 310.3 MB/s. Counting both CRCs gives about 6.4 ms/MB on the host.
+
+**Board estimates, pending measurement.** If CRC work accounted for most of the old gap and the M33 sees a similar speedup, allow about 220 ms/MB during reception (2,622 ms ÷ 6.3 MB ÷ 1.88). The 300-frame ring clip has 2,400 descriptors (28,800 bytes, a few ms) and no audio. For clips with audio, validation checks one descriptor per frame (at most 150 per track) and a few ADPCM bytes per block. Allow a few ms for retention, which writes a 64-byte header between two cache flushes. None of these steps scans the full payload. With up to one 15 ms sleep for the paused LVGL task, expect roughly 5–30 ms for the finish on the fan screen.
+
+- [ ] Compare signed 16 MB demos `0.6.0.6` and `0.6.0.7` on board #2X with Wi-Fi already joined. For each run issue `LED AUTO` to reset the gap, then `LED STATUS`, run `python -B tools/packpush.py <IP> build/ring-test.bin` without play, wait for another LED frame and issue `LED STATUS` again. Record `max_gap_us`, errors, upload seconds (`bytes / (1000 × host_kb_s)`) and the new `finish_ms` and `crc_ms`. Look for `finish_ms < 50`, no multi-second LED gap and zero new LED errors.
 
 ## 4. Half-second stall when Wi-Fi joins again
 

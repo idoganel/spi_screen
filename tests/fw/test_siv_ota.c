@@ -13,8 +13,19 @@
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 
-asset_error_t asset_pack_open(asset_pack_t *pack, const void *data, size_t size)
+void asset_pack_crc_feed(asset_pack_crcs_t *crcs, const uint8_t *data, uint32_t begin, uint32_t end)
 {
+    (void)crcs;
+    (void)data;
+    (void)begin;
+    (void)end;
+    CHECK(!"OTA streamed an asset pack");
+}
+
+asset_error_t asset_pack_open_with_crcs(asset_pack_t *pack, const void *data, size_t size,
+                                        const asset_pack_crcs_t *crcs)
+{
+    (void)crcs;
     (void)pack;
     (void)data;
     (void)size;

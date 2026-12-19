@@ -166,14 +166,25 @@ int asset_http_begin(asset_http_cursor_t *c, void *data, uint32_t capacity, uint
 int asset_http_write(asset_http_cursor_t *c, const void *data, size_t size)
 {
     if (!c->data || !data || c->received > c->size || size > c->size - c->received) { return -1; }
-    memcpy(c->data + c->received, data, size); c->received += (uint32_t)size; return 0;
+    if (!size) { return 0; }
+    uint32_t end = c->received + (uint32_t)size;
+    memcpy(c->data + c->received, data, size);
+    /* Check the bytes just stored while they are still hot in the cache. */
+    uint32_t start = c->now_us ? c->now_us() : 0;
+    asset_pack_crc_feed(&c->crcs, c->data, c->received, end);
+    if (c->now_us) { c->crc_us += c->now_us() - start; }
+    c->received = end;
+    return 0;
 }
 asset_error_t asset_http_finish(asset_http_cursor_t *c, asset_pack_t *pack)
 {
-    memset(pack, 0, sizeof(*pack));
-    if (!c->data || c->received != c->size) { return ASSET_ERR_BOUNDS; }
-    /* asset_pack_open checks the whole-pack CRC (CRC field zeroed), each entry
-     * CRC, canonical bounds and every descriptor before publishing the view. */
-    return asset_pack_open(pack, c->data, c->size);
+    if (!c->data || c->received != c->size) {
+        memset(pack, 0, sizeof(*pack));
+        return ASSET_ERR_BOUNDS;
+    }
+    /* A later recheck cannot assume the backing store is still unchanged. */
+    const asset_pack_crcs_t *crcs = c->finished ? NULL : &c->crcs;
+    c->finished = 1;
+    return asset_pack_open_with_crcs(pack, c->data, c->size, crcs);
 }
 #endif
