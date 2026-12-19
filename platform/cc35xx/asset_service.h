@@ -2,7 +2,7 @@
 #define ASSET_SERVICE_H
 #include <stddef.h>
 #include <stdint.h>
-#include "play_stop.h"
+#include "asset_http.h"
 #define ASSET_SERVICE_JSON 40000U
 int asset_service_init(void);
 /* Console-task owner pumps this between lines; no HTTP task touches LVGL. */
@@ -10,8 +10,13 @@ void asset_service_poll(void);
 void asset_service_refresh(void);
 int asset_service_upload_pending(void);
 /* HTTP-task API: begin/finish wait on a queued console request. */
+typedef struct {
+    asset_http_cursor_t cursor;
+    asset_error_t result;
+    uint32_t entries, finish_us;
+} asset_service_upload_t;
 void *asset_service_begin(void);
-int asset_service_finish(uint32_t size, int cancel, uint32_t *crc, uint32_t *entries);
+void asset_service_finish(asset_service_upload_t *upload, int cancel);
 int asset_service_play(const char *id, uint32_t loops);
 #if CC35_PLAY_STOP
 /* PS1 fast stop. The play runs on the console task, so `/asset/stop` cannot wait for it.

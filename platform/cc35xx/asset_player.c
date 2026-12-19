@@ -1033,13 +1033,15 @@ void *asset_player_receive_begin(void)
     asset_player_retain_begin();
     return asset_player_psram;
 }
-int asset_player_receive_finish(uint32_t size, uint32_t *crc, uint32_t *entries)
+asset_error_t asset_player_receive_finish(asset_http_cursor_t *cursor, uint32_t *entries)
 {
-    asset_error_t error = asset_pack_open(&asset_player_ram, asset_player_psram, size);
+    if (cursor->data != asset_player_psram || cursor->size > sizeof(asset_player_psram)) {
+        return ASSET_ERR_BOUNDS;
+    }
+    asset_error_t error = asset_http_finish(cursor, &asset_player_ram);
     *entries = asset_player_ram.count;
-    *crc = error ? 0 : asset_read_u32(asset_player_psram + 28);
     if (!error) { asset_player_retain_commit(&asset_player_ram); asset_player_in_ram = 1; }
-    return (int)error;
+    return error;
 }
 size_t asset_player_snapshot(char *out, size_t capacity)
 {

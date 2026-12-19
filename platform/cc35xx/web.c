@@ -9,11 +9,7 @@
 #include "asset_runtime.h"
 #endif
 #include "bringup.h"
-#if defined(SPI_TARGET_CC35)
 #include "sys_stats.h"
-#else
-#define sys_stats_http(bytes) ((void)0)
-#endif
 #include <FreeRTOS.h>
 #include <task.h>
 #include "lwip/sockets.h"
@@ -248,8 +244,11 @@ static void web_status(int socket)
 }
 static void web_client(int socket)
 {
-    asset_http_t request; asset_http_cursor_t cursor = {0};
-    asset_http_init(&request);
+    /* The manifest CRCs reuse the header buffer's stack space. Only /pack
+     * switches to the upload member, once all headers are consumed. */
+    union { asset_http_t request; asset_service_upload_t upload; } state;
+    asset_http_cursor_t *cursor = &state.upload.cursor;
+    asset_http_init(&state.request);
     uint32_t start = web_ms();
     int active = 0, failed = 0;
     for (;;) {
@@ -257,16 +256,17 @@ static void web_client(int socket)
         if (count <= 0) { failed = 1; break; }
         sys_stats_http((uint32_t)count);
         size_t consumed = 0;
-        if (!request.ready) {
-            int error = asset_http_headers(&request, web_input, (size_t)count, &consumed, ASSET_PSRAM_CAPACITY);
+        if (!active) {
+            asset_http_t *request = &state.request;
+            int error = asset_http_headers(request, web_input, (size_t)count, &consumed, ASSET_PSRAM_CAPACITY);
             if (error) {
 #if CC35_SIV_OTA
-                if (request.route == ASSET_HTTP_OTA_VERIFY
+                if (request->route == ASSET_HTTP_OTA_VERIFY
 #if CC35_OTA_INSTALL
-                    || request.route == ASSET_HTTP_OTA_INSTALL
+                    || request->route == ASSET_HTTP_OTA_INSTALL
 #endif
                     ) {
-                    ota_verify_reject(web_response, error == 413 ? "size" : error == 411 ? "length" : "request", &request);
+                    ota_verify_reject(web_response, error == 413 ? "size" : error == 411 ? "length" : "request", request);
                     web_reply(socket, error, web_response);
                     return;
                 }
@@ -274,47 +274,47 @@ static void web_client(int socket)
                 web_error(socket, error, error == 413 ? "pack exceeds PSRAM capacity" :
                     error == 411 ? "Content-Length required" : "invalid request headers/path/query"); return;
             }
-            if (!request.ready) {
+            if (!request->ready) {
                 if (web_ms() - start > 10000) { web_error(socket, 408, "header timeout"); return; }
                 continue;
             }
 #if CC35_SIV_OTA
-            if (request.route == ASSET_HTTP_OTA_VERIFY
+            if (request->route == ASSET_HTTP_OTA_VERIFY
 #if CC35_OTA_INSTALL
-                || request.route == ASSET_HTTP_OTA_INSTALL
+                || request->route == ASSET_HTTP_OTA_INSTALL
 #endif
                 ) {
-                int code = ota_verify_http(socket, &request, web_input, consumed, (size_t)count - consumed, web_response);
+                int code = ota_verify_http(socket, request, web_input, consumed, (size_t)count - consumed, web_response);
                 web_reply(socket, code, web_response);
                 return;
             }
 #if CC35_OTA_INSTALL
-            if (request.route == ASSET_HTTP_OTA_STATUS || request.route == ASSET_HTTP_OTA_ACCEPT ||
-                request.route == ASSET_HTTP_OTA_REJECT || request.route == ASSET_HTTP_OTA_REBOOT ||
-                request.route == ASSET_HTTP_OTA_ERASE) {
+            if (request->route == ASSET_HTTP_OTA_STATUS || request->route == ASSET_HTTP_OTA_ACCEPT ||
+                request->route == ASSET_HTTP_OTA_REJECT || request->route == ASSET_HTTP_OTA_REBOOT ||
+                request->route == ASSET_HTTP_OTA_ERASE) {
                 if (consumed != (size_t)count) { web_error(socket, 400, "unexpected body"); return; }
-                web_ota_control(socket, &request, web_response);
+                web_ota_control(socket, request, web_response);
                 return;
             }
 #endif
 #endif
-            if (request.route != ASSET_HTTP_PACK) {
+            if (request->route != ASSET_HTTP_PACK) {
                 if (consumed != (size_t)count) { web_error(socket, 400, "unexpected body"); return; }
-                if (request.route == ASSET_HTTP_STATUS) { web_status(socket); }
+                if (request->route == ASSET_HTTP_STATUS) { web_status(socket); }
 #if CC35_PLAY_STOP
-                else if (request.route == ASSET_HTTP_STOP) {
+                else if (request->route == ASSET_HTTP_STOP) {
                     web_reply(socket, 200, asset_service_stop() ? "{\"ok\":true,\"playing\":1}" :
                                                                   "{\"ok\":true,\"playing\":0}");
                 }
 #endif
-                else if (request.route == ASSET_HTTP_SAVE) {
+                else if (request->route == ASSET_HTTP_SAVE) {
                     const char *reason;
                     int code = asset_service_save(&reason);
                     if (code == 202) { web_reply(socket, code, "{\"ok\":true,\"reset\":true}"); }
                     else { web_error(socket, code, reason); }
                 }
                 else {
-                    int code = asset_service_play(request.id, request.loops);
+                    int code = asset_service_play(request->id, request->loops);
                     if (code == 202) { web_reply(socket, code, "{\"ok\":true,\"queued\":true}"); }
                     else { web_error(socket, code, code == 404 ? "VIDEO/ANIM id unavailable" : "player busy"); }
                 }
@@ -323,27 +323,33 @@ static void web_client(int socket)
             void *destination = asset_service_begin();
             if (!destination) { web_error(socket, 503, "display unavailable"); return; }
             active = 1; start = web_ms();
-            if (asset_http_begin(&cursor, destination, ASSET_PSRAM_CAPACITY, request.length)) { failed = 1; break; }
+            uint32_t length = request->length;
+            if (asset_http_begin(cursor, destination, ASSET_PSRAM_CAPACITY, length)) { failed = 1; break; }
+            cursor->now_us = sys_stats_now_us;
         }
-        if (asset_http_write(&cursor, web_input + consumed, (size_t)count - consumed)) { failed = 1; break; }
-        if (cursor.received == cursor.size) { break; }
+        if (asset_http_write(cursor, web_input + consumed, (size_t)count - consumed)) { failed = 1; break; }
+        if (cursor->received == cursor->size) { break; }
         /* Inactivity is bounded by SO_RCVTIMEO; total duration also bounded
          * against a peer that sends a byte just before each inactivity limit. */
         if (web_ms() - start > 300000) { failed = 1; break; }
     }
     if (!active) { web_error(socket, 400, "short request"); return; }
-    uint32_t crc = 0, entries = 0;
-    int result = asset_service_finish(cursor.received, failed, &crc, &entries);
+    asset_service_finish(&state.upload, failed);
     uint32_t ms = web_ms() - start;
     if (!ms) { ms = 1; }
-    if (failed || result) {
-        snprintf(web_last, sizeof(web_last), "{\"ok\":false,\"bytes\":%lu,\"reason\":\"%s\"}",
-            (unsigned long)cursor.received, failed ? "short/oversized body or timeout" : asset_error_string((asset_error_t)result));
+    char timing[64];
+    unsigned long finish_us = state.upload.finish_us, crc_us = cursor->crc_us;
+    snprintf(timing, sizeof(timing), "\"finish_ms\":%lu.%03lu,\"crc_ms\":%lu.%03lu",
+        finish_us / 1000, finish_us % 1000, crc_us / 1000, crc_us % 1000);
+    if (failed || state.upload.result) {
+        snprintf(web_last, sizeof(web_last), "{\"ok\":false,\"bytes\":%lu,\"reason\":\"%s\",%s}",
+            (unsigned long)cursor->received, failed ? "short/oversized body or timeout" :
+            asset_error_string(state.upload.result), timing);
         web_reply(socket, failed ? 400 : 422, web_last);
     } else {
-        snprintf(web_last, sizeof(web_last), "{\"ok\":true,\"bytes\":%lu,\"crc32\":\"%08lx\",\"entries\":%lu,\"kb_s\":%lu}",
-            (unsigned long)cursor.received, (unsigned long)crc, (unsigned long)entries,
-            (unsigned long)((uint64_t)cursor.received / ms));
+        snprintf(web_last, sizeof(web_last), "{\"ok\":true,\"bytes\":%lu,\"crc32\":\"%08lx\",\"entries\":%lu,\"kb_s\":%lu,%s}",
+            (unsigned long)cursor->received, (unsigned long)cursor->crcs.whole, (unsigned long)state.upload.entries,
+            (unsigned long)((uint64_t)cursor->received / ms), timing);
         web_reply(socket, 200, web_last);
     }
 }

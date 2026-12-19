@@ -3,6 +3,7 @@
 #include "lvport.h"
 #include "asset_pack.h"
 #include "asset_store.h"
+#include "sys_stats.h"
 #include <FreeRTOS.h>
 #include <task.h>
 #include <queue.h>
@@ -11,7 +12,12 @@
 #include <stdio.h>
 #include <string.h>
 
-typedef struct { unsigned operation; uint32_t size, loops; char id[32]; } asset_service_request_t;
+typedef struct {
+    unsigned operation;
+    asset_service_upload_t *upload;
+    uint32_t loops;
+    char id[32];
+} asset_service_request_t;
 static QueueHandle_t asset_service_queue;
 static SemaphoreHandle_t asset_service_done, asset_service_lock;
 static _Atomic int asset_service_pending;
@@ -19,9 +25,8 @@ static _Atomic int asset_service_pending;
 volatile int asset_service_stop_flag, asset_service_play_flag;
 #endif
 static char asset_service_snapshot[ASSET_SERVICE_JSON];
-static int asset_service_paused, asset_service_active, asset_service_result;
+static int asset_service_paused, asset_service_active;
 static void *asset_service_destination;
-static uint32_t asset_service_crc, asset_service_entries;
 static const char *asset_service_save_reason;
 
 void asset_service_refresh(void)
@@ -65,12 +70,12 @@ void *asset_service_begin(void)
     if (!asset_service_destination) { atomic_store(&asset_service_pending, 0); }
     return asset_service_destination;
 }
-int asset_service_finish(uint32_t size, int cancel, uint32_t *crc, uint32_t *entries)
+void asset_service_finish(asset_service_upload_t *upload, int cancel)
 {
-    asset_service_request_t r = {0}; r.operation = cancel ? 3U : 2U; r.size = size;
+    /* The HTTP worker keeps its cursor alive until the console signals done.
+     * Only the pointer crosses the queue, even for a 256-entry pack. */
+    asset_service_request_t r = {0}; r.operation = cancel ? 3U : 2U; r.upload = upload;
     xQueueSend(asset_service_queue, &r, portMAX_DELAY); xSemaphoreTake(asset_service_done, portMAX_DELAY);
-    *crc = asset_service_crc; *entries = asset_service_entries;
-    return asset_service_result;
 }
 int asset_service_play(const char *id, uint32_t loops)
 {
@@ -112,13 +117,16 @@ void asset_service_poll(void)
         if (!asset_service_active && asset_service_paused >= 0) { lvport_asset_return(asset_service_paused); }
         asset_service_refresh(); xSemaphoreGive(asset_service_done);
     } else if (r.operation == 2 || r.operation == 3) {
-        asset_service_crc = asset_service_entries = 0;
-        asset_service_result = r.operation == 2 && asset_service_active ?
-            asset_player_receive_finish(r.size, &asset_service_crc, &asset_service_entries) : ASSET_ERR_BOUNDS;
+        uint32_t start = sys_stats_now_us();
+        r.upload->entries = 0;
+        r.upload->result = r.operation == 2 && asset_service_active ?
+            asset_player_receive_finish(&r.upload->cursor, &r.upload->entries) : ASSET_ERR_BOUNDS;
         if (asset_service_active) { lvport_asset_return(asset_service_paused); }
         asset_service_active = 0; asset_service_destination = NULL;
         atomic_store(&asset_service_pending, 0);
-        asset_service_refresh(); xSemaphoreGive(asset_service_done);
+        asset_service_refresh();
+        r.upload->finish_us = sys_stats_now_us() - start;
+        xSemaphoreGive(asset_service_done);
     } else if (r.operation == 6) {
         int paused = lvport_asset_pause();
         asset_service_save_reason = paused < 0 ? "display unavailable" : asset_player_save_request(ASSET_STORE_SAVE);

@@ -44,7 +44,15 @@ void asset_http_init(asset_http_t *request);
 /* Stops precisely after headers. Errors are HTTP status codes, never input text. */
 int asset_http_headers(asset_http_t *request, const void *data, size_t size,
                        size_t *consumed, uint32_t capacity);
-typedef struct { uint8_t *data; uint32_t size, received; } asset_http_cursor_t;
+typedef struct {
+    uint8_t *data;
+    uint32_t size, received;
+    asset_pack_crcs_t crcs;
+    uint32_t (*now_us)(void); /* Optional elapsed-time source, set after begin. */
+    uint32_t crc_us;
+    int finished;
+} asset_http_cursor_t;
+/* The writer exclusively owns data through the first finish. */
 int asset_http_begin(asset_http_cursor_t *cursor, void *data, uint32_t capacity, uint32_t size);
 int asset_http_write(asset_http_cursor_t *cursor, const void *data, size_t size);
 asset_error_t asset_http_finish(asset_http_cursor_t *cursor, asset_pack_t *pack);

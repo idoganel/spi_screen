@@ -46,6 +46,16 @@ uint32_t asset_entry_decode(const uint8_t *record, asset_entry_t *entry);
  * `version` is the pack header's format version. ASSET_OK or ASSET_ERR_ENTRY. */
 asset_error_t asset_entry_check(const asset_entry_t *entry, uint32_t version);
 asset_error_t asset_pack_open(asset_pack_t *pack, const void *data, size_t size);
+/* Zero-initialize once, then feed successive, disjoint ranges of the same
+ * immutable prefix. CRCs are stored finalized (empty string = 0). */
+typedef struct {
+    uint32_t whole, entry[ASSET_MAX_ENTRIES];
+    uint32_t count, index, next, remaining;
+} asset_pack_crcs_t;
+void asset_pack_crc_feed(asset_pack_crcs_t *crcs, const uint8_t *data, uint32_t begin, uint32_t end);
+/* Only for the freshly received bytes covered by crcs. NULL recomputes both passes. */
+asset_error_t asset_pack_open_with_crcs(asset_pack_t *pack, const void *data, size_t size,
+                                        const asset_pack_crcs_t *crcs);
 asset_error_t asset_pack_entry(const asset_pack_t *pack, uint32_t index, asset_entry_t *entry);
 asset_error_t asset_pack_find(const asset_pack_t *pack, const char *name, asset_entry_t *entry);
 asset_error_t asset_entry_block(const asset_entry_t *entry, uint32_t frame, uint32_t band,
