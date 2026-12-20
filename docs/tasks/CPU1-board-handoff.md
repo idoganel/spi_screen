@@ -13,7 +13,7 @@ Read first: `AGENTS.md`, [CPU1 spec](CPU1.md), [cpu-audit.md](../cpu-audit.md) (
    - `ASSET LIST`: PSRAM does not survive a power cycle. If `v_real` / `v_real_audio` are missing, upload the demo pack over Wi-Fi in step 4.
    - `WIFI STATUS`: note the IP. If not joined, join with `tools/wifi.py` and this PC's credentials file. Never print or quote the credentials.
 4. Pack (only if missing): `python -B tools/packpush.py <ip> build/demo-real-av.bin`, about 10 s. This PC's copy may sit elsewhere. It is the `v_real` A/V pack the panel uses.
-5. Update file for verify-only runs: any `build/mb16/update-*.siv` signed with the demo key (for example `update-0.4.0.0.siv`). Verify does not check the version and writes nothing. Never pass `--install` in this session.
+5. Update file for verify-only runs: any `build/mb16/update-*.siv` signed with the demo key (for example `update-0.4.0.0.siv`). Verify does not check the version and writes nothing. Never pass `--install` in part 1. The only install is the CPU2 image in part 2.
 
 All runs use `tools/cpu_bench.py`. Each run opens a fresh `SYS RESET` window, does one thing and reads `SYS CPU` the moment it ends. **Run each measurement 3 times** and keep all raw output: the rows that start with `SYS CPU`, `LV `, `ASSET`, `AUDIO`, `LED` and `FAN`. "Busy" below means `100 − idle_pct`. Also record the per-task `pct` for `lvgl`, `lcd_console`, `audio`, `http`, `led` and `IDLE`.
 
@@ -86,6 +86,39 @@ Add a section **"Board results, <date>"** at the end of `docs/cpu-audit.md`:
 Then give one line per finding, C1–C11: **build / skip / unclear**, with the number that decided it, using the thresholds above. Last, give a ranked list of the fixes to build, by measured points saved in the demo scenarios (D and H matter most, then the idle screen).
 
 Paste the raw output into `build/cpu1-board/` (git-ignored), not into the doc. Don't commit unless the owner asks. Leave the board as found: `LV RESUME`, `LED AUTO`, `FAN 0`, the demo pack loaded.
+
+## Part 2: the CPU2 fixes (branch `codex/CPU2`)
+
+Do this only after part 1 is complete on 0.6.0.7: its table is the baseline. Branch `codex/CPU2` has one commit per group, G1–G7. [CPU2.md](CPU2.md) and the "CPU2 implementation" section of `docs/cpu-audit.md` describe them. Each group mainly moves one of the part 1 runs, so one image with all groups is enough:
+
+| Group | Finding | Run that shows it | Merge if |
+|---|---|---|---|
+| G1 fan backdrop | C1 | B, B′ (`lvgl` pct) | B − A `lvgl` drops clearly; no arc artefacts under the icon at several duties, with the knob focused and unfocused |
+| G2 silent sleep, LED sampling | C4, C11 | E, F (`lcd_console`) | E and F drop; a 20-loop silent play (`play --noaudio --loops 20`) still takes ~100 s with 0 late |
+| G3 PCM span copy | C5 | D (`audio` pct, `audio_decode_us_per_video_frame`) | `audio` drops; sound, offsets and `min_ring` unchanged |
+| G4 audio worker parks | C10 | G (`audio` pct) | G's `audio` row ≈ 0; 5 quick play/stop/play cycles all start and finish |
+| G5 SIV header reuse | C3, C7, C8 | H, idle verify (`http` `runtime_us / chunks`) | per-chunk `http` time drops at the same `kb_s`; both tampered files still fail (`reason=tag`), then the good file passes |
+| G6 single CRC pass | C2 | I (`http` pct, `crc_ms`) | `crc_ms` roughly halves; the pack is valid and plays |
+| G7 console back-off | C9 | A (`lcd_console`) | A's `lcd_console` drops; console replies stay prompt; one serial load still works (below) |
+
+"Drops clearly" means by more than the spread of the three runs. Every play still needs 300 frames with 0 late, dropped, underruns and I2S errors.
+
+### Build and install 0.6.0.8
+
+1. `git fetch origin codex/CPU2`, then `git worktree add ../spi_screen-cpu2 origin/codex/CPU2` (or check it out detached, if the working tree is clean). The branch head is `337f91e`.
+2. In that tree, with this PC's usual git-ignored build inputs in place: `powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -MakeVariables "CC35_DEMO=1 CC35_FLASH_MB=16 VERSION=0.6.0.8"`. Expect `Compiler warnings: our files=0` and a signed image of about 1,766,816 B at `build/mb16/0.6.0.8/toolbox/primary_vendor_image.sign.bin`. (The reviewer's build of the same commit gave 1,766,816 B.)
+3. `python -B tools/siv_pack.py encrypt build/mb16/0.6.0.8/toolbox/primary_vendor_image.sign.bin build/mb16/update-0.6.0.8.siv --demo-key --chunk 4096`
+4. Install **over Wi-Fi, not with the programmer**. After an earlier Wi-Fi install the board may boot slot 2, and a programmer flash to slot 1 would not take. Run `tools/siv_push.py` from the repo that has the file:
+   - `python -B tools/siv_push.py <ip> build/mb16/update-0.6.0.8.siv --install --rate 250`. Expect `staged=true`. The erase takes about 7.5 s before data flows.
+   - `python -B tools/siv_push.py <ip> --reboot`, wait for the board to rejoin Wi-Fi (`WIFI STATUS`), then `python -B tools/siv_push.py <ip> --accept` and `python -B tools/siv_push.py <ip> --reboot` again.
+   - `BENCH INFO` must show `0.6.0.8`. The pack in PSRAM is lost on reboot only if power drops. Check `ASSET LIST` and re-upload if needed.
+5. Rerun A–I exactly as in part 1, 3 times each, plus the extra checks in the table. G7's serial-load check: `python -B tools/packload.py <port> build/demo-real-av.bin --dest psram`. Expect `ASSET DONE 0`, `naks=0`, `psram_valid=1`. It takes about 100 s.
+
+### Results for part 2
+
+Add a second table, **"CPU2 on board, <date>"**, under the part 1 table in `docs/cpu-audit.md`: the same rows, with a "Δ vs 0.6.0.7" column per row. Then give one line per group, G1–G7: **merge / drop / unclear**, with the deciding numbers. Merging is the owner's and reviewer's decision. Don't merge or commit.
+
+The board stays on 0.6.0.8 afterwards. That's fine for the demo, since every group passed the host tests. If the owner wants 0.6.0.7 behaviour back, the reviewer builds master as 0.6.0.9, because install refuses downgrades.
 
 ## If something goes wrong
 
