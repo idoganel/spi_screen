@@ -105,11 +105,14 @@ int asset_service_save(const char **reason)
     *reason = asset_service_save_reason;
     return *reason ? 409 : 202;
 }
-void asset_service_poll(void)
+int asset_service_poll(uint32_t wait_ticks)
 {
-    if (!asset_service_queue) { return; }
+    if (!asset_service_queue) {
+        if (wait_ticks) { vTaskDelay(wait_ticks); }
+        return 0;
+    }
     asset_service_request_t r;
-    if (xQueueReceive(asset_service_queue, &r, 0) != pdTRUE) { return; }
+    if (xQueueReceive(asset_service_queue, &r, wait_ticks) != pdTRUE) { return 0; }
     if (r.operation == 1) {
         asset_service_paused = lvport_asset_pause();
         asset_service_destination = asset_service_paused < 0 || asset_player_reset_pending() ? NULL : asset_player_receive_begin();
@@ -136,7 +139,7 @@ void asset_service_poll(void)
     } else {
         /* Queued IDs belong to the source snapshot at acceptance. Uploads
          * preempt them rather than accidentally playing a replacement ID. */
-        if (asset_service_upload_pending()) { return; }
+        if (asset_service_upload_pending()) { return 1; }
         char command[96];
         if (r.operation == 4) { snprintf(command, sizeof(command), "ASSET PLAY %s %lu", r.id, (unsigned long)r.loops); }
         else { snprintf(command, sizeof(command), "ASSET ANIM %s", r.id); }
@@ -144,4 +147,5 @@ void asset_service_poll(void)
         if (r.operation == 5) { (void)lvport_console_command("LV SCENE assets"); }
         asset_service_refresh();
     }
+    return 1;
 }
