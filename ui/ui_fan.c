@@ -1,6 +1,7 @@
 #include "ui_fan.h"
 #include "ui_fan_atlas.h"
 #include "ui_demo.h"
+#include <string.h>
 
 static lv_obj_t *ui_fan_arc;
 static lv_obj_t *ui_fan_speed;
@@ -9,6 +10,9 @@ static lv_obj_t *ui_fan_temp;
 static lv_obj_t *ui_fan_mode;
 static lv_obj_t *ui_fan_heat[3];
 static lv_obj_t *ui_fan_icon;
+#define UI_FAN_TILE 40
+static lv_draw_buf_t *ui_fan_tile;
+static int32_t ui_fan_rows;
 static ui_fan_state_t ui_fan_previous;
 static bool ui_fan_valid;
 static uint16_t ui_fan_phase;
@@ -106,11 +110,85 @@ static lv_obj_t *ui_fan_label(lv_obj_t *parent, int32_t y, const lv_font_t *font
     return label;
 }
 
+/* Colour-only style edits need not send STYLE_CHANGED. Compare the resolved
+ * styles, including state-dependent ones, before claiming opaque coverage. */
+static bool ui_fan_cached(lv_color_format_t format)
+{
+    typedef struct {
+        lv_draw_arc_dsc_t track, indicator;
+        uint32_t background, format, duty;
+    } ui_fan_key_t;
+    static ui_fan_key_t previous;
+    ui_fan_key_t key;
+    /* LVGL zeroes both descriptors, including padding, before resolving
+     * the same colours, widths, opacities and caps used by the widget. */
+    lv_draw_arc_dsc_init(&key.track);
+    lv_obj_init_draw_arc_dsc(ui_fan_arc, LV_PART_MAIN, &key.track);
+    lv_draw_arc_dsc_init(&key.indicator);
+    lv_obj_init_draw_arc_dsc(ui_fan_arc, LV_PART_INDICATOR, &key.indicator);
+    key.background = lv_color_to_u32(lv_obj_get_style_bg_color_filtered(lv_obj_get_parent(ui_fan_icon), LV_PART_MAIN));
+    key.format = format;
+    key.duty = (uint32_t)lv_arc_get_value(ui_fan_arc);
+    if(memcmp(&previous, &key, sizeof(key))) {
+        memcpy(&previous, &key, sizeof(key));
+        ui_fan_rows = 0;
+    }
+    return ui_fan_rows == UI_FAN_TILE;
+}
+
+static void ui_fan_cover(lv_event_t *event)
+{
+    if(ui_fan_cached(lv_display_get_color_format(lv_obj_get_display(ui_fan_icon)))) {
+        /* The cover search has checked containment. Skip the transparent base
+         * object's veto only when the entire tile can be restored. */
+        lv_event_stop_processing(event);
+    }
+}
+
+static void ui_fan_release(lv_event_t *event)
+{
+    (void)event;
+    if(ui_fan_tile) lv_draw_buf_destroy(ui_fan_tile);
+    ui_fan_tile = NULL;
+    ui_fan_rows = 0;
+}
+
+static void ui_fan_backdrop(lv_layer_t *layer, const lv_area_t *area)
+{
+    bool cached = ui_fan_cached(layer->color_format);
+    /* Collect contiguous complete rows from the normal partial render, before
+     * the A8 blades. A narrow clip or allocation failure stays transparent. */
+    lv_area_t band = layer->_clip_area;
+    if(!cached && (band.x1 != area->x1 || band.x2 != area->x2 || band.y1 > area->y1 + ui_fan_rows)) return;
+    if(ui_fan_tile && ui_fan_tile->header.cf != (uint32_t)layer->color_format) ui_fan_release(NULL);
+    if(!ui_fan_tile) {
+        if(layer->color_format != LV_COLOR_FORMAT_RGB565 && layer->color_format != LV_COLOR_FORMAT_RGB565_SWAPPED) return;
+        ui_fan_tile = lv_draw_buf_create(UI_FAN_TILE, UI_FAN_TILE, layer->color_format, 0);
+        if(!ui_fan_tile) return;
+    }
+    /* Finish earlier draws before accessing the software renderer's band. */
+    while(layer->draw_task_head) {
+        lv_draw_dispatch_wait_for_request();
+        lv_draw_dispatch();
+    }
+    lv_area_t tile = band;
+    lv_area_move(&tile, -area->x1, -area->y1);
+    lv_area_move(&band, -layer->buf_area.x1, -layer->buf_area.y1);
+    if(cached) {
+        lv_draw_buf_copy(layer->draw_buf, &band, ui_fan_tile, &tile);
+    }
+    else {
+        lv_draw_buf_copy(ui_fan_tile, &tile, layer->draw_buf, &band);
+        if(tile.y2 >= ui_fan_rows) ui_fan_rows = tile.y2 + 1;
+    }
+}
+
 static void ui_fan_draw(lv_event_t *event)
 {
     lv_obj_t *obj = lv_event_get_target_obj(event);
     lv_area_t area;
     lv_obj_get_coords(obj, &area);
+    ui_fan_backdrop(lv_event_get_layer(event), &area);
     static lv_image_dsc_t image = {
         .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8,
                    .w = 36, .h = 36, .stride = 36},
@@ -183,9 +261,11 @@ void ui_fan_create_in(lv_obj_t *screen)
     ui_fan_mode = ui_fan_label(content, 145, &lv_font_montserrat_14);
     ui_fan_icon = lv_obj_create(screen);
     lv_obj_remove_style_all(ui_fan_icon);
-    lv_obj_set_size(ui_fan_icon, 40, 40);
+    lv_obj_set_size(ui_fan_icon, UI_FAN_TILE, UI_FAN_TILE);
     lv_obj_set_pos(ui_fan_icon, 100, 12);
     /* Keep custom drawing inside this object's bounds: no transform layer. */
+    lv_obj_add_event_cb(ui_fan_icon, ui_fan_cover, LV_EVENT_COVER_CHECK | LV_EVENT_PREPROCESS, NULL);
+    lv_obj_add_event_cb(ui_fan_icon, ui_fan_release, LV_EVENT_DELETE, NULL);
     lv_obj_add_event_cb(ui_fan_icon, ui_fan_draw, LV_EVENT_DRAW_MAIN, NULL);
     ui_fan_phase = 0;
     ui_fan_valid = false;

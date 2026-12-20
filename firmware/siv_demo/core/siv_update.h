@@ -18,7 +18,11 @@ typedef struct {
 
 typedef struct {
     siv_container container;
-    uint8_t header[SIV_HEADER_BYTES];
+    /* After the first record only the derived state is needed. */
+    union {
+        uint8_t header[SIV_HEADER_BYTES];
+        uint8_t prefix[SIV_BLOCK];
+    };
     const siv_backend *backend;
     const uint8_t *key;
     const siv_fwu *fwu;

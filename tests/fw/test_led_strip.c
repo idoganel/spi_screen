@@ -178,6 +178,7 @@ static void test_commands(void)
     CHECK(led_strip_command("LED STATUS") && strstr(response, "mode=auto effect=fan bright=25"));
     CHECK(strstr(response, "top=3 cw=0"));
     CHECK(led_strip_command("LED TEST"));
+    CHECK(!led_strip_wants_ambient());
     check_pattern(3, 2, 15);
     CHECK(led_strip_command("LED RING 0 CW"));
     check_pattern(0, 1, 4);
@@ -193,6 +194,7 @@ static void test_commands(void)
     ticks = UINT32_MAX - 10;
     rtc = UINT32_MAX - 100;
     CHECK(led_strip_command("LED RUN"));
+    CHECK(!led_strip_wants_ambient());
     CHECK(pixels[0] == 0x200020 && pixels[1] == 0x100010 && pixels[15] == pixels[1]);
     ticks = 21;
     led_strip_service();
@@ -214,6 +216,7 @@ static void test_commands(void)
     CHECK(led_strip_command("LED STATUS") && strstr(response, "mode=run effect=chase"));
     CHECK(strstr(response, "max_gap_us=8940123"));
     CHECK(led_strip_command("LED OFF"));
+    CHECK(!led_strip_wants_ambient());
     for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) { CHECK(!pixels[i]); }
     ticks = 9999;
     led_strip_service();
@@ -222,10 +225,12 @@ static void test_commands(void)
     led_strip_ambient(0xff8040);
     CHECK(led_strip_inputs.duty_pct == 100 && jobs == 11);
     CHECK(led_strip_command("LED AUTO"));
+    CHECK(led_strip_wants_ambient());
     for (unsigned i = 0; i < LED_STRIP_COUNT; ++i) { CHECK(pixels[i] == 0x203f10); }
     CHECK(led_strip_command("LED STATUS") && strstr(response, "mode=auto effect=ambient"));
     CHECK(strstr(response, "max_gap_us=0"));
     led_strip_ota(LED_STRIP_OTA_PASSED, 1001);
+    CHECK(led_strip_wants_ambient());
     led_strip_ota(LED_STRIP_OTA_IDLE, 0);
     CHECK(led_strip_inputs.permille == 1000);
     ticks += 33;
@@ -261,11 +266,13 @@ static void test_errors(void)
                             "mode=off effect=off bright=25 max_gap_us=0 top=0 cw=1\r\n"));
     stalled = true;
     CHECK(led_strip_command("LED RUN") && !strcmp(response, "LED ERROR busy\r\n"));
+    CHECK(led_strip_wants_ambient());
     CHECK(led_strip_command("LED STATUS") && !strcmp(response, "LED ERROR busy\r\n"));
     led_strip_service(); /* Late SPI failure belongs to the timed-out RUN. */
     stalled = false;
     fail = 0;
     CHECK(led_strip_command("LED OFF") && !strcmp(response, "LED OK\r\n"));
+    CHECK(!led_strip_wants_ambient());
     CHECK(!led_strip_replies->full && !led_strip_requests->full);
 }
 

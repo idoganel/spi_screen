@@ -174,5 +174,5 @@ siv_backend siv_soft_backend(siv_soft *state)
 {
     static const siv_ops ops = {siv_soft_cmac_start, siv_soft_cmac_update, siv_soft_cmac_final,
                                 siv_soft_ctr_start, siv_soft_ctr_update, siv_soft_ctr_final, siv_soft_abort};
-    return (siv_backend){&ops, state};
+    return (siv_backend){.ops = &ops, .state = state};
 }

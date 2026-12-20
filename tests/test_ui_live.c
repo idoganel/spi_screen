@@ -11,6 +11,13 @@ static uint32_t test_tick;
 static lv_display_t *test_display;
 static unsigned test_commands;
 static uint8_t test_last_command;
+static unsigned test_arc_draws;
+
+static void test_count_arc(lv_event_t *event)
+{
+    (void)event;
+    ++test_arc_draws;
+}
 
 static uint32_t test_get_tick(void) { return test_tick; }
 static void test_flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
@@ -124,6 +131,23 @@ int main(void)
     CHECK(!test_shows("1111"));
     ui_fan_input(-10, false);
     CHECK(test_commands == 2 && ui_demo_get_profile() == UI_DEMO_OFF);
+
+    lv_obj_t *arc = lv_obj_get_child(lv_display_get_screen_active(test_display), 0);
+    lv_obj_add_event_cb(arc, test_count_arc, LV_EVENT_DRAW_MAIN, NULL);
+    for(unsigned mode = 0; mode < 2; ++mode) {
+        lv_display_set_color_format(test_display, mode ? LV_COLOR_FORMAT_RGB565_SWAPPED : LV_COLOR_FORMAT_RGB565);
+        ui_fan_input(-10, false);
+        lv_refr_now(test_display);
+        lv_obj_set_style_arc_color(arc, lv_color_hex(mode ? 0x448844 : 0x884444), LV_PART_INDICATOR);
+        lv_refr_now(test_display);
+        CHECK(test_arc_draws > 0);
+        test_arc_draws = 0;
+        for(uint16_t phase = 1; phase < 120; ++phase) {
+            ui_fan_set_phase(phase);
+            lv_refr_now(test_display);
+        }
+        CHECK(test_arc_draws == 0);
+    }
 
     lv_display_delete(test_display);
     puts("live profile: measured number, duty caption, user-only fan command, external duty, no temperature passed");

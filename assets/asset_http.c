@@ -182,8 +182,10 @@ asset_error_t asset_http_finish(asset_http_cursor_t *c, asset_pack_t *pack)
         memset(pack, 0, sizeof(*pack));
         return ASSET_ERR_BOUNDS;
     }
-    /* A later recheck cannot assume the backing store is still unchanged. */
-    const asset_pack_crcs_t *crcs = c->finished ? NULL : &c->crcs;
+    /* The ordinary validator owns error precedence for malformed layouts.
+     * A later recheck cannot assume the backing store is still unchanged. */
+    const asset_pack_crcs_t *crcs = !c->finished && c->crcs.count && c->crcs.next == c->size &&
+                                    !c->crcs.remaining ? &c->crcs : NULL;
     c->finished = 1;
     return asset_pack_open_with_crcs(pack, c->data, c->size, crcs);
 }

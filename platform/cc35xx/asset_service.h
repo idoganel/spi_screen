@@ -5,8 +5,8 @@
 #include "asset_http.h"
 #define ASSET_SERVICE_JSON 40000U
 int asset_service_init(void);
-/* Console-task owner pumps this between lines; no HTTP task touches LVGL. */
-void asset_service_poll(void);
+/* Console owner waits up to wait_ticks and returns 1 for a serviced job. */
+int asset_service_poll(uint32_t wait_ticks);
 void asset_service_refresh(void);
 int asset_service_upload_pending(void);
 /* HTTP-task API: begin/finish wait on a queued console request. */

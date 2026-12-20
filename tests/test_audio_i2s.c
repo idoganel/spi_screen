@@ -33,6 +33,7 @@ uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t wait) { (void)clear; (voi
 void xTaskNotifyGive(TaskHandle_t task)
 {
     (void)task;
+    CHECK(audio_i2s_wait_ticks() == 1);
 #if CC35_ERASE_AUDIO
     ++test_notifies;
 #endif
@@ -118,6 +119,7 @@ int main(void)
     CHECK(test_notifies == before + 1);
 #endif
     CHECK(test_fills == 4 && test_starts == 1);
+    CHECK(audio_i2s_wait_ticks() == 1);
     CHECK(test_params.SD0Use == I2S_SD0_DISABLED && test_params.SD1Use == I2S_SD1_OUTPUT);
     CHECK(test_params.afterWordPadding == 16 && test_params.fixedBufferLength == AUDIO_I2S_FRAMES * 4U && !test_params.CCLKDivider);
     /* WFF3 reports tx 0 before ownership is safe: it must not be refilled. */
@@ -134,10 +136,12 @@ int main(void)
     /* Stuck hardware must hit the bounded drain, never SDK's unbounded spin. */
     test_pointer = test_next = 1; test_fault(); audio_i2s_service();
     CHECK(audio_i2s_state.recovering == 1 && !audio_i2s_state.stats.running);
+    CHECK(audio_i2s_wait_ticks() == 1);
     uint32_t fills = test_fills, restart = test_starts;
     test_tick += 49; audio_i2s_service(); CHECK(test_fills == fills && test_clocks);
     ++test_tick; audio_i2s_service(); CHECK(!test_clocks && !test_next && !test_stops);
     CHECK(test_pointer == 1); /* The old fake incorrectly erased the board bug. */
+    CHECK(audio_i2s_wait_ticks() == 1);
     test_tick += 49; audio_i2s_service(); CHECK(test_starts == restart);
     ++test_tick; audio_i2s_service(); CHECK(test_starts == restart + 1 && test_fills == fills + 4);
     CHECK(audio_i2s_state.stats.recoveries == 1 && audio_i2s_state.backoff == 100);
@@ -167,6 +171,7 @@ int main(void)
     fills = test_fills; restart = test_starts;
     test_tick += 5000; audio_i2s_service(); CHECK(test_starts == restart && test_fills == fills);
     CHECK(!audio_i2s_state.source && !audio_i2s_state.context && !test_clocks);
+    CHECK(audio_i2s_wait_ticks() == portMAX_DELAY);
     CHECK(!audio_i2s_start(22050, 22050, test_source, &test_fills));
     test_tick += 101; audio_i2s_service(); CHECK(audio_i2s_state.stats.underruns == 1);
     audio_i2s_stop();
@@ -188,12 +193,15 @@ int main(void)
     audio_i2s_service();
     CHECK(!audio_i2s_state.wanted && !audio_i2s_state.stats.running && !test_clocks);
     CHECK(audio_i2s_position() == 44100);
+    CHECK(audio_i2s_wait_ticks() == portMAX_DELAY);
     CHECK(audio_i2s_command("AUDIO TONE 1000 1"));
     CHECK(audio_i2s_state.total == 22 && test_clocks);
     test_pointer = test_next = 1;
     audio_i2s_state.completed = AUDIO_I2S_FRAMES;
     audio_i2s_service(); CHECK(!audio_i2s_state.stats.running && test_clocks);
+    CHECK(audio_i2s_wait_ticks() == 1);
     test_tick += 50; audio_i2s_service(); CHECK(!test_clocks && !test_next);
+    CHECK(audio_i2s_wait_ticks() == portMAX_DELAY);
     CHECK(audio_i2s_position() == 22);
     test_pointer = 0;
 

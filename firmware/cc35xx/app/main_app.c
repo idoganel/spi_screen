@@ -87,6 +87,8 @@ static void cc35_app(void *arg)
     size_t used = 0;
     int overflow = 0;
     uint32_t last_byte = 0;
+    unsigned empty_reads = 0;
+    TickType_t poll_wait = 0;
     uint8_t byte;
     (void)arg;
     cc35_console_init();
@@ -150,6 +152,13 @@ static void cc35_app(void *arg)
 #endif
     cc35_console_write("> ");
     for (;;) {
+#if CC35_WIFI && !CC35_OTA_LITE
+        /* HTTP jobs can wake the idle console before its next UART poll. */
+        if (asset_service_poll(poll_wait)) { empty_reads = 0; }
+#else
+        if (poll_wait) { vTaskDelay(poll_wait); }
+#endif
+        poll_wait = 0;
 #if CC35_HSM_I2S_TEST
         hsm_i2s_test_poll();
 #endif
@@ -157,16 +166,29 @@ static void cc35_app(void *arg)
         ota_lite_poll();
 #else
         asset_player_reset_poll();
-#if CC35_WIFI
-        asset_service_poll();
-#endif
 #endif
         uint32_t now = (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS;
         if ((used || overflow) && now - last_byte >= 5000) {
             wifi_join_zero(line, sizeof(line)); used = 0; overflow = 0;
             cc35_console_write("ERROR incomplete line cleared\r\n> ");
         }
-        if (!cc35_console_read(&byte)) { cc35_delay_ms(1); continue; }
+        if (!cc35_console_read(&byte)) {
+            /* At 4 Mbaud 8N1, 10 ticks admit 4,000 of 8,192 bytes. Keep
+             * partial lines and pending resets on the original cadence.
+             * ASSET LOAD owns its own bulk reader after the handshake. */
+            if (empty_reads < 4) { ++empty_reads; }
+            if (empty_reads == 4 && !used && !overflow
+#if !CC35_OTA_LITE
+                && !asset_player_reset_pending()
+#endif
+            ) {
+                poll_wait = 10;
+            } else {
+                cc35_delay_ms(1);
+            }
+            continue;
+        }
+        empty_reads = 0;
         last_byte = now;
         if (byte == '\r' || byte == '\n') {
             if (used || overflow) {

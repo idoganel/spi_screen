@@ -47,7 +47,8 @@ uint32_t asset_entry_decode(const uint8_t *record, asset_entry_t *entry);
 asset_error_t asset_entry_check(const asset_entry_t *entry, uint32_t version);
 asset_error_t asset_pack_open(asset_pack_t *pack, const void *data, size_t size);
 /* Zero-initialize once, then feed successive, disjoint ranges of the same
- * immutable prefix. CRCs are stored finalized (empty string = 0). */
+ * immutable prefix. CRCs are stored finalized (empty string = 0). Whole
+ * covers the table and completed entries. A zero count disables reuse. */
 typedef struct {
     uint32_t whole, entry[ASSET_MAX_ENTRIES];
     uint32_t count, index, next, remaining;

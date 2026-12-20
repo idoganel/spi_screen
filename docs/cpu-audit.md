@@ -422,3 +422,19 @@ Against 0.6.0.7 (same table above):
 - **Idle, no fan (A, C):** about 1 point higher (4.5 against 3.5, and 2.5 against 1.8). That is the Wi-Fi tasks (tcpip, cme, transport, about 0.8 together): the 0.6.0.7 idle runs had Wi-Fi down, these had it joined. It is a test condition, not a code change. To compare cleanly, rerun A and C on 0.6.0.7 with Wi-Fi joined.
 - **H (A/V + verify):** `http` 20.5 against 20.6, busy 71.7 against 71.7 to 73.8. No change; C3 stands. `transport` is 11.4 against 12.8 and `tcpip` 4.5 against 5.0.
 - **I (upload):** `http` is 27.7 against 24.4 and busy about 82 against 77, but the upload also ran faster (7.6 s against 8.6 s), so the same work lands in a shorter window. `crc_ms` is 1597 to 1663 against 1638 to 1801 and `finish_ms` 11.6 to 14.6 against 15.6 to 20.5. C2 stays unclear: the zip's streamed CRC (`asset_pack_crc_feed`) did not lower `crc_ms` in this measurement. I did not confirm what `crc_ms` counts.
+
+## CPU2 implementation
+
+**G1 (C1).** The fan captures 40×40 pixels from LVGL's rendered bands before drawing the blades. Only a complete tile can cover the arc. Duty, resolved styles, scene and pixel format invalidate it. The live UI test counted zero arc draws across 119 phase changes per format. Before and after, run `build/host/Debug/spi_sim.exe --dump <ms> <bmp> --scene fan --demo off --format <fmt> --input <steps> --print-state` for 0, 96, 208 and 384 ms, `rgb565` and `rgb565s`, and `+25`, `+50`, `+80`, `+80,click`. All 32 BMP pairs under `build/cpu2/{before,after}` matched byte for byte, including the focus change.
+
+**G2 (C4, C11).** Silent play sleeps in ticks against each absolute deadline, checking Wi-Fi stop and upload at least every 10 ms of requested sleep. Fixed LED modes skip edge sums and publication for the play. AUTO keeps sampling through OTA overlays. Host LED tests cover mode selection, pending requests, overlays and a disabled publisher. Check long-run timing and preemption in E and compare D with F.
+
+**G3 (C5).** Aligned little-endian PCM16 stereo fills copy interleaved spans up to the block boundary. The scalar path still handles odd addresses, short final fills, mono and IMA. Host tests compared 256-pair reads and cursors against an unaligned scalar reference across blocks and loops at 22.05 and 44.1 kHz.
+
+**G4 (C10).** The I2S task parks on a counted notification only when fully stopped. Requests, playback, drain and recovery retain timed checks. Fake I2S tests check the selected waits at request, start, natural end, stop, drain timeout, retry and exhausted recovery. Compare G with the pre-play idle floor in A.
+
+**G5 (C3, C7, C8).** Cache S2V through the immutable header for one transfer, submit the aligned prefix in one CMAC update and authenticate directly in the HSM's existing DMEM output before synchronous FWU use. RFC 5297, Python interoperability and SIV2 tests cover split feeds, a 17-byte tail, update counts, early and late tamper, forced crypto failure, wipe and retry. H still needs a real HSM with I2S active.
+
+**G6 (C2).** Combine the header/table CRC and locally computed entry CRCs in order, using the stored lengths after checking contiguous coverage. Invalid layouts and retained-pack rechecks use the full validator. Tests compare every split of a small pack against direct CRCs, exercise random chunks and 256 entries, and check rejection of damaged data, tables, whole CRCs and malformed offsets.
+
+**G7 (C9).** Four empty console reads allow a ten-tick service-queue wait. Activity resumes immediate draining. At 4 Mbaud 8N1, ten ticks admit 4,000 of 8,192 bytes. After READY, the separate reader waits at most two ticks per miss (800 bytes) and the sender waits for an ACK after at most 4,108 bytes. The host loader retry test passed. Confirm zero NAKs on the real UART and compare idle polling in A and HTTP finish time in I.

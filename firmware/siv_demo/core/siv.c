@@ -54,7 +54,8 @@ static int siv_mac(const siv_backend *b, const uint8_t *key, const uint8_t *in, 
 }
 
 static int siv_begin(siv_ctx *ctx, const siv_backend *b, const uint8_t *key,
-                     const uint8_t *const ad[], const size_t lens[], size_t count)
+                     const uint8_t *const ad[], const size_t lens[], size_t count,
+                     uint8_t *prefix, int reuse)
 {
     uint8_t zero[SIV_BLOCK] = {0};
     uint8_t mac[SIV_BLOCK];
@@ -65,10 +66,12 @@ static int siv_begin(siv_ctx *ctx, const siv_backend *b, const uint8_t *key,
         return status;
     }
     ctx->backend = b;
-    if (siv_mac(b, key, zero, sizeof(zero), ctx->d)) {
+    if (reuse) {
+        memcpy(ctx->d, prefix, SIV_BLOCK);
+    } else if (siv_mac(b, key, zero, sizeof(zero), ctx->d)) {
         return status;
     }
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = reuse ? 1 : 0; i < count; ++i) {
         if ((lens[i] && !ad[i]) || siv_mac(b, key, ad[i], lens[i], mac)) {
             goto done;
         }
@@ -76,6 +79,7 @@ static int siv_begin(siv_ctx *ctx, const siv_backend *b, const uint8_t *key,
         for (size_t j = 0; j < SIV_BLOCK; ++j) {
             ctx->d[j] ^= mac[j];
         }
+        if (prefix && i == 0) { memcpy(prefix, ctx->d, SIV_BLOCK); }
     }
     status = b->ops->cmac_start(b->state, key);
 done:
@@ -86,6 +90,14 @@ done:
 static int siv_feed(siv_ctx *ctx, const uint8_t *in, size_t len)
 {
     const siv_backend *b = ctx->backend;
+    /* A complete aligned record needs just one update before xorend. */
+    if (!ctx->tail_len && len == ctx->remaining && len >= 2 * SIV_BLOCK &&
+        len % SIV_BLOCK == 0 && !((uintptr_t)in & 3u)) {
+        if (b->ops->cmac_update(b->state, in, len - SIV_BLOCK)) { return SIV_ERROR; }
+        memcpy(ctx->tail, in + len - SIV_BLOCK, SIV_BLOCK);
+        ctx->tail_len = SIV_BLOCK;
+        return SIV_OK;
+    }
     /* Send only complete prefix blocks. Preserve the last 16..31 bytes so
      * xorend can straddle the final CMAC block without revisiting input. */
     if (len >= sizeof(ctx->tail) - ctx->tail_len) {
@@ -143,14 +155,15 @@ static int siv_counter(const siv_backend *b, const uint8_t *key, const uint8_t *
     return status;
 }
 
-int siv_decrypt_begin(siv_ctx *ctx, const siv_backend *b, const uint8_t key[SIV_KEY],
-                      const uint8_t *const ad[], const size_t lens[], size_t count,
-                      const uint8_t tag[SIV_BLOCK], size_t total_len)
+static int siv_decrypt_start(siv_ctx *ctx, const siv_backend *b, const uint8_t key[SIV_KEY],
+                             const uint8_t *const ad[], const size_t lens[], size_t count,
+                             const uint8_t tag[SIV_BLOCK], size_t total_len, uint8_t *prefix, int reuse)
 {
     if (!ctx) {
         return SIV_ERROR;
     }
-    if (ctx->state || !tag || siv_begin(ctx, b, key, ad, lens, count) || siv_counter(b, key, tag)) {
+    if (ctx->state || !tag || (reuse && !prefix) ||
+        siv_begin(ctx, b, key, ad, lens, count, prefix, reuse) || siv_counter(b, key, tag)) {
         siv_close(ctx);
         return SIV_ERROR;
     }
@@ -158,6 +171,21 @@ int siv_decrypt_begin(siv_ctx *ctx, const siv_backend *b, const uint8_t key[SIV_
     ctx->remaining = total_len;
     ctx->state = SIV_ACTIVE;
     return SIV_OK;
+}
+
+int siv_decrypt_begin(siv_ctx *ctx, const siv_backend *b, const uint8_t key[SIV_KEY],
+                      const uint8_t *const ad[], const size_t lens[], size_t count,
+                      const uint8_t tag[SIV_BLOCK], size_t total_len)
+{
+    return siv_decrypt_start(ctx, b, key, ad, lens, count, tag, total_len, NULL, 0);
+}
+
+int siv_decrypt_begin_record(siv_ctx *ctx, const siv_backend *b, const uint8_t key[SIV_KEY],
+                             const uint8_t *const ad[2], const size_t lens[2],
+                             const uint8_t tag[SIV_BLOCK], size_t total_len,
+                             uint8_t prefix[SIV_BLOCK], int reuse)
+{
+    return siv_decrypt_start(ctx, b, key, ad, lens, 2, tag, total_len, prefix, reuse);
 }
 
 int siv_decrypt_update(siv_ctx *ctx, const uint8_t *in, uint8_t *out, size_t len)
@@ -209,7 +237,7 @@ int siv_encrypt(const siv_backend *b, const uint8_t key[SIV_KEY],
 {
     siv_ctx ctx = {0};
     int status = SIV_ERROR;
-    if (tag && (!len || (in && out)) && !siv_begin(&ctx, b, key, ad, lens, count) &&
+    if (tag && (!len || (in && out)) && !siv_begin(&ctx, b, key, ad, lens, count, NULL, 0) &&
         !siv_feed(&ctx, in, len) && !siv_tag(&ctx, tag) && !siv_counter(b, key, tag) &&
         (!len || !b->ops->ctr_update(b->state, in, out, len)) && !b->ops->ctr_final(b->state)) {
         status = SIV_OK;

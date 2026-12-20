@@ -71,7 +71,7 @@ static void asset_player_ambient(asset_player_ambient_t *ambient, unsigned band,
 void asset_player_publish_ambient(const void *context)
 {
     const asset_player_ambient_t *ambient = context;
-    led_strip_ambient(ambient->colors);
+    if (ambient) { led_strip_ambient(ambient->colors); }
 }
 #endif
 
@@ -523,7 +523,7 @@ static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
                     (uint8_t *)lcd_buffers_get(LCD_BUFFERS_BENCH, CC35_VIDEO_XFER == 1, 1)},
         .clock = asset_player_clock, .wait = asset_player_wait, .send = asset_player_send,
 #if CC35_LED
-        .context = &ambient,
+        .context = led_strip_wants_ambient() ? &ambient : NULL,
 #endif
 #if CC35_VIDEO_XFER == 1
         .swap = asset_player_swap,
@@ -611,16 +611,24 @@ static int asset_player_play(const char *id, uint32_t loops, bool noaudio)
                 asset_player_frame_stats(frames, &completion, stamp_us, work, stats.decode, frame_late);
             }
             while (elapsed < deadline) {
-                uint64_t remaining = deadline - elapsed;
-                if (remaining > 2000) {
-#if CC35_VIDEO_PROFILE
-                    uint32_t sleep_start = prof_cycles();
+                /* Always block, even for a fractional tick. Recheck the
+                 * absolute frame deadline after an early tick boundary. */
+                uint32_t ms = (uint32_t)((deadline - elapsed + 999U) / 1000U);
+#if CC35_WIFI
+                if (ms > 10U) { ms = 10U; }
+#if CC35_PLAY_STOP
+                if (asset_service_stop_requested()) { break; }
 #endif
-                    vTaskDelay(pdMS_TO_TICKS((uint32_t)(remaining / 1000 - 1)));
-#if CC35_VIDEO_PROFILE
-                    stats.profile[ASSET_PROFILE_SLEEP] += prof_cycles() - sleep_start;
+                if (asset_service_upload_pending()) { break; }
 #endif
-                }
+#if CC35_VIDEO_PROFILE
+                uint32_t sleep_start = prof_cycles();
+#endif
+                TickType_t ticks_to_wait = pdMS_TO_TICKS(ms);
+                vTaskDelay(ticks_to_wait ? ticks_to_wait : 1);
+#if CC35_VIDEO_PROFILE
+                stats.profile[ASSET_PROFILE_SLEEP] += prof_cycles() - sleep_start;
+#endif
                 now = prof_cycles(); clock += (uint32_t)(now - previous); previous = now;
                 elapsed = asset_player_us(clock);
             }
