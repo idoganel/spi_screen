@@ -16,6 +16,37 @@ static void asset_test_sign(uint8_t *p)
     }
     asset_write_u32(p + 28, asset_pack_crc32(p, asset_read_u32(p + 12)));
 }
+static void asset_test_spans(asset_entry_t entry, uint32_t total)
+{
+    /* Identical bytes one byte off alignment force the old scalar decoder. */
+    uint8_t *aligned = malloc(entry.size), *odd = malloc(entry.size + 1U);
+    CHECK(aligned && odd);
+    memcpy(aligned, entry.data, entry.size);
+    memcpy(odd + 1, entry.data, entry.size);
+    entry.data = aligned;
+    asset_entry_t reference = entry;
+    reference.data = odd + 1;
+    asset_audio_t span, scalar;
+    CHECK(!asset_audio_begin(&span, &entry, 0) && !asset_audio_begin(&scalar, &reference, 0));
+    for (uint32_t pos = 0; pos < total * 3U; pos += 256U) {
+        int16_t a[512], b[512];
+        uint32_t done = 0;
+        while (done < 256U) {
+            uint32_t n = asset_audio_read(&span, a + 2U * done, 256U - done);
+            CHECK(n == asset_audio_read(&scalar, b + 2U * done, 256U - done));
+            CHECK(span.frame == scalar.frame && span.sample == scalar.sample);
+            if (!n) {
+                CHECK(done > 0 && (pos + done) % total == 0);
+                CHECK(!asset_audio_begin(&span, &entry, 0) && !asset_audio_begin(&scalar, &reference, 0));
+            }
+            done += n;
+        }
+        CHECK(!memcmp(a, b, sizeof(a)));
+    }
+    free(odd);
+    free(aligned);
+}
+
 static void asset_test_audio(uint32_t rate, uint32_t channels, uint32_t format)
 {
     asset_encoder_t encoder;
@@ -52,6 +83,7 @@ static void asset_test_audio(uint32_t rate, uint32_t channels, uint32_t format)
     asset_entry_t v, a;
     CHECK(!asset_pack_find(&pack, "clip", &v));
     CHECK(!asset_audio_find(&pack, &v, &a));
+    if (channels == 2 && format == ASSET_PCM16) { asset_test_spans(a, total); }
     for (uint32_t band = 0; band < 8; ++band) {
         asset_block_t block;
         CHECK(!asset_av_band(&v, 2, band, &block) && block.codec != ASSET_SKIP);

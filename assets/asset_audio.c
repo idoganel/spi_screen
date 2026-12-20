@@ -117,6 +117,22 @@ uint32_t asset_audio_read(asset_audio_t *a, int16_t *out, uint32_t frames)
 {
     uint32_t done = 0, channels = a->entry->height;
     while (done < frames && a->frame < a->entry->frames) {
+#if defined(_WIN32) || (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+        /* Validated PCM blocks already match the interleaved ring. Leave a
+         * short final fill to the scalar path and its caller's EOF handling. */
+        uint32_t left = a->count - a->sample;
+        if (channels == 2 && a->entry->format == ASSET_PCM16 &&
+            ((uintptr_t)a->block.data & 1U) == 0 &&
+            (a->frame + 1U < a->entry->frames || left >= frames - done)) {
+            uint32_t n = left < frames - done ? left : frames - done;
+            memcpy(out, a->block.data + 4U * a->sample, 4U * n);
+            out += 2U * n;
+            done += n;
+            a->sample += n;
+            if (a->sample == a->count && ++a->frame < a->entry->frames) { asset_audio_block(a); }
+            continue;
+        }
+#endif
         int value[2] = {0, 0};
         for (uint32_t c = 0; c < channels; ++c) {
             if (a->entry->format == ASSET_PCM16) {
