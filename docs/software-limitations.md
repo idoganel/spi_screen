@@ -328,6 +328,14 @@ FIFO are still unverified on screen; the board's own counters showed no errors.
   `RESET`. The product rule is: never run I2S during a Wi-Fi join.
 - **Why:** chip-limits #5 and #7.
 - **Where:** `platform/cc35xx/audio_i2s.c`; `docs/audio.md`.
+- **Stopped worker (CPU2 G4).** The retained handle can outlive the last
+  callback. In `audio_i2s.c` the worker takes a FreeRTOS notification with
+  `portMAX_DELAY` only after clocks, drain, recovery, playback and requests
+  are idle. Requests publish state before giving, so a give just before the
+  take still wakes the worker. Timed service keeps the progress watchdog
+  and 50 ms drain bound. On upgrade, check `INCLUDE_vTaskSuspend`, task
+  notifications and the 1 kHz tick. Repeat immediate restart, pause/resume,
+  stalled drain and failed recovery tests.
 
 ## 12. Encoder: register-level GPT1 QDEC
 
@@ -489,6 +497,17 @@ upgrade, check that behavior and compare the timer clock calculation in
   CTR instance. The product linker places both instances and the SDK HSM
   mailbox in DMEM. On upgrade, repeat the SIV2 negative cases, Wi-Fi join,
   and verification during audio and display use.
+- **SIV2 record buffers (CPU2 G5).** The CTR wrapper copies back from
+  scratch when input and output alias. To avoid this copy,
+  `firmware/siv_demo/siv_hsm.c` lends its aligned DMEM output to
+  `core/siv_update.c` through synchronous authentication and consumption.
+  The SDK zero-input CTR finalize call uses separate scratch.
+  `core/siv.c` sends a contiguous 4,080-byte CMAC prefix for an aligned
+  4 KiB record. The last block and full tag check still gate FWU. Wipe the
+  plaintext before cancellation and keep token cleanup and HSM locking.
+  On upgrade, verify segmented lengths, finalization scratch, synchronous
+  FWU consumption and cancellation. Repeat short-tail, tamper, abort/retry
+  and concurrent A/V verification on the board.
 
 ## 17. I2S together with the HSM (optional, unverified)
 
@@ -584,6 +603,14 @@ no code depends on it.
 - **Effect:** the SIV demo passed `pdMS_TO_TICKS()` values, so every UART wait was 1,000× too short (15 s first-frame wait = 15 ms). `SIV UPDATE` failed on frame 0 with `reason=timeout`.
 - **We do:** `siv_app_read()` takes milliseconds and converts them with `ClockP_getSystemTickPeriod()` (`firmware/siv_demo/app/siv_app.c`). The product console uses non-blocking reads and isn't affected. Any new blocking UART2 or SemaphoreP timeout must use ClockP ticks.
 - **Upgrade check:** `ClockP_getSystemTickPeriod()` after an SDK update.
+- **Product polling (CPU2 G7).** Even an empty nonblocking read can stop
+  and restart RX DMA in `UART2.c` and `UART2WFF3.c`. After four misses,
+  `firmware/cc35xx/app/main_app.c` waits ten RTOS ticks between reads.
+  `platform/cc35xx/asset_service.c` lets HTTP work end this wait early.
+  At 4 Mbaud 8N1 the 8,192-byte ring fills in 20.48 ms. Ten ticks admit
+  4,000 bytes, leaving 10.48 ms of scheduling margin from empty. Bulk data
+  starts after READY and uses its own fast reader. On upgrade, check tick
+  rate, ring size, nonblocking RX handling and a full 4 Mbaud pack load.
 
 ## 22. Lite Wi-Fi profile writes during boot
 
