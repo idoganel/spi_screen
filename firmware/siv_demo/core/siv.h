@@ -23,6 +23,10 @@ typedef struct {
 typedef struct {
     const siv_ops *ops;
     void *state;
+    /* Optional private, disjoint record output. Must survive a successful
+     * final/abort cleanup until the synchronous update consumer wipes it. */
+    uint8_t *record;
+    size_t record_size;
 } siv_backend;
 
 typedef struct {
@@ -40,6 +44,12 @@ typedef struct {
 int siv_decrypt_begin(siv_ctx *ctx, const siv_backend *backend, const uint8_t key[SIV_KEY],
                       const uint8_t *const ad[], const size_t ad_len[], size_t ad_count,
                       const uint8_t tag[SIV_BLOCK], size_t total_len);
+/* SIV2 only. Save D after AD[0] on the first record (may overwrite AD[0]).
+ * Reuse only within the same immutable key/header session. */
+int siv_decrypt_begin_record(siv_ctx *ctx, const siv_backend *backend, const uint8_t key[SIV_KEY],
+                             const uint8_t *const ad[2], const size_t ad_len[2],
+                             const uint8_t tag[SIV_BLOCK], size_t total_len,
+                             uint8_t prefix[SIV_BLOCK], int reuse);
 /* All output is unverified until final returns SIV_OK. Keep it private and
  * wipe it on failure. Input and output may be identical or disjoint. */
 int siv_decrypt_update(siv_ctx *ctx, const uint8_t *in, uint8_t *out, size_t len);

@@ -228,6 +228,7 @@ static const char *test_siv_feed(siv_update *u, const uint8_t *header, uint32_t 
         u->buffer[n - 1] ^= 1;
     }
     const char *reason = siv_update_chunk(u, index, tag, u->buffer, n);
+    if (reason) { CHECK(!memcmp(u->prefix, (uint8_t[SIV_BLOCK]){0}, SIV_BLOCK)); }
     for (size_t i = 0; i < n; ++i) {
         CHECK(u->buffer[i] == 0);
     }
@@ -237,6 +238,7 @@ static const char *test_siv_feed(siv_update *u, const uint8_t *header, uint32_t 
 static void test_siv_latch(siv_update *u, const char *reason)
 {
     uint8_t tag[SIV_BLOCK] = {0};
+    CHECK(!memcmp(u->prefix, tag, SIV_BLOCK));
     CHECK(!strcmp(siv_update_chunk(u, 0, tag, u->buffer, 1), reason));
     CHECK(!strcmp(siv_update_finish(u), reason));
     CHECK(!strcmp(siv_update_abort(u, NULL), reason));
@@ -295,6 +297,7 @@ static void test_siv_good(const siv_backend *b, uint32_t size, uint32_t chunk, c
         CHECK(!test_siv_feed(&u, header, i, i, u.container.count, 0));
     }
     CHECK(!siv_update_finish(&u));
+    CHECK(!memcmp(u.prefix, (uint8_t[SIV_BLOCK]){0}, SIV_BLOCK));
     if (calls) {
         CHECK(!strcmp(fake.calls, calls));
         fake = (test_siv_fake){0};
@@ -351,6 +354,7 @@ static void test_siv_errors(const siv_backend *b)
         fake = (test_siv_fake){0};
         CHECK(!siv_update_begin(&u, header, sizeof(header), total, b, siv_demo_key, buf, sizeof(buf), &fwu));
         CHECK(!test_siv_feed(&u, header, 0, 0, 2, 0));
+        CHECK(memcmp(u.prefix, tag, SIV_BLOCK) && memcmp(u.prefix, header, SIV_BLOCK));
         const char *reason = timeout ? siv_update_abort(&u, "timeout") : siv_update_finish(&u);
         CHECK(!strcmp(reason, timeout ? "timeout" : "order"));
         test_siv_latch(&u, reason);
@@ -361,6 +365,7 @@ static void test_siv_errors(const siv_backend *b)
     CHECK(!test_siv_feed(&u, header, 0, 0, 2, 0));
     CHECK(!test_siv_feed(&u, header, 1, 1, 2, 0));
     CHECK(!siv_update_finish(&u) && !strcmp(fake.calls, "pvswwfi"));
+    CHECK(!memcmp(u.prefix, tag, SIV_BLOCK));
     /* A chunk must fit the caller's buffer, or collecting it would overrun. */
     fake = (test_siv_fake){0};
     CHECK(!strcmp(siv_update_begin(&u, header, sizeof(header), total, b, siv_demo_key, buf, sizeof(buf) - 1, &fwu),

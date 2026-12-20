@@ -68,6 +68,21 @@ static uint8_t fixture[WIRE], other[WIRE], damaged[WIRE + RECORD];
 static siv_soft soft;
 static siv_backend backend;
 static siv_ota_stream stream;
+static _Alignas(4) uint8_t record[CHUNK];
+static const siv_ops *soft_ops;
+static unsigned headers, payloads, updates;
+static int fail_payload;
+
+static int test_update(void *state, const uint8_t *data, size_t n)
+{
+    ++updates;
+    if (n == SIV_HEADER_BYTES - SIV_BLOCK) { ++headers; }
+    if (n == CHUNK - SIV_BLOCK) {
+        ++payloads;
+        if (fail_payload) { return SIV_ERROR; }
+    }
+    return soft_ops->cmac_update(state, data, n);
+}
 
 static const char *test_preflight(void *state, const siv_container *c)
 {
@@ -96,7 +111,8 @@ static int test_start(void *state, const uint8_t *manifest, size_t n)
 static int test_write(void *state, size_t offset, const uint8_t *data, size_t n)
 {
     (void)state;
-    CHECK(stream.update.next < 3 && n && data >= stream.data && data + n <= stream.data + CHUNK);
+    const uint8_t *plain = backend.record ? record : stream.data;
+    CHECK(stream.update.next < 3 && n && data == plain + (stream.update.next ? 0 : 4));
     size_t chunk = stream.update.next;
     CHECK(offset == (chunk ? chunk * CHUNK : 4));
     CHECK(n == (chunk == 0 ? CHUNK - 4u : chunk == 1 ? CHUNK : 17u));
@@ -114,6 +130,7 @@ static void test_begin(uint32_t length)
     static const siv_fwu fwu = {NULL, 4, test_preflight, test_manifest, test_start, test_write,
                                 test_finish, test_install, test_cancel, test_clean};
     siv_ota_begin(&stream, length);
+    headers = payloads = updates = 0;
     stream.fwu = install_mode ? &fwu : NULL;
     call_count = 0;
     calls[0] = '\0';
@@ -152,7 +169,10 @@ static size_t test_make(uint8_t *wire, uint32_t bytes, uint32_t chunk, uint8_t i
 
 static const char *test_feed(const uint8_t *wire, size_t count)
 {
-    return siv_ota_feed(&stream, &backend, wire, count, test_now);
+    const char *reason = siv_ota_feed(&stream, &backend, wire, count, test_now);
+    static const uint8_t zero[CHUNK] = {0};
+    CHECK(!memcmp(record, zero, sizeof(record)));
+    return reason;
 }
 
 static void test_wiped(void)
@@ -183,6 +203,7 @@ static void test_fail(const uint8_t *wire, size_t count, size_t length, const ch
 static void test_split(void)
 {
     for (uint32_t seed = 0; seed <= 1000; ++seed) {
+        backend.record = seed & 1u ? NULL : record;
         uint32_t random = seed;
         uint8_t request_bytes[128 + WIRE];
         int header = snprintf((char *)request_bytes, sizeof(request_bytes),
@@ -209,6 +230,7 @@ static void test_split(void)
             if (request.ready) { CHECK(!test_feed(request_bytes + offset + consumed, n - consumed)); }
             offset += n;
         }
+        CHECK(headers == 1 && payloads == 2 && updates == 3);
         CHECK(!siv_ota_end(&stream, NULL));
         CHECK(stream.bytes == PLAIN && stream.update.next == 3);
         CHECK(stream.crypto_us == 3 && stream.slowest_us == 1);
@@ -292,6 +314,9 @@ static void test_corruption(void)
 
 static void test_disconnect(void)
 {
+    fail_payload = 1;
+    test_fail(fixture, WIRE, WIRE, "crypto", 0);
+    fail_payload = 0;
     test_begin(WIRE);
     CHECK(!test_feed(fixture, SIV_HEADER_BYTES + RECORD + 5));
     CHECK(!strcmp(siv_ota_end(&stream, "disconnect"), "disconnect"));
@@ -449,6 +474,12 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "http")) { test_http(); return 0; }
     backend = siv_soft_backend(&soft);
     CHECK(test_make(fixture, PLAIN, CHUNK, 1) == WIRE);
+    soft_ops = backend.ops;
+    siv_ops observed = *soft_ops;
+    observed.cmac_update = test_update;
+    backend.ops = &observed;
+    backend.record = record;
+    backend.record_size = sizeof(record);
     if (!strcmp(argv[1], "split")) { test_split(); }
     else if (!strcmp(argv[1], "install")) { install_mode = 1; test_split(); }
     else if (!strcmp(argv[1], "install_corrupt")) { install_mode = 1; test_corruption(); test_disconnect(); }

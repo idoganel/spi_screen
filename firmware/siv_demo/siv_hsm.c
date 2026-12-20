@@ -211,7 +211,8 @@ static int siv_hsm_ctr_final(void *state)
     AESCTR_SegmentedOperation op;
     AESCTR_SegmentedOperation_init(&op);
     op.input = s->input;
-    op.output = s->output;
+    /* Zero-input finalize must leave the candidate record untouched. */
+    op.output = s->stream;
     if (AESCTR_finalize(s->ctr, &op) != AESCTR_STATUS_SUCCESS) {
         return SIV_ERROR;
     }
@@ -300,6 +301,6 @@ const siv_backend *siv_hsm_backend(void)
 {
     static const siv_ops ops = {siv_hsm_cmac_start, siv_hsm_cmac_update, siv_hsm_cmac_final,
                                 siv_hsm_ctr_start, siv_hsm_ctr_update, siv_hsm_ctr_final, siv_hsm_abort};
-    static const siv_backend backend = {&ops, &siv_hsm};
+    static const siv_backend backend = {&ops, &siv_hsm, siv_hsm.output, sizeof(siv_hsm.output)};
     return &backend;
 }
