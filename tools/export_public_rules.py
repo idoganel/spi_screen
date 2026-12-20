@@ -48,6 +48,9 @@ BINARY_HASHES = {
 # Literal contexts, scoped to a single file. These are protocol fields, linker
 # regions, negative input fixtures, or upstream public credits and sample paths.
 ALLOWANCES = {
+    # The owner publishes under their GitHub username: only as the MIT holder,
+    # at the end of the generated copyright line ('ganel' also matches inside it).
+    'LICENSE': ['idoganel\n', 'ganel\n'],
     # TI SDK version, including a zero-padded third component.
     'README.md': ['10.20.00.39, TI Arm'],
     'docs/audio.md': ['10.20.00.39,'],
