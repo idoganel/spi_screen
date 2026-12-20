@@ -353,36 +353,72 @@ Expect `staged=true` and reboot pending. Exclude runs with sector erase from C6.
 
 ## Board results, 2026-12-20 (0.6.0.7, baseline)
 
-Measured on the demo PC with `tools/cpu_bench.py`, following [CPU1-board-handoff.md](tasks/CPU1-board-handoff.md) part 1. Board #2X (probe `LS420DOM`, COM47 there), 0.6.0.7 build `1630064`, Wi-Fi joined for the session, demo pack re-sent. Three runs each, busy = 100 − `IDLE`. The raw output stays on the demo PC in `build/cpu1-board/`.
+Board #2X (serial `LS420DOM`, COM47), firmware 0.6.0.7 (build 1630064), not reflashed. Joined `SpiTest` Wi-Fi (192.168.143.5, RSSI -64 to -68). Demo pack `build/demo-real-av.bin` uploaded before the play runs. Update file `build/mb16/update-0.4.0.0.siv`, verify only. Each run is `tools/cpu_bench.py`, three times; "busy" is 100 - IDLE. Raw output is in `build/cpu1-board/` (git-ignored). The demo panel was closed. All plays: 300 frames, late=0, dropped=0, underruns=0, i2s_errors=0 (E, no audio: achieved_fps=30.000, late=0, errors=0).
 
-| Run | Busy % | Main rows (pp) |
-|---|---|---|
-| A idle, fan stopped | 3.5 | lvgl 1.8, lcd_console 0.93 |
-| B idle, fan 60 (58.8 fps) | 37.4 | lvgl 34.3 |
-| B′ idle, fan 100 (one run) | 37.3 | lvgl 34.2 |
-| C fan 60, LVGL paused | 1.8 | lvgl 0.16 |
-| D A/V play | 33.6 | lcd_console 25.5, audio 5.7 |
-| E play, no audio | 32.8 | lcd_console 29.6, audio 0.9 |
-| F A/V, LEDs off | 32.8 | lcd_console 25.4, led 0.0 |
-| G idle after play, LVGL paused | 3.3 | audio 0.78 |
-| H A/V + update verify | 73.8 / 71.7 / 73.2 | http 20.6, transport 12.8, tcpip 5.0, lcd_console 27.3, audio 6.1 |
-| I pack upload | 78.6 / 76.3 (outlier 37.5) | http ≈24, tcpip 10.7 |
+| Run | Busy % (3 runs) | lvgl | lcd_console | audio | http | led | Notes |
+|---|---|---|---|---|---|---|---|
+| A idle, fan stopped | 3.5 / 3.5 / 3.5 | 1.80 | 0.93 | - | - | 0.46 | 0 fps (static screen) |
+| B idle, fan 60 | 37.4 / 37.4 / 37.4 | 34.26 | 1.98 | - | - | 0.70 | 58.8 fps, 3141-3145 RPM |
+| B' idle, fan 100 (1 run) | 37.3 | 34.22 | 1.98 | - | - | 0.69 | 58.8 fps, 4914 RPM |
+| C B with LVGL paused | 1.8 / 1.8 / 1.8 | 0.16 | 0.86 | - | - | 0.42 | 0 fps, 3114-3129 RPM |
+| D A/V play | 33.6 / 33.5 / 33.7 | 0.19 | 25.50 | 5.71 | - | 0.49 | audio_decode 1519 us/frame, min_ring 3, video_decode 8.6 ms avg |
+| E no-audio play | 32.8 / 32.6 / 33.1 | 0.18 | 29.63 | 0.86 | - | 0.46 | 30.000 fps, decode 8.2 ms avg |
+| F A/V, LEDs off | 32.8 / 32.9 / 33.0 | 0.18 | 25.36 | 5.67 | - | 0.00 | |
+| G idle after play (LVGL paused) | 3.2 / 3.3 / 3.3 | 0.16 | 0.87 | 0.78 | - | 0.39 | audio task still wakes after stop |
+| H A/V + verify | 73.8 / 71.7 / 73.2 | 0.23 | 27.28 | 6.06 | 20.59 | 0.56 | verify ok, tcpip 5.0, transport 12.8 |
+| I pack upload | 78.6 / 76.3 (I1: 37.5, outlier) | 0.57 | 2.13 | 1.15 | 24.4 (I2, I3) | 0.55 | I1 took 20.0 s instead of 8.6 s (slow Wi-Fi), kept in raw |
 
-Every play: 300 frames, 0 late, 0 dropped, 0 underruns, 0 I2S errors. Run I1 (37.5 %) took 20 s instead of 8.6 s on a slow Wi-Fi moment and is treated as an outlier. Verify on the idle board: 434 chunks, 238 KB/s, crypto 2,230 of 7,447 ms. Direct upload: 553–662 KB/s, `crc_ms` 1,638–1,801.
+Extra runs: verify alone with the board idle (LVGL paused, `siv_push --verify --rate 250`): 434 chunks, 238 KB/s, ms_total 7447, ms_crypto 2230 (30% of the time), http 23.3% over 8.6 s, `runtime_us / chunks` = 4.62 ms. Direct pack uploads (`packpush`): 553-662 KB/s, `crc_ms` 1638 / 1724 / 1801, `finish_ms` 15.6-20.5.
 
-| Finding | Verdict | Deciding number |
-|---|---|---|
-| C1 fan backdrop | build | B − A `lvgl` = 32.5 pp (estimate was 10–16); constant across duty, so it is drawing at 58.8 fps, not fan control |
-| C2 double CRC | build | `crc_ms` is 18–24 % of the upload time. The two recurrences run per chunk during the upload (whole-pack CRC plus entry CRCs), not as a final pass, so a short `finish_ms` does not mean the second pass is gone |
-| C3 S2V header CMAC | build | crypto is 30 % of verify time, inside the `http` row (20.6 pp in H) |
-| C4 silent spin | build | E − D `lcd_console` = +4.1 pp |
-| C5 per-sample PCM | build | `audio` 5.7 pp in D (threshold 3) |
-| C7, C8 | unclear | inside run spread |
-| C9 console poll | build | `lcd_console` 0.93 pp at idle (threshold 0.5) |
-| C10 audio wakes | build | `audio` 0.78 pp after play |
-| C11 LED sampling | unclear | D − F `led` = 0.14 pp |
-| C6, C12, C13 | not measured | |
+Findings:
 
-H − D is 39 pp. About half is `http` (C3, C7, C8). The other half is the Wi-Fi receive path (`transport` 12.8, `tcpip` 5.0), which none of C1–C13 covers.
+- **C1: build.** lvgl is 34.26 in B and 1.80 in A, so the spinning fan costs 32.5 points (the audit estimated 10-16). C is 0.16, so the cost is drawing, not fan control. B' at fan 100 is the same (34.22), so it does not scale with speed; it follows the 58.8 fps redraw.
+- **C2: build (reviewer, overriding the agent's unclear).** Both CRC recurrences run per chunk while the data arrives (the whole-pack CRC and the entry CRCs over the same bytes), not as a pass at the end, so a short `finish_ms` does not show the second recurrence is gone. The 0.6.0.9 control run below has `asset_pack_crc_feed` and its `crc_ms` did not move. Agent's note: CRC is large: `crc_ms` is 1.6-1.8 s of an 8-9 s upload (18-24% of the time). But `finish_ms` is only 15-20 ms, so the board does not appear to run a second whole-pack pass at the end. Confirm what build 1630064 contains (the source already has `asset_pack_crc_feed`) before building.
+- **C3: build.** ms_crypto is 30% of verify time (2230 of 7447 ms). That is the largest part of the http row (20.6 points in H).
+- **C4: build.** E's `lcd_console` is 29.63 against D's 25.50, 4.1 points higher with no audio to pace it, inside the audit's 3-5.
+- **C5: build.** audio is 5.71 in D (threshold 3; audit estimate 5.8), about 4.6% of a 33.3 ms frame at 1519 us.
+- **C6: not measured** (needs an install, which this session does not do).
+- **C7, C8: unclear.** At most 1.3 points each by the audit, and not separable from the 4.62 ms per-chunk figure without the fixes.
+- **C9: build.** A's `lcd_console` is 0.93, above the 0.5 threshold.
+- **C10: build.** G's audio row is 0.78 where A has none, just above the audit's 0.2-0.7.
+- **C11: unclear.** F is 0.14 points lower on `lcd_console` (25.36 against 25.50), at the edge of the run-to-run spread of about 0.1.
+- **C12, C13: not measured.**
 
-Ranking by measured gain: C1 (idle fan screen, ≈32 pp), C2 (up to ≈10 pp of the upload), C3 (part of 20.6 pp in H), C4 (≈4), C5 (≈3), then C9 and C10 (≈0.5 each). G1–G7 on `codex/CPU2` cover all of these; part 2 of the handoff measures them on 0.6.0.8.
+H minus D is 39.4 points of busy: http 20.6, transport 12.8 and tcpip 5.0 (Wi-Fi receive path), `lcd_console` +1.8. So http holds about half of the update cost, not most of it. The rest is the Wi-Fi receive path, which none of C1-C13 targets.
+
+Fixes to build, ranked by measured points saved:
+
+1. C1 (idle fan screen): about 32 points, idle only. Video and update runs show lvgl at 0.2, so it does not help the demo clip or H.
+2. C3 (H, up to the audit's 4-9 of the 20.6 http points).
+3. C5 (D and H): about 2.5-4 of the 5.7 audio points.
+4. C4 (silent video): about 4 points.
+5. C2, once the build contents are confirmed: up to 18-24 points during an upload.
+6. C9 (about 0.5), C10 (about 0.5), then C7, C8 and C11 (each at most about 1).
+
+### Same scenarios on the merged build (zip + local changes), 2026-12-20
+
+Reviewer's note: this is a control run, not CPU2. The demo PC's `zip-import` tree is `origin/master` plus older demo-PC code, with no CPU2 group, and it was built with the wrong compiler. Its numbers match 0.6.0.7 within 0.5 points, which shows the run-to-run spread. The image was never committed: roll it back on the board, don't accept it.
+
+Same board, runs and thresholds as above. Firmware `0.6.0.9`, built from the merged working tree (uncommitted, so the board's `build=` shows the git SHA `5c94e8f`) with TI Clang 4.0.2 instead of the pinned 4.0.4. It was installed as a signed update over Wi-Fi from 0.6.0.7 and is in **trial**, not accepted. Raw output: `build/cpu1-board-merged/`. All plays 300 frames, late=0, dropped=0, underruns=0, i2s_errors=0 (E: 29.999-30.000 fps, late=0).
+
+| Run | Busy % (3 runs) | lvgl | lcd_console | audio | http | led | Notes |
+|---|---|---|---|---|---|---|---|
+| A idle, fan stopped | 4.5 / 4.5 (A1 5.4) | 1.90 | 0.96 | - | - | 0.48 | Wi-Fi up: tcpip 0.18, cme 0.23, transport 0.39. A1 ran last, after plays, so the audio task shows 0.79 |
+| B idle, fan 60 | 39.0 / 39.0 / 38.8 | 34.58 | 2.03 | - | - | 0.70 | 58.8 fps, 3100-3112 RPM |
+| B' idle, fan 100 (1 run) | 38.8 | 34.55 | 2.02 | - | - | 0.69 | 4865 RPM |
+| C B with LVGL paused | 2.5 / 2.5 / 2.5 | 0.16 | 0.88 | - | - | 0.44 | |
+| D A/V play | 33.4 / 33.4 / 33.7 | 0.18 | 25.45 | 5.69 | - | 0.49 | |
+| E no-audio play | 32.7 / 32.7 / 32.6 | 0.18 | 29.47 | 0.87 | - | 0.46 | |
+| F A/V, LEDs off | 33.1 / 33.0 / 32.8 | 0.17 | 25.43 | 5.70 | - | 0.00 | |
+| G idle after play | 3.3 / 3.3 / 3.3 | 0.16 | 0.88 | 0.78 | - | 0.39 | |
+| H A/V + verify | 71.7 / 71.6 (H1 52.8: slow Wi-Fi, 13.1 s) | 0.24 | 27.42 | 6.09 | 20.5 | 0.55 | transport 11.4, tcpip 4.5 |
+| I pack upload | 83.4 / 81.8 (I1 68.5: 9.4 s) | 0.69 | 2.42 | 1.24 | 27.7 | 0.56 | transport 35.7, tcpip 14.1, IDLE 16.6; 7.6 s per upload |
+
+Direct uploads (`packpush`): 658 and 701 KB/s, `crc_ms` 1663 and 1597, `finish_ms` 11.6 and 14.6.
+
+Against 0.6.0.7 (same table above):
+
+- **Play (D, E, F), idle fan screen (B, B'), G:** within 0.1 to 0.5 points of 0.6.0.7 on every task. The merge did not change these numbers. C1, C4, C5, C9, C10 and C11 verdicts stand.
+- **Idle, no fan (A, C):** about 1 point higher (4.5 against 3.5, and 2.5 against 1.8). That is the Wi-Fi tasks (tcpip, cme, transport, about 0.8 together): the 0.6.0.7 idle runs had Wi-Fi down, these had it joined. It is a test condition, not a code change. To compare cleanly, rerun A and C on 0.6.0.7 with Wi-Fi joined.
+- **H (A/V + verify):** `http` 20.5 against 20.6, busy 71.7 against 71.7 to 73.8. No change; C3 stands. `transport` is 11.4 against 12.8 and `tcpip` 4.5 against 5.0.
+- **I (upload):** `http` is 27.7 against 24.4 and busy about 82 against 77, but the upload also ran faster (7.6 s against 8.6 s), so the same work lands in a shorter window. `crc_ms` is 1597 to 1663 against 1638 to 1801 and `finish_ms` 11.6 to 14.6 against 15.6 to 20.5. C2 stays unclear: the zip's streamed CRC (`asset_pack_crc_feed`) did not lower `crc_ms` in this measurement. I did not confirm what `crc_ms` counts.
