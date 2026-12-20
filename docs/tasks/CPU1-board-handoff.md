@@ -103,9 +103,11 @@ Do this only after part 1 is complete on 0.6.0.7: its table is the baseline. Bra
 
 "Drops clearly" means by more than the spread of the three runs. Every play still needs 300 frames with 0 late, dropped, underruns and I2S errors.
 
-### Build and install 0.6.0.8
+### Install 0.6.1.0 (CPU2 merged)
 
-The demo PC can't build firmware or host C (no Windows SDK, no TI Clang 4.0.4 LTS). Don't install either and don't switch compiler. The reviewer built 0.6.0.8 from `337f91e` and the owner copies the update file across:
+The owner merged `codex/CPU2` into master before this run (`2493825`), so the image to measure is master, built by the reviewer as **0.6.1.0**. The demo PC can't build firmware or host C (no Windows SDK, no TI Clang 4.0.4 LTS). Don't install either and don't switch compiler, and don't build images there. The owner copies the update file across.
+
+The board is in trial on **0.6.0.9**, the image the demo PC built from the uncommitted `zip-import` tree with TI Clang 4.0.2. Don't accept it. Reject it first: `python -B tools/siv_push.py <ip> --reject`, then `python -B tools/siv_push.py <ip> --reboot`. Wait for Wi-Fi, then `BENCH INFO` must show `0.6.0.7` again.
 
 1. Before anything else, put the repo back on `origin/master`. Its tools and docs are what this handoff uses. Branch `zip-import` was a merge of a GitHub zip of `origin/master` into the older local `5c94e8f`. `origin/master` already holds everything from `5c94e8f` (imported as GUI8 in `af167c9`, then fixed), so drop that branch. Its own `docs/cpu-audit.md` table is already copied into master. `build/` is git-ignored, so `build/cpu1-board/` survives:
    ```
@@ -116,19 +118,19 @@ The demo PC can't build firmware or host C (no Windows SDK, no TI Clang 4.0.4 LT
    git branch -D zip-import
    git log --oneline -1          # the commit that added this paragraph or newer
    ```
-2. Put the supplied file at `build/mb16/update-0.6.0.8.siv` and check it. Expect 1,773,792 B and SHA-256 `35276f644de388716365de3e4b9de0a3f11368965540750a1b5c4af03f6fd2eb`. Check with `python -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" build/mb16/update-0.6.0.8.siv`. If it doesn't match, stop. The board checks the SIV tag anyway, but a wrong file wastes an install.
-3. The rest of this part needs no checkout of `codex/CPU2`: `siv_push.py` and `cpu_bench.py` on master are the same.
+2. Put the supplied file at `build/mb16/update-0.6.1.0.siv` and check it. Expect 1,773,792 B and SHA-256 `ca9f79794aad32ad1c9eb09ca0f843b756dd336aafd627fe2e07c8b55ce2d266`. Check with `python -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" build/mb16/update-0.6.1.0.siv`. If it doesn't match, stop. The board checks the SIV tag anyway, but a wrong file wastes an install.
+3. Remove the old `build/mb16/update-0.6.0.8.siv` if it was copied earlier. It holds the same code, but don't install it: 0.6.1.0 is the version that matches master.
 4. Install **over Wi-Fi, not with the programmer**. After an earlier Wi-Fi install the board may boot slot 2, and a programmer flash to slot 1 would not take. Run `tools/siv_push.py` from the repo that has the file:
-   - `python -B tools/siv_push.py <ip> build/mb16/update-0.6.0.8.siv --install --rate 250`. Expect `staged=true`. The erase takes about 7.5 s before data flows.
+   - `python -B tools/siv_push.py <ip> build/mb16/update-0.6.1.0.siv --install --rate 250`. Expect `staged=true`. The erase takes about 7.5 s before data flows.
    - `python -B tools/siv_push.py <ip> --reboot`, wait for the board to rejoin Wi-Fi (`WIFI STATUS`), then `python -B tools/siv_push.py <ip> --accept` and `python -B tools/siv_push.py <ip> --reboot` again.
-   - `BENCH INFO` must show `0.6.0.8`. The pack in PSRAM is lost on reboot only if power drops. Check `ASSET LIST` and re-upload if needed.
+   - `BENCH INFO` must show `0.6.1.0`. The pack in PSRAM is lost on reboot only if power drops. Check `ASSET LIST` and re-upload if needed.
 5. Rerun A–I exactly as in part 1, 3 times each, plus the extra checks in the table. G7's serial-load check: `python -B tools/packload.py <port> build/demo-real-av.bin --dest psram`. Expect `ASSET DONE 0`, `naks=0`, `psram_valid=1`. It takes about 100 s.
 
 ### Results for part 2
 
-Add a second table, **"CPU2 on board, <date>"**, under the part 1 table in `docs/cpu-audit.md`: the same rows, with a "Δ vs 0.6.0.7" column per row. Then give one line per group, G1–G7: **merge / drop / unclear**, with the deciding numbers. Merging is the owner's and reviewer's decision. Don't merge or commit.
+Add a second table, **"CPU2 on board, <date>"**, under the part 1 table in `docs/cpu-audit.md`: the same rows, with a "Δ vs 0.6.0.7" column per row. Then give one line per group, G1–G7: **merge / drop / unclear**, with the deciding numbers. The groups are already merged, so a **drop** verdict means the reviewer reverts that group's commit on master. Don't change code or commit.
 
-The board stays on 0.6.0.8 afterwards. That's fine for the demo, since every group passed the host tests. If the owner wants 0.6.0.7 behaviour back, the reviewer builds master as 0.6.0.9, because install refuses downgrades.
+The board stays on 0.6.1.0 afterwards, accepted. That's fine for the demo, since every group passed the host tests. A reverted group ships in a later 0.6.1.x, because install refuses downgrades.
 
 ## If something goes wrong
 
