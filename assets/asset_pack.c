@@ -92,21 +92,71 @@ uint32_t asset_pack_crc32(const void *data, size_t size)
     return ~asset_pack_crc_range(ASSET_CRC_INIT, data, 0, size);
 }
 
+/* In reflected CRC32 the high bit represents 1 and shifting right multiplies
+ * by x. Reduce with the same polynomial as the byte table. */
+static uint32_t asset_crc_multiply(uint32_t a, uint32_t b)
+{
+    uint32_t result = 0;
+    while (a) {
+        if (a & 0x80000000U) { result ^= b; }
+        a <<= 1;
+        b = (b >> 1) ^ ((b & 1U) ? 0xedb88320U : 0);
+    }
+    return result;
+}
+
+static uint32_t asset_crc_combine(uint32_t left, uint32_t right, uint32_t bytes)
+{
+    /* Shift the finalized prefix by x^(8*bytes). The initial and final
+     * complements cancel when adding the finalized suffix. */
+    uint32_t power = 0x00800000U; /* x^8 */
+    while (bytes) {
+        if (bytes & 1U) { left = asset_crc_multiply(power, left); }
+        bytes >>= 1;
+        if (bytes) { power = asset_crc_multiply(power, power); }
+    }
+    return left ^ right;
+}
+
+static int asset_pack_contiguous(const uint8_t *data, uint32_t count, uint32_t next)
+{
+    uint32_t size = asset_read_u32(data + 12);
+    if (next > size || size > ASSET_MAX_BYTES) { return 0; }
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint8_t *m = data + ASSET_HEADER_SIZE + i * ASSET_ENTRY_SIZE;
+        uint32_t bytes = asset_read_u32(m + 68);
+        if (asset_read_u32(m + 64) != next || !bytes || bytes > size - next) { return 0; }
+        next += bytes;
+    }
+    return next == size;
+}
+
 void asset_pack_crc_feed(asset_pack_crcs_t *s, const uint8_t *data, uint32_t begin, uint32_t end)
 {
-    s->whole = ~asset_pack_crc_range(~s->whole, data, begin, end);
-    if (begin < ASSET_HEADER_SIZE && end >= ASSET_HEADER_SIZE) {
+    if (begin < ASSET_HEADER_SIZE) {
+        uint32_t stop = end < ASSET_HEADER_SIZE ? end : ASSET_HEADER_SIZE;
+        s->whole = ~asset_pack_crc_range(~s->whole, data, begin, stop);
+        if (stop < ASSET_HEADER_SIZE) { return; }
+        begin = stop;
         uint32_t count = asset_read_u32(data + 16);
-        if (count > ASSET_MAX_ENTRIES) { return; }
+        if (!count || count > ASSET_MAX_ENTRIES) { return; }
         s->count = count;
         s->next = ASSET_HEADER_SIZE + count * ASSET_ENTRY_SIZE;
     }
-    /* Only use lengths once the full table is present. Ignore untrusted
-     * offsets: open checks contiguity and reports malformed packs in order.
-     * Clamp each piece before adding, even for a UINT32_MAX length. */
+    if (!s->count) { return; }
+    if (begin < s->next) {
+        uint32_t stop = end < s->next ? end : s->next;
+        s->whole = ~asset_crc_update(~s->whole, data + begin, stop - begin);
+        if (stop < s->next) { return; }
+        /* Only inspect offsets after the last table byte is in storage. */
+        if (!asset_pack_contiguous(data, s->count, s->next)) {
+            s->count = 0;
+            return;
+        }
+    }
     while (s->next < end && s->index < s->count) {
+        const uint8_t *m = data + ASSET_HEADER_SIZE + s->index * ASSET_ENTRY_SIZE;
         if (!s->remaining) {
-            const uint8_t *m = data + ASSET_HEADER_SIZE + s->index * ASSET_ENTRY_SIZE;
             s->remaining = asset_read_u32(m + 68);
         }
         uint32_t n = end - s->next;
@@ -114,7 +164,10 @@ void asset_pack_crc_feed(asset_pack_crcs_t *s, const uint8_t *data, uint32_t beg
         s->entry[s->index] = ~asset_crc_update(~s->entry[s->index], data + s->next, n);
         s->next += n;
         s->remaining -= n;
-        if (!s->remaining) { ++s->index; }
+        if (!s->remaining) {
+            s->whole = asset_crc_combine(s->whole, s->entry[s->index], asset_read_u32(m + 68));
+            ++s->index;
+        }
     }
 }
 

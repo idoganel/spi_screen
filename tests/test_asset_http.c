@@ -85,6 +85,21 @@ static void test_http_invalid(uint32_t size)
 
 static void test_http_crcs(void)
 {
+    /* Each split inside a field, at a boundary, or inside an odd-length
+     * payload. A partial entry must not yet contribute to the whole CRC. */
+    uint32_t small = test_http_images(4, 3);
+    for (uint32_t split = 1; split < small; ++split) {
+        asset_http_cursor_t c;
+        asset_pack_t view;
+        CHECK(!asset_http_begin(&c, test_http_storage, sizeof(test_http_storage), small));
+        CHECK(!asset_http_write(&c, test_http_pack, split));
+        uint32_t prefix = c.crcs.remaining ? asset_read_u32(test_http_pack + ASSET_HEADER_SIZE +
+                                                            c.crcs.index * ASSET_ENTRY_SIZE + 64) : split;
+        CHECK(c.crcs.whole == asset_pack_crc32(test_http_pack, prefix));
+        CHECK(!asset_http_write(&c, test_http_pack + split, small - split));
+        CHECK(c.crcs.whole == asset_pack_crc32(test_http_pack, small));
+        CHECK(!asset_http_finish(&c, &view));
+    }
     uint32_t size = test_http_images(4, 29);
     for (uint32_t n = 1; n <= 4096; ++n) { test_http_valid(size, n); }
     for (unsigned i = 0; i < 256; ++i) { test_http_valid(size, 0); }
@@ -111,11 +126,13 @@ static void test_http_crcs(void)
      * the validator's error precedence for malformed manifest fields. */
     const uint32_t cases[][2] = {
         {16, UINT32_MAX}, {16, ASSET_MAX_ENTRIES}, {16, 0},
-        {32 + 64, UINT32_MAX}, {32 + 68, UINT32_MAX}, {32 + 68, 0}, {32 + 72, 0}
+        {32 + 64, UINT32_MAX}, {32 + 68, UINT32_MAX}, {32 + 68, 0}, {32 + 72, 0},
+        {112 + 64, 365}, {112 + 64, 367}, {272 + 68, 14}, {272 + 68, 16}
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         size = test_http_images(4, 1);
         asset_write_u32(test_http_pack + cases[i][0], cases[i][1]);
+        test_http_invalid(size); /* stale outer CRC */
         asset_write_u32(test_http_pack + 28, asset_pack_crc32(test_http_pack, size));
         test_http_invalid(size);
     }
