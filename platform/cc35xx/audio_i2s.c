@@ -440,11 +440,21 @@ static void audio_i2s_service(void)
     }
 #endif
 }
+static TickType_t audio_i2s_wait_ticks(void)
+{
+    /* running clears before the DMA drain. Keep the watchdog, retry and
+     * drain cadence until both the hardware and the owner are idle. */
+    return audio.request || audio.wanted || audio.stats.running || audio.draining ||
+           audio.recovering || audio.clocks_started ? pdMS_TO_TICKS(1) : portMAX_DELAY;
+}
+
 static void audio_i2s_task(void *context)
 {
     (void)context;
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1));
+        /* Requests publish their state before giving. A give between the
+         * idle check and the take remains pending, even on the first start. */
+        ulTaskNotifyTake(pdTRUE, audio_i2s_wait_ticks());
         audio_i2s_service();
     }
 }
