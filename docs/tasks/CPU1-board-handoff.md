@@ -89,7 +89,7 @@ Paste the raw output into `build/cpu1-board/` (git-ignored), not into the doc. D
 
 ## Part 2: the CPU2 fixes (branch `codex/CPU2`)
 
-Do this only after part 1 is complete on 0.6.0.7: its table is the baseline. Branch `codex/CPU2` has one commit per group, G1–G7. [CPU2.md](CPU2.md) and the "CPU2 implementation" section of `docs/cpu-audit.md` describe them. Each group mainly moves one of the part 1 runs, so one image with all groups is enough:
+Do this only after part 1 is complete on 0.6.0.7: its table is the baseline. Branch `codex/CPU2` has one commit per group, G1–G7. [CPU2.md](CPU2.md) describes them. The branch's own "CPU2 implementation" notes are not needed for measuring. Each group mainly moves one of the part 1 runs, so one image with all groups is enough:
 
 | Group | Finding | Run that shows it | Merge if |
 |---|---|---|---|
@@ -105,9 +105,19 @@ Do this only after part 1 is complete on 0.6.0.7: its table is the baseline. Bra
 
 ### Build and install 0.6.0.8
 
-1. `git fetch origin codex/CPU2`, then `git worktree add ../spi_screen-cpu2 origin/codex/CPU2` (or check it out detached, if the working tree is clean). The branch head is `337f91e`.
-2. In that tree, with this PC's usual git-ignored build inputs in place: `powershell -ExecutionPolicy Bypass -File scripts/build-fw.ps1 -MakeVariables "CC35_DEMO=1 CC35_FLASH_MB=16 VERSION=0.6.0.8"`. Expect `Compiler warnings: our files=0` and a signed image of about 1,766,816 B at `build/mb16/0.6.0.8/toolbox/primary_vendor_image.sign.bin`. (The reviewer's build of the same commit gave 1,766,816 B.)
-3. `python -B tools/siv_pack.py encrypt build/mb16/0.6.0.8/toolbox/primary_vendor_image.sign.bin build/mb16/update-0.6.0.8.siv --demo-key --chunk 4096`
+The demo PC can't build firmware or host C (no Windows SDK, no TI Clang 4.0.4 LTS). Don't install either and don't switch compiler. The reviewer built 0.6.0.8 from `337f91e` and the owner copies the update file across:
+
+1. Before anything else, put the repo back on `origin/master`. Its tools and docs are what this handoff uses. Branch `zip-import` was a merge of a GitHub zip of `origin/master` into the older local `5c94e8f`. `origin/master` already holds everything from `5c94e8f` (imported as GUI8 in `af167c9`, then fixed), so drop that branch. Its own `docs/cpu-audit.md` table is already copied into master. `build/` is git-ignored, so `build/cpu1-board/` survives:
+   ```
+   git checkout -f master
+   git fetch origin
+   git branch backup/demo-pc-2026-12-15 5c94e8f
+   git reset --hard origin/master
+   git branch -D zip-import
+   git log --oneline -1          # the commit that added this paragraph or newer
+   ```
+2. Put the supplied file at `build/mb16/update-0.6.0.8.siv` and check it. Expect 1,773,792 B and SHA-256 `35276f644de388716365de3e4b9de0a3f11368965540750a1b5c4af03f6fd2eb`. Check with `python -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" build/mb16/update-0.6.0.8.siv`. If it doesn't match, stop. The board checks the SIV tag anyway, but a wrong file wastes an install.
+3. The rest of this part needs no checkout of `codex/CPU2`: `siv_push.py` and `cpu_bench.py` on master are the same.
 4. Install **over Wi-Fi, not with the programmer**. After an earlier Wi-Fi install the board may boot slot 2, and a programmer flash to slot 1 would not take. Run `tools/siv_push.py` from the repo that has the file:
    - `python -B tools/siv_push.py <ip> build/mb16/update-0.6.0.8.siv --install --rate 250`. Expect `staged=true`. The erase takes about 7.5 s before data flows.
    - `python -B tools/siv_push.py <ip> --reboot`, wait for the board to rejoin Wi-Fi (`WIFI STATUS`), then `python -B tools/siv_push.py <ip> --accept` and `python -B tools/siv_push.py <ip> --reboot` again.

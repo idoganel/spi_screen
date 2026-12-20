@@ -350,3 +350,39 @@ Expect `staged=true` and reboot pending. Exclude runs with sector erase from C6.
 - **Video data movement.** `firmware/cc35xx/makefile:252–273`, `asset_player.c:78–95,521–534`, `assets/asset_playback.c:53–93` and `av_player.c:171–232` decode or copy RAW directly from the selected pack to alternate wire-order DTCM bands. SKIP avoids transfer, with prior-band recovery on jumps (`assets/asset_av.c:25–45`). No routine swap or intermediate full frame. Seven 16,320 B bands and one 960 B tail fit the 16,383 B job limit. Keep 8-bit DTCM SPI. Host DMA cannot read flash/PSRAM, 16-bit DTCM DMA corrupts pixels, and DMEM runs at half the DTCM clock.
 - **LZ4 and sync.** `assets/asset_lz4.c:28–89,101–149` handles offsets 0/1 by fill, 2/4 by word repeats, ≥8 by 8-byte copies and other overlaps bytewise. No measured frequency for more special cases. The real-clip board sweep found 8,117 µs at `-Oz` vs 8,001 at `-O2` and 21,047 stock. Prefetch cost more (`docs/benchmark-experiments.md:488–525,599–611`). The ring run's ~9.1 ms × 30 is ~27.3 pp of elapsed decode, including preemption. Audio-based pacing blocks when early and preserves rational sample deadlines.
 - **Larger SIV records and flash erase.** `common/ota/siv_ota.c:64–66` and `tools/siv_push.py:116–117` enforce 4 KiB on the board and dry run. Doubling three 4 KiB buffers adds 12,288 B. The earlier ring link's 27,947 B free would fall to 15,659 B, below the 16,384 B DMEM floor (`docs/led-poc.md:261–269`, `docs/memory-map.md:58`). That needs a protocol and storage redesign. The sector erase critical section remains outside this audit (`docs/chip-limits.md` #8). Pre-erase moves the interruption in time.
+
+## Board results, 2026-12-20 (0.6.0.7, baseline)
+
+Measured on the demo PC with `tools/cpu_bench.py`, following [CPU1-board-handoff.md](tasks/CPU1-board-handoff.md) part 1. Board #2X (probe `LS420DOM`, COM47 there), 0.6.0.7 build `1630064`, Wi-Fi joined for the session, demo pack re-sent. Three runs each, busy = 100 − `IDLE`. The raw output stays on the demo PC in `build/cpu1-board/`.
+
+| Run | Busy % | Main rows (pp) |
+|---|---|---|
+| A idle, fan stopped | 3.5 | lvgl 1.8, lcd_console 0.93 |
+| B idle, fan 60 (58.8 fps) | 37.4 | lvgl 34.3 |
+| B′ idle, fan 100 (one run) | 37.3 | lvgl 34.2 |
+| C fan 60, LVGL paused | 1.8 | lvgl 0.16 |
+| D A/V play | 33.6 | lcd_console 25.5, audio 5.7 |
+| E play, no audio | 32.8 | lcd_console 29.6, audio 0.9 |
+| F A/V, LEDs off | 32.8 | lcd_console 25.4, led 0.0 |
+| G idle after play, LVGL paused | 3.3 | audio 0.78 |
+| H A/V + update verify | 73.8 / 71.7 / 73.2 | http 20.6, transport 12.8, tcpip 5.0, lcd_console 27.3, audio 6.1 |
+| I pack upload | 78.6 / 76.3 (outlier 37.5) | http ≈24, tcpip 10.7 |
+
+Every play: 300 frames, 0 late, 0 dropped, 0 underruns, 0 I2S errors. Run I1 (37.5 %) took 20 s instead of 8.6 s on a slow Wi-Fi moment and is treated as an outlier. Verify on the idle board: 434 chunks, 238 KB/s, crypto 2,230 of 7,447 ms. Direct upload: 553–662 KB/s, `crc_ms` 1,638–1,801.
+
+| Finding | Verdict | Deciding number |
+|---|---|---|
+| C1 fan backdrop | build | B − A `lvgl` = 32.5 pp (estimate was 10–16); constant across duty, so it is drawing at 58.8 fps, not fan control |
+| C2 double CRC | build | `crc_ms` is 18–24 % of the upload time. The two recurrences run per chunk during the upload (whole-pack CRC plus entry CRCs), not as a final pass, so a short `finish_ms` does not mean the second pass is gone |
+| C3 S2V header CMAC | build | crypto is 30 % of verify time, inside the `http` row (20.6 pp in H) |
+| C4 silent spin | build | E − D `lcd_console` = +4.1 pp |
+| C5 per-sample PCM | build | `audio` 5.7 pp in D (threshold 3) |
+| C7, C8 | unclear | inside run spread |
+| C9 console poll | build | `lcd_console` 0.93 pp at idle (threshold 0.5) |
+| C10 audio wakes | build | `audio` 0.78 pp after play |
+| C11 LED sampling | unclear | D − F `led` = 0.14 pp |
+| C6, C12, C13 | not measured | |
+
+H − D is 39 pp. About half is `http` (C3, C7, C8). The other half is the Wi-Fi receive path (`transport` 12.8, `tcpip` 5.0), which none of C1–C13 covers.
+
+Ranking by measured gain: C1 (idle fan screen, ≈32 pp), C2 (up to ≈10 pp of the upload), C3 (part of 20.6 pp in H), C4 (≈4), C5 (≈3), then C9 and C10 (≈0.5 each). G1–G7 on `codex/CPU2` cover all of these; part 2 of the handoff measures them on 0.6.0.8.
