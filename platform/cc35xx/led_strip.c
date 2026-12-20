@@ -103,6 +103,16 @@ void led_strip_fan(unsigned duty_pct)
     taskEXIT_CRITICAL();
 }
 
+int led_strip_wants_ambient(void)
+{
+    /* The console cannot submit another mode while playing. A timed-out
+     * request can still switch to AUTO, so keep sampling in that case. */
+    taskENTER_CRITICAL();
+    int wanted = led_strip_pending || led_strip_status.mode == LED_STRIP_AUTO;
+    taskEXIT_CRITICAL();
+    return wanted;
+}
+
 void (led_strip_ambient)(const uint32_t rgb[LED_STRIP_COUNT])
 {
     /* Playback is the sole ambient writer. Resolve an interrupted fade

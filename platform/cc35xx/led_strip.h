@@ -17,6 +17,8 @@ typedef enum {
 /* Nonblocking latest values from task context. RGB is 0xRRGGBB. */
 void led_strip_ota(led_strip_ota_phase_t phase, unsigned permille);
 void led_strip_fan(unsigned duty_pct);
+/* Console owner samples this once per play, independent of OTA overlays. */
+int led_strip_wants_ambient(void);
 /* Ring positions run clockwise from 12 o'clock as seen from the front. */
 void led_strip_ambient(const uint32_t rgb[LED_STRIP_COUNT]);
 

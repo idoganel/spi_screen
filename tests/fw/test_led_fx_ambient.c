@@ -91,6 +91,8 @@ static void test_bands(void)
     CHECK(asset_player_send(&ambient, 0, band_data, sizeof(band_data)));
     lcd_error = 0;
     CHECK(!asset_player_send(NULL, 0, band_data, sizeof(band_data)));
+    asset_player_publish_ambient(NULL);
+    CHECK(led_strip_inputs.ambient_ms == ticks);
     CHECK(!memcmp(ambient.colors, expected, sizeof(expected)));
     CHECK(render(ticks + 249, 100) == LED_FX_AMBIENT);
     CHECK(render(ticks + 250, 100) == LED_FX_FAN);
