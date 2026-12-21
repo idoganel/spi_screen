@@ -23,7 +23,7 @@ class FakeSerial:
             'SYS CPU': ('SYS CPU task=IDLE id=1 pct=93.40 runtime_us=42000\r\n'
                         'SYS CPU window_ms=1000 other_pct=unavailable idle_pct=94'),
             'SYS STATS': 'SYS t=1000 idle_ticks=940 spi_bytes=4294967290',
-            'WIFI STATUS': ('WIFI UP ip=10.0.0.9 rssi=-44 channel=1 uptime_ms=5000 reason=0\r\n'
+            'WIFI STATUS': ('WIFI UP ip=192.0.2.9 rssi=-44 channel=1 uptime_ms=5000 reason=0\r\n'
                             'WIFI HIF reads=12 writes=55 errors=0\r\nWIFI STATS rx_packets=60 rx_bytes=777'),
             'LV STATS': 'LV dtcm8s scene=fan fps=0.012 pool_used=1536 pool_free=64000 stack_free_min=1000/4096',
             'LED STATUS': 'LED running=1 frames=120 errors=0 mode=auto bright=25',
